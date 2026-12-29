@@ -574,11 +574,15 @@ fn install_sdk_host(linker: &mut Linker<Arc<State>>) {
     let mut recipes = interface!("recipe", "recipe-manager" => RecipeResource);
     recipes
         .func_new_concurrent(
-            "[method]recipe-manager.register-shaped",
-            |accessor, _, params, _| {
+            "[method]recipe-manager.register",
+            |accessor, _, params, results| {
                 Box::pin(async move {
                     assert_eq!(params[1], Val::String("fixture:diamond".into()));
-                    let Val::Record(fields) = &params[2] else {
+                    let Val::Variant(kind, Some(recipe)) = &params[2] else {
+                        return Err(wasmtime::Error::msg("expected a recipe variant"));
+                    };
+                    assert_eq!(kind, "shaped");
+                    let Val::Record(fields) = recipe.as_ref() else {
                         return Err(wasmtime::Error::msg("expected a shaped recipe"));
                     };
                     assert_eq!(
@@ -599,7 +603,9 @@ fn install_sdk_host(linker: &mut Linker<Arc<State>>) {
                             .expect("calls")
                             .push("recipe".into());
                         release_values(&mut store, params)
-                    })
+                    })?;
+                    results[0] = Val::Result(Ok(None));
+                    Ok(())
                 })
             },
         )

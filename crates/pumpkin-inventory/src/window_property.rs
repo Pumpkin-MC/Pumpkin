@@ -150,6 +150,10 @@ pub trait PropertyDelegate: Sync + Send {
 
 /// Trait for extracting smelting experience from cooking block entities.
 pub trait ExperienceContainer: Send + Sync {
-    /// Extract and reset accumulated experience, returning the total as an integer
-    fn extract_experience(&self) -> i32;
+    /// Clears the accumulated experience and the recipe IDs that earned it together.
+    fn extract_experience_and_recipes(&self) -> (i32, Vec<String>);
+
+    fn extract_experience(&self) -> i32 {
+        self.extract_experience_and_recipes().0
+    }
 }

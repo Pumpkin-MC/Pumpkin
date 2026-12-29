@@ -57,7 +57,13 @@ pub fn build() -> TokenStream {
 
     let mut brewing_tokens = Vec::new();
     for entry in entries {
-        let content = fs::read_to_string(entry.path()).expect("Failed to read brewing recipe");
+        let path = entry.path();
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .expect("Invalid brewing recipe filename");
+        let recipe_id = format!("minecraft:brewing/{stem}");
+        let content = fs::read_to_string(&path).expect("Failed to read brewing recipe");
         let recipe: DataDrivenBrewingRecipe = serde_json::from_str(&content).unwrap_or_else(|e| {
             panic!(
                 "Failed to parse brewing recipe {}: {e}",
@@ -116,6 +122,7 @@ pub fn build() -> TokenStream {
 
         brewing_tokens.push(quote! {
             BrewingRecipe {
+                recipe_id: #recipe_id,
                 from_item: &Item::#from_item,
                 from_potion: &Potion::#from_potion,
                 ingredient: &Item::#ingredient,
@@ -132,6 +139,7 @@ pub fn build() -> TokenStream {
         use crate::item::Item;
 
         pub struct BrewingRecipe {
+            pub recipe_id: &'static str,
             pub from_item: &'static Item,
             pub from_potion: &'static Potion,
             pub ingredient: &'static Item,

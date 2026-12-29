@@ -1,9 +1,11 @@
 use std::io::{Error, ErrorKind, Read, Write};
 use std::num::NonZero;
 
-use pumpkin_data::item::{BedrockItem, JavaToBedrockItemMapping};
+use pumpkin_data::data_component_impl::{LoreImpl, PotionContentsImpl};
+use pumpkin_data::item::{BedrockItem, Item, JavaToBedrockItemMapping};
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperBedrock};
+use pumpkin_nbt::{Nbt, compound::NbtCompound, deserializer::LeNbtReadHelper, tag::NbtTag};
+use pumpkin_util::translation::Locale;
 
 use crate::{
     codec::{var_int::VarInt, var_uint::VarUInt},
@@ -41,6 +43,22 @@ impl PacketWrite for NetworkItemDescriptor {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         (self.id.0 as i16).write(writer)?;
         self.write_stack_data(writer, None)
+    }
+}
+
+/// Creative and recipe outputs use a `VarInt` item ID and omit the stack network ID.
+#[derive(Clone, Debug)]
+pub struct NetworkItemInstanceDescriptor(pub NetworkItemDescriptor);
+
+impl From<NetworkItemDescriptor> for NetworkItemInstanceDescriptor {
+    fn from(item: NetworkItemDescriptor) -> Self {
+        Self(item)
+    }
+}
+
+impl PacketWrite for NetworkItemInstanceDescriptor {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        self.0.write_item_instance(writer)
     }
 }
 
@@ -104,6 +122,9 @@ impl NetworkItemDescriptor {
     /// crafting packets. Regular item fields use the stack descriptor instead.
     pub fn write_item_instance<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         self.id.write(writer)?;
+        if self.id.0 == 0 {
+            return Ok(());
+        }
         self.stack_size.write(writer)?;
         self.aux_value.write(writer)?;
         self.block_runtime_id.write(writer)?;
@@ -115,22 +136,100 @@ impl NetworkItemDescriptor {
             return VarUInt(0).write(writer);
         }
 
+        let buf = self.user_data()?;
+        VarUInt(buf.len() as u32).write(writer)?;
+        writer.write_all(&buf)
+    }
+
+    fn user_data(&self) -> Result<Vec<u8>, Error> {
         let mut buf = Vec::new();
         if self.nbt_data.is_empty() {
             (0i16).write(&mut buf)?;
         } else {
             (-1i16).write(&mut buf)?;
             (1i8).write(&mut buf)?;
-            self.nbt_data.clone().write_to_writer_bedrock(&mut buf)?;
+            self.nbt_data.clone().write_to_writer_le(&mut buf)?;
         }
         write_user_data_strings(&mut buf, &self.place_on_blocks)?;
         write_user_data_strings(&mut buf, &self.destroy_blocks)?;
         if self.id.0 == i32::from(BedrockItem::SHIELD.id) {
             self.shield_blocking_tick.write(&mut buf)?;
         }
-        VarUInt(buf.len() as u32).write(writer)?;
-        writer.write_all(&buf)
+        Ok(buf)
     }
+}
+
+/// Encodes Bedrock potion metadata for stacks and brewing mixes.
+#[must_use]
+pub fn potion_aux_value(mapping: &JavaToBedrockItemMapping, potion_id: u8) -> u32 {
+    if mapping.java_item == &Item::TIPPED_ARROW {
+        // Bedrock reserves arrow metadata zero for ordinary arrows.
+        u32::from(potion_id) + 1
+    } else if [&Item::POTION, &Item::SPLASH_POTION, &Item::LINGERING_POTION]
+        .contains(&mapping.java_item)
+    {
+        u32::from(potion_id)
+    } else {
+        mapping.bedrock_data
+    }
+}
+
+/// Bedrock metadata for a stack used as a network item or an exact recipe ingredient.
+#[must_use]
+pub fn item_aux_value(stack: &ItemStack, mapping: &JavaToBedrockItemMapping) -> u32 {
+    if let Some(contents) = stack.get_data_component::<PotionContentsImpl>()
+        && let Some(id) = contents.potion_id.and_then(|id| u8::try_from(id).ok())
+        && let Some(potion) = pumpkin_data::potion::Potion::from_id(id)
+    {
+        return potion_aux_value(mapping, potion.bedrock_id);
+    }
+    mapping.bedrock_data
+}
+
+fn item_display_text(mut text: String) -> String {
+    // Fixed-width little-endian NBT prefixes strings with a u16 byte length.
+    text.truncate(text.floor_char_boundary(usize::from(u16::MAX)));
+    text
+}
+
+fn item_display_nbt(stack: &ItemStack) -> Nbt {
+    let mut tag = Nbt::default();
+    let mut display = NbtCompound::new();
+    if let Some(name) = stack.get_custom_name() {
+        display.put_string(
+            "Name",
+            item_display_text(name.0.to_bedrock_legacy(Locale::EnUs)),
+        );
+    }
+
+    if stack.has_foil() {
+        tag.root_tag.put_list("ench", Vec::new());
+    }
+    if let Some(lore) = stack.get_data_component::<LoreImpl>()
+        && !lore.lines.is_empty()
+    {
+        let lines = lore
+            .lines
+            .iter()
+            .map(|line| {
+                NbtTag::String(item_display_text(line.0.to_bedrock_legacy(Locale::EnUs)).into())
+            })
+            .collect();
+        display.put_list("Lore", lines);
+    }
+    if !display.is_empty() {
+        tag.root_tag.put_compound("display", display);
+    }
+    if stack.get_damage() > 0 {
+        // Bedrock fishing rods have six times the Java durability.
+        let damage = if stack.item == &Item::FISHING_ROD {
+            stack.get_damage().saturating_mul(6)
+        } else {
+            stack.get_damage()
+        };
+        tag.root_tag.put_int("Damage", damage);
+    }
+    tag
 }
 
 impl From<&ItemStack> for NetworkItemDescriptor {
@@ -143,9 +242,9 @@ impl From<&ItemStack> for NetworkItemDescriptor {
                 |mapping| Self {
                     id: VarInt::from(mapping.bedrock_item.id),
                     stack_size: stack.item_count as u16,
-                    aux_value: VarUInt(mapping.bedrock_data),
+                    aux_value: VarUInt(item_aux_value(stack, mapping)),
                     block_runtime_id: VarInt::from(mapping.bedrock_block_state),
-                    nbt_data: Nbt::default(),
+                    nbt_data: item_display_nbt(stack),
                     place_on_blocks: Vec::default(),
                     destroy_blocks: Vec::default(),
                     shield_blocking_tick: 0,
@@ -248,23 +347,17 @@ impl PacketRead for ItemStackWrapper {
 
 impl From<&ItemStack> for ItemStackWrapper {
     fn from(stack: &ItemStack) -> Self {
-        if stack.is_empty() {
-            Self::default()
-        } else {
-            JavaToBedrockItemMapping::from_java_item_id(stack.get_item().id).map_or(
-                Self::default(),
-                |mapping| Self {
-                    id: mapping.bedrock_item.id,
-                    stack_size: stack.item_count as u16,
-                    aux_value: VarUInt(mapping.bedrock_data),
-                    block_runtime_id: VarInt::from(mapping.bedrock_block_state),
-                    nbt_data: Nbt::default(),
-                    place_on_blocks: Vec::default(),
-                    destroy_blocks: Vec::default(),
-                    shield_blocking_tick: 0,
-                    net_id: Some(stack.uid),
-                },
-            )
+        let descriptor = NetworkItemDescriptor::from(stack);
+        Self {
+            id: descriptor.id.0 as i16,
+            stack_size: descriptor.stack_size,
+            aux_value: descriptor.aux_value,
+            block_runtime_id: descriptor.block_runtime_id,
+            nbt_data: descriptor.nbt_data,
+            place_on_blocks: descriptor.place_on_blocks,
+            destroy_blocks: descriptor.destroy_blocks,
+            shield_blocking_tick: descriptor.shield_blocking_tick,
+            net_id: (descriptor.id.0 != 0).then_some(stack.uid),
         }
     }
 }
@@ -347,25 +440,20 @@ impl PacketRead for NetworkItemStackDescriptor {
 
 impl From<&ItemStack> for NetworkItemStackDescriptor {
     fn from(stack: &ItemStack) -> Self {
-        if stack.is_empty() {
-            Self::default()
-        } else {
-            JavaToBedrockItemMapping::from_java_item_id(stack.get_item().id).map_or(
-                Self::default(),
-                |mapping| {
-                    // Empty NBT followed by empty can-place and can-destroy lists.
-                    let extra_data = vec![0; 10];
-
-                    Self {
-                        id: mapping.bedrock_item.id,
-                        stack_size: stack.item_count as u16,
-                        aux_value: VarUInt(mapping.bedrock_data),
-                        block_runtime_id: VarUInt(mapping.bedrock_block_state as u32),
-                        extra_data,
-                        net_id: Some(stack.uid),
-                    }
-                },
-            )
+        let descriptor = NetworkItemDescriptor::from(stack);
+        if descriptor.id.0 == 0 {
+            return Self::default();
+        }
+        let Ok(extra_data) = descriptor.user_data() else {
+            return Self::default();
+        };
+        Self {
+            id: descriptor.id.0 as i16,
+            stack_size: descriptor.stack_size,
+            aux_value: descriptor.aux_value,
+            block_runtime_id: VarUInt(descriptor.block_runtime_id.0.cast_unsigned()),
+            extra_data,
+            net_id: Some(stack.uid),
         }
     }
 }
@@ -651,7 +739,7 @@ fn read_user_data(
     let nbt_version = i16::read(&mut cursor)?;
     let nbt_data = if nbt_version == -1 {
         let _version = i8::read(&mut cursor)?;
-        let mut nbt_reader = NbtReadHelperBedrock::new(&mut cursor);
+        let mut nbt_reader = LeNbtReadHelper::new(&mut cursor);
         Nbt::read(&mut nbt_reader)
             .map_err(|error| Error::new(std::io::ErrorKind::InvalidData, error))?
     } else {
@@ -677,6 +765,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn item_user_data_uses_little_endian_nbt() -> Result<(), Error> {
+        let mut item = NetworkItemDescriptor::default();
+        item.nbt_data.root_tag.put_string("x", "é".to_string());
+        let bytes = vec![
+            0xff, 0xff, 1, 10, 0, 0, 8, 1, 0, b'x', 2, 0, 0xc3, 0xa9, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        assert_eq!(item.user_data()?, bytes);
+        assert_eq!(
+            read_user_data(bytes, false)?.0.root_tag.get_string("x"),
+            Some("é")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn parses_disc_press_and_virtual_container_names() {
         assert_eq!(
             ContainerName::try_from(67).unwrap(),
@@ -698,5 +801,53 @@ mod tests {
             ContainerName::try_from(71).unwrap(),
             ContainerName::VirtualContainer
         );
+    }
+
+    #[test]
+    fn write_item_instance_empty_writes_only_zero_id() {
+        let empty = NetworkItemDescriptor::default();
+        let nonempty = NetworkItemDescriptor {
+            id: VarInt(42),
+            stack_size: 3,
+            aux_value: VarUInt(1),
+            block_runtime_id: VarInt(0),
+            nbt_data: Nbt::default(),
+            place_on_blocks: Vec::new(),
+            destroy_blocks: Vec::new(),
+            shield_blocking_tick: 0,
+        };
+        let marker = 0x5Au8;
+
+        let mut buf = Vec::new();
+        empty
+            .write_item_instance(&mut buf)
+            .expect("empty item instance should write");
+        assert_eq!(
+            buf,
+            vec![0],
+            "empty item instance must only write VarInt(0)"
+        );
+
+        nonempty
+            .write_item_instance(&mut buf)
+            .expect("nonempty item instance should write");
+        buf.push(marker);
+
+        let mut cursor = std::io::Cursor::new(&buf);
+        let first_id = VarInt::read(&mut cursor).expect("first id");
+        assert_eq!(first_id.0, 0);
+
+        let second_id = VarInt::read(&mut cursor).expect("second id");
+        assert_eq!(second_id.0, 42);
+        let stack_size = u16::read(&mut cursor).expect("stack_size");
+        assert_eq!(stack_size, 3);
+        let aux = VarUInt::read(&mut cursor).expect("aux");
+        assert_eq!(aux.0, 1);
+        let runtime_id = VarInt::read(&mut cursor).expect("block_runtime_id");
+        assert_eq!(runtime_id.0, 0);
+        let user_data_len = VarUInt::read(&mut cursor).expect("user_data_len").0 as usize;
+        let pos = cursor.position() as usize;
+        assert_eq!(buf[pos + user_data_len], marker);
+        assert_eq!(pos + user_data_len + 1, buf.len());
     }
 }

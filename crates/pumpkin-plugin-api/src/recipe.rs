@@ -18,7 +18,7 @@
 //! async fn register_recipes(server: &Server) {
 //!     let manager = server.get_recipe_manager();
 //!
-//!     manager.register(
+//!     manager.register_recipe(
 //!         ShapedRecipeBuilder::new("my_plugin:super_sword", ItemStack::new("minecraft:diamond_sword", 1))
 //!             .pattern([
 //!                 " D ",
@@ -44,7 +44,7 @@
 //! async fn register_recipes(server: &Server) {
 //!     let manager = server.get_recipe_manager();
 //!
-//!     manager.register(
+//!     manager.register_recipe(
 //!         ShapelessRecipeBuilder::new("my_plugin:flint_from_gravel", ItemStack::new("minecraft:flint", 1))
 //!             .ingredient_count("minecraft:gravel", 3)
 //!             .category(RecipeCategory::Misc)
@@ -62,7 +62,7 @@
 //! async fn register_recipes(server: &Server) {
 //!     let manager = server.get_recipe_manager();
 //!
-//!     manager.register(
+//!     manager.register_recipe(
 //!         CookingRecipeBuilder::smelting(
 //!             "my_plugin:fast_iron",
 //!             "minecraft:raw_iron",
@@ -78,8 +78,11 @@
 use std::collections::HashMap;
 
 pub use crate::wit::pumpkin::plugin::recipe::{
-    CookingRecipe, CookingType, Ingredient as WitIngredient, RecipeCategory, RecipeManager,
-    ShapedRecipe, ShapelessRecipe,
+    BrewingRecipe, CookingRecipe, CookingRecipeEntry, CookingType, CraftingIngredient,
+    CraftingRemainder, CustomDataIngredient, Ingredient as WitIngredient, Recipe, RecipeCategory,
+    RecipeError as WitRecipeError, RecipeInfo, RecipeIngredient as WitRecipeIngredient, RecipeKind,
+    RecipeManager, ShapedCraftingRecipe, ShapedRecipe, ShapelessCraftingRecipe, ShapelessRecipe,
+    SmithingTransformRecipe, SmithingTrimRecipe, StonecuttingRecipe, TransmuteRecipe,
 };
 use crate::{Context, ItemStack, Server};
 
@@ -89,7 +92,10 @@ use crate::{Context, ItemStack, Server};
 /// - A specific item ID (e.g. `"minecraft:diamond"` or `"diamond"`).
 /// - A tag representing a group of items (e.g. `"#minecraft:logs"` or `"#logs"`).
 /// - One of multiple specific items.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// - An exact `ItemStack` (matching item + all data components).
+/// - One of multiple exact `ItemStack`s.
+/// - An item ID plus a required `custom_data` NBT entry (ignoring enchantments, rename, durability).
+#[derive(Debug)]
 pub enum Ingredient {
     /// A specific item by registry key (e.g., `"minecraft:diamond"`).
     Item(String),
@@ -97,9 +103,38 @@ pub enum Ingredient {
     Tag(String),
     /// One of multiple specific items.
     OneOf(Vec<String>),
+    /// Exact item and data-component match (Paper `ExactChoice` parity).
+    Exact(ItemStack),
+    /// Matches any of the provided stacks by exact item and data components.
+    ExactOneOf(Vec<ItemStack>),
+    /// Matches item ID plus a required `custom_data` key/value, ignoring unrelated components.
+    CustomData {
+        /// Item registry key (e.g. `"minecraft:diamond"`).
+        item: String,
+        /// Key in `minecraft:custom_data` (supports `"namespace:key"` or flat key).
+        key: String,
+        /// Optional required stringified value (`None` checks key presence only).
+        value: Option<String>,
+    },
 }
 
 impl Ingredient {
+    /// Clones this ingredient when it does not contain a non-cloneable [`ItemStack`] handle.
+    #[must_use]
+    pub fn try_clone(&self) -> Option<Self> {
+        match self {
+            Self::Item(s) => Some(Self::Item(s.clone())),
+            Self::Tag(s) => Some(Self::Tag(s.clone())),
+            Self::OneOf(v) => Some(Self::OneOf(v.clone())),
+            Self::CustomData { item, key, value } => Some(Self::CustomData {
+                item: item.clone(),
+                key: key.clone(),
+                value: value.clone(),
+            }),
+            Self::Exact(_) | Self::ExactOneOf(_) => None,
+        }
+    }
+
     /// Creates an ingredient matching a specific item ID.
     ///
     /// If no namespace is provided (e.g., `"diamond"`), `"minecraft:"` is prepended.
@@ -148,6 +183,41 @@ impl Ingredient {
         S: AsRef<str>,
     {
         Self::one_of(items)
+    }
+
+    /// Creates an ingredient matching an exact [`ItemStack`] (item + all data components).
+    #[must_use]
+    pub const fn exact(stack: ItemStack) -> Self {
+        Self::Exact(stack)
+    }
+
+    /// Creates an ingredient matching any of the provided exact [`ItemStack`]s.
+    pub fn exact_one_of<I>(stacks: I) -> Self
+    where
+        I: IntoIterator<Item = ItemStack>,
+    {
+        Self::ExactOneOf(stacks.into_iter().collect())
+    }
+
+    /// Creates an ingredient matching an item ID plus a `custom_data` key (and optional value),
+    /// ignoring enchantments, custom names, and durability.
+    #[must_use]
+    pub fn custom_data(
+        item: impl AsRef<str>,
+        key: impl Into<String>,
+        value: Option<String>,
+    ) -> Self {
+        Self::CustomData {
+            item: crate::keys::qualify(item.as_ref()),
+            key: key.into(),
+            value,
+        }
+    }
+}
+
+impl From<ItemStack> for Ingredient {
+    fn from(stack: ItemStack) -> Self {
+        Self::Exact(stack)
     }
 }
 
@@ -205,12 +275,17 @@ impl From<&[&str]> for Ingredient {
     }
 }
 
-impl From<Ingredient> for WitIngredient {
+impl From<Ingredient> for WitRecipeIngredient {
     fn from(ing: Ingredient) -> Self {
         match ing {
             Ingredient::Item(id) => Self::Item(id),
             Ingredient::Tag(tag) => Self::Tag(tag),
             Ingredient::OneOf(items) => Self::OneOf(items),
+            Ingredient::Exact(stack) => Self::Exact(stack),
+            Ingredient::ExactOneOf(stacks) => Self::ExactOneOf(stacks),
+            Ingredient::CustomData { item, key, value } => {
+                Self::CustomData(CustomDataIngredient { item, key, value })
+            }
         }
     }
 }
@@ -221,6 +296,23 @@ impl From<WitIngredient> for Ingredient {
             WitIngredient::Item(id) => Self::Item(id),
             WitIngredient::Tag(tag) => Self::Tag(tag),
             WitIngredient::OneOf(items) => Self::OneOf(items),
+        }
+    }
+}
+
+impl From<WitRecipeIngredient> for Ingredient {
+    fn from(ing: WitRecipeIngredient) -> Self {
+        match ing {
+            WitRecipeIngredient::Item(id) => Self::Item(id),
+            WitRecipeIngredient::Tag(tag) => Self::Tag(tag),
+            WitRecipeIngredient::OneOf(items) => Self::OneOf(items),
+            WitRecipeIngredient::Exact(stack) => Self::Exact(stack),
+            WitRecipeIngredient::ExactOneOf(stacks) => Self::ExactOneOf(stacks),
+            WitRecipeIngredient::CustomData(cd) => Self::CustomData {
+                item: cd.item,
+                key: cd.key,
+                value: cd.value,
+            },
         }
     }
 }
@@ -252,6 +344,31 @@ pub enum RecipeError {
     NoIngredients,
     /// Too many ingredients in a shapeless recipe (maximum 9).
     TooManyIngredients(usize),
+    /// The recipe or fuel identifier is malformed.
+    InvalidId(String),
+    /// A shaped recipe pattern is invalid.
+    InvalidPattern(String),
+    /// An ingredient is empty or references an unknown item or malformed tag key.
+    InvalidIngredient(String),
+    /// The output item stack is empty or invalid.
+    InvalidOutput(String),
+    /// The recipe book category is incompatible with the recipe type.
+    InvalidCategory(String),
+    /// Another recipe parameter (such as burn ticks, cooking time, experience, or trim pattern) is invalid.
+    InvalidParameter(String),
+}
+
+impl From<WitRecipeError> for RecipeError {
+    fn from(err: WitRecipeError) -> Self {
+        match err {
+            WitRecipeError::InvalidId(msg) => Self::InvalidId(msg),
+            WitRecipeError::InvalidPattern(msg) => Self::InvalidPattern(msg),
+            WitRecipeError::InvalidIngredient(msg) => Self::InvalidIngredient(msg),
+            WitRecipeError::InvalidOutput(msg) => Self::InvalidOutput(msg),
+            WitRecipeError::InvalidCategory(msg) => Self::InvalidCategory(msg),
+            WitRecipeError::InvalidParameter(msg) => Self::InvalidParameter(msg),
+        }
+    }
 }
 
 impl std::fmt::Display for RecipeError {
@@ -285,6 +402,12 @@ impl std::fmt::Display for RecipeError {
                     "shapeless recipe has too many ingredients ({count}, max 9)"
                 )
             }
+            Self::InvalidId(msg)
+            | Self::InvalidPattern(msg)
+            | Self::InvalidIngredient(msg)
+            | Self::InvalidOutput(msg)
+            | Self::InvalidCategory(msg)
+            | Self::InvalidParameter(msg) => write!(f, "{msg}"),
         }
     }
 }
@@ -296,10 +419,12 @@ pub struct ShapedRecipeBuilder {
     id: String,
     pattern: Vec<String>,
     keys: HashMap<char, Ingredient>,
+    remainders: HashMap<char, CraftingRemainder>,
     output: ItemStack,
     group: Option<String>,
     category: Option<RecipeCategory>,
     show_notification: Option<bool>,
+    permission: Option<String>,
 }
 
 impl ShapedRecipeBuilder {
@@ -310,10 +435,12 @@ impl ShapedRecipeBuilder {
             id: id.into(),
             pattern: Vec::new(),
             keys: HashMap::new(),
+            remainders: HashMap::new(),
             output,
             group: None,
             category: None,
             show_notification: None,
+            permission: None,
         }
     }
 
@@ -357,6 +484,42 @@ impl ShapedRecipeBuilder {
         self
     }
 
+    /// Defines an ingredient with a custom remainder left in the grid slot after crafting.
+    #[must_use]
+    pub fn key_with_remainder(
+        mut self,
+        symbol: char,
+        ingredient: impl Into<Ingredient>,
+        remainder: ItemStack,
+    ) -> Self {
+        self.keys.insert(symbol, ingredient.into());
+        self.remainders
+            .insert(symbol, CraftingRemainder::Item(remainder));
+        self
+    }
+
+    /// Defines a tool ingredient that takes `damage` durability per craft (breaking at max damage).
+    #[must_use]
+    pub fn key_with_damage(
+        mut self,
+        symbol: char,
+        ingredient: impl Into<Ingredient>,
+        damage: u32,
+    ) -> Self {
+        self.keys.insert(symbol, ingredient.into());
+        self.remainders
+            .insert(symbol, CraftingRemainder::Damage(damage));
+        self
+    }
+
+    /// Defines an ingredient that is consumed completely (suppressing any vanilla remainder).
+    #[must_use]
+    pub fn key_consume(mut self, symbol: char, ingredient: impl Into<Ingredient>) -> Self {
+        self.keys.insert(symbol, ingredient.into());
+        self.remainders.insert(symbol, CraftingRemainder::Consume);
+        self
+    }
+
     /// Sets the recipe group.
     #[must_use]
     pub fn group(mut self, group: impl Into<String>) -> Self {
@@ -375,6 +538,13 @@ impl ShapedRecipeBuilder {
     #[must_use]
     pub const fn show_notification(mut self, show: bool) -> Self {
         self.show_notification = Some(show);
+        self
+    }
+
+    /// Sets an optional permission node required to see and craft this recipe.
+    #[must_use]
+    pub fn permission(mut self, permission: impl Into<String>) -> Self {
+        self.permission = Some(permission.into());
         self
     }
 
@@ -419,26 +589,36 @@ impl ShapedRecipeBuilder {
         Ok(())
     }
 
-    /// Builds the shaped recipe after validating and trimming empty outer rows and columns.
+    /// Builds the v0.3 shaped crafting recipe after validating and trimming empty outer rows/columns.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn build(self) -> Result<(String, ShapedRecipe), RecipeError> {
+    pub fn build(mut self) -> Result<(String, ShapedCraftingRecipe), RecipeError> {
         self.validate()?;
         let pattern = trim_shaped_pattern(&self.pattern)?;
-        let key_list: Vec<(String, WitIngredient)> = self
+        let key_list: Vec<(String, CraftingIngredient)> = self
             .keys
             .into_iter()
-            .map(|(k, v)| (k.to_string(), v.into()))
+            .map(|(k, v)| {
+                let remainder = self.remainders.remove(&k);
+                (
+                    k.to_string(),
+                    CraftingIngredient {
+                        ingredient: v.into(),
+                        remainder,
+                    },
+                )
+            })
             .collect();
 
-        let recipe = ShapedRecipe {
+        let recipe = ShapedCraftingRecipe {
             pattern,
             key: key_list,
             output: self.output,
             group: self.group,
             category: self.category,
             show_notification: self.show_notification,
+            permission: self.permission,
         };
         Ok((self.id, recipe))
     }
@@ -448,7 +628,7 @@ impl ShapedRecipeBuilder {
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
     pub async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
-        manager.register(self).await
+        manager.register_recipe(self).await
     }
 
     /// Registers this shaped recipe with the server.
@@ -493,10 +673,13 @@ fn trim_shaped_pattern(pattern: &[String]) -> Result<Vec<String>, RecipeError> {
 /// Builder for constructing and registering shapeless crafting recipes.
 pub struct ShapelessRecipeBuilder {
     id: String,
-    ingredients: Vec<Ingredient>,
+    ingredients: Vec<(Ingredient, Option<CraftingRemainder>)>,
     output: ItemStack,
     group: Option<String>,
     category: Option<RecipeCategory>,
+    show_notification: Option<bool>,
+    permission: Option<String>,
+    non_cloneable_repeat: bool,
 }
 
 impl ShapelessRecipeBuilder {
@@ -509,13 +692,48 @@ impl ShapelessRecipeBuilder {
             output,
             group: None,
             category: None,
+            show_notification: None,
+            permission: None,
+            non_cloneable_repeat: false,
         }
     }
 
     /// Adds an ingredient to the recipe.
     #[must_use]
     pub fn ingredient(mut self, ingredient: impl Into<Ingredient>) -> Self {
-        self.ingredients.push(ingredient.into());
+        self.ingredients.push((ingredient.into(), None));
+        self
+    }
+
+    /// Adds an ingredient with a custom remainder left in the grid slot after crafting.
+    #[must_use]
+    pub fn ingredient_with_remainder(
+        mut self,
+        ingredient: impl Into<Ingredient>,
+        remainder: ItemStack,
+    ) -> Self {
+        self.ingredients
+            .push((ingredient.into(), Some(CraftingRemainder::Item(remainder))));
+        self
+    }
+
+    /// Adds a tool ingredient that takes `damage` durability per craft (breaking at max damage).
+    #[must_use]
+    pub fn ingredient_with_damage(
+        mut self,
+        ingredient: impl Into<Ingredient>,
+        damage: u32,
+    ) -> Self {
+        self.ingredients
+            .push((ingredient.into(), Some(CraftingRemainder::Damage(damage))));
+        self
+    }
+
+    /// Adds an ingredient that is consumed completely (suppressing any vanilla remainder).
+    #[must_use]
+    pub fn ingredient_consume(mut self, ingredient: impl Into<Ingredient>) -> Self {
+        self.ingredients
+            .push((ingredient.into(), Some(CraftingRemainder::Consume)));
         self
     }
 
@@ -526,11 +744,26 @@ impl ShapelessRecipeBuilder {
     }
 
     /// Adds multiple copies of an ingredient to the recipe.
+    ///
+    /// Supports item IDs, tags, `OneOf`, and `CustomData` ingredients. For `Exact` / `ExactOneOf`
+    /// ingredients with `count > 1`, call [`ShapelessRecipeBuilder::ingredient`] for each slot.
     #[must_use]
     pub fn ingredient_count(mut self, ingredient: impl Into<Ingredient>, count: usize) -> Self {
-        let ing = ingredient.into();
-        for _ in 0..count {
-            self.ingredients.push(ing.clone());
+        if let Some(last) = count.checked_sub(1) {
+            let ing = ingredient.into();
+            if last > 0 {
+                if let Some(first_copy) = ing.try_clone() {
+                    self.ingredients.push((first_copy, None));
+                    for _ in 1..last {
+                        if let Some(copy) = ing.try_clone() {
+                            self.ingredients.push((copy, None));
+                        }
+                    }
+                } else {
+                    self.non_cloneable_repeat = true;
+                }
+            }
+            self.ingredients.push((ing, None));
         }
         self
     }
@@ -543,7 +776,7 @@ impl ShapelessRecipeBuilder {
         T: Into<Ingredient>,
     {
         for ing in ingredients {
-            self.ingredients.push(ing.into());
+            self.ingredients.push((ing.into(), None));
         }
         self
     }
@@ -562,13 +795,32 @@ impl ShapelessRecipeBuilder {
         self
     }
 
+    /// Sets whether to show a toast notification when the player unlocks this recipe.
+    #[must_use]
+    pub const fn show_notification(mut self, show: bool) -> Self {
+        self.show_notification = Some(show);
+        self
+    }
+
+    /// Sets an optional permission node required to see and craft this recipe.
+    #[must_use]
+    pub fn permission(mut self, permission: impl Into<String>) -> Self {
+        self.permission = Some(permission.into());
+        self
+    }
+
     /// Validates the recipe configuration.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if the ID is empty, ingredients list is empty, or exceeds 9 items.
-    pub const fn validate(&self) -> Result<(), RecipeError> {
+    pub fn validate(&self) -> Result<(), RecipeError> {
         if self.id.is_empty() {
             return Err(RecipeError::EmptyId);
+        }
+        if self.non_cloneable_repeat {
+            return Err(RecipeError::InvalidIngredient(
+                "exact ItemStack ingredients cannot be repeated with ingredient_count; call .ingredient(...) for each slot".to_string(),
+            ));
         }
         if self.ingredients.is_empty() {
             return Err(RecipeError::NoIngredients);
@@ -579,20 +831,28 @@ impl ShapelessRecipeBuilder {
         Ok(())
     }
 
-    /// Builds the shapeless recipe structure after validating.
+    /// Builds the v0.3 shapeless crafting recipe structure.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn build(self) -> Result<(String, ShapelessRecipe), RecipeError> {
+    pub fn build(self) -> Result<(String, ShapelessCraftingRecipe), RecipeError> {
         self.validate()?;
-        let ingredients: Vec<WitIngredient> =
-            self.ingredients.into_iter().map(Into::into).collect();
+        let ingredients: Vec<CraftingIngredient> = self
+            .ingredients
+            .into_iter()
+            .map(|(ing, remainder)| CraftingIngredient {
+                ingredient: ing.into(),
+                remainder,
+            })
+            .collect();
 
-        let recipe = ShapelessRecipe {
+        let recipe = ShapelessCraftingRecipe {
             ingredients,
             output: self.output,
             group: self.group,
             category: self.category,
+            show_notification: self.show_notification,
+            permission: self.permission,
         };
         Ok((self.id, recipe))
     }
@@ -602,7 +862,7 @@ impl ShapelessRecipeBuilder {
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
     pub async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
-        manager.register(self).await
+        manager.register_recipe(self).await
     }
 
     /// Registers this shapeless recipe with the server.
@@ -634,6 +894,7 @@ pub struct CookingRecipeBuilder {
     experience: f32,
     group: Option<String>,
     category: Option<RecipeCategory>,
+    permission: Option<String>,
 }
 
 impl CookingRecipeBuilder {
@@ -659,6 +920,7 @@ impl CookingRecipeBuilder {
             experience: 0.0,
             group: None,
             category: None,
+            permission: None,
         }
     }
 
@@ -758,6 +1020,13 @@ impl CookingRecipeBuilder {
         self
     }
 
+    /// Sets an optional permission node required to view this recipe in the recipe book.
+    #[must_use]
+    pub fn permission(mut self, permission: impl Into<String>) -> Self {
+        self.permission = Some(permission.into());
+        self
+    }
+
     /// Validates the recipe configuration.
     ///
     /// # Errors
@@ -769,22 +1038,23 @@ impl CookingRecipeBuilder {
         Ok(())
     }
 
-    /// Builds the cooking recipe structure after validating.
+    /// Builds the cooking recipe entry structure after validating.
     ///
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
-    pub fn build(self) -> Result<(String, CookingType, CookingRecipe), RecipeError> {
+    pub fn build(self) -> Result<(String, CookingRecipeEntry), RecipeError> {
         self.validate()?;
-        let ingredient = self.ingredient.into();
-        let recipe = CookingRecipe {
-            ingredient,
+        let entry = CookingRecipeEntry {
+            station: self.cooking_type,
+            ingredient: self.ingredient.into(),
             output: self.output,
             experience: self.experience,
             cooking_time: self.cooking_time,
             group: self.group,
             category: self.category,
+            permission: self.permission,
         };
-        Ok((self.id, self.cooking_type, recipe))
+        Ok((self.id, entry))
     }
 
     /// Registers this cooking recipe directly with the provided [`RecipeManager`].
@@ -792,7 +1062,7 @@ impl CookingRecipeBuilder {
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
     pub async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
-        manager.register(self).await
+        manager.register_recipe(self).await
     }
 
     /// Registers this cooking recipe with the server.
@@ -814,6 +1084,377 @@ impl CookingRecipeBuilder {
     }
 }
 
+/// Builder for stonecutting recipes.
+pub struct StonecuttingRecipeBuilder {
+    id: String,
+    ingredient: Ingredient,
+    output: ItemStack,
+    group: Option<String>,
+    permission: Option<String>,
+}
+
+impl StonecuttingRecipeBuilder {
+    /// Creates a new stonecutting recipe builder.
+    #[must_use]
+    pub fn new(
+        id: impl Into<String>,
+        ingredient: impl Into<Ingredient>,
+        output: ItemStack,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            ingredient: ingredient.into(),
+            output,
+            group: None,
+            permission: None,
+        }
+    }
+
+    /// Sets the recipe group.
+    #[must_use]
+    pub fn group(mut self, group: impl Into<String>) -> Self {
+        self.group = Some(group.into());
+        self
+    }
+
+    /// Sets an optional permission node required to use this recipe.
+    #[must_use]
+    pub fn permission(mut self, permission: impl Into<String>) -> Self {
+        self.permission = Some(permission.into());
+        self
+    }
+
+    /// Validates the recipe configuration.
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if the ID is empty.
+    pub const fn validate(&self) -> Result<(), RecipeError> {
+        if self.id.is_empty() {
+            return Err(RecipeError::EmptyId);
+        }
+        Ok(())
+    }
+
+    /// Builds the stonecutting recipe structure after validating.
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if validation fails.
+    pub fn build(self) -> Result<(String, StonecuttingRecipe), RecipeError> {
+        self.validate()?;
+        let recipe = StonecuttingRecipe {
+            ingredient: self.ingredient.into(),
+            output: self.output,
+            group: self.group,
+            permission: self.permission,
+        };
+        Ok((self.id, recipe))
+    }
+
+    /// Registers this stonecutting recipe directly with the provided [`RecipeManager`].
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if validation fails.
+    pub async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
+        manager.register_recipe(self).await
+    }
+}
+
+/// Builder for smithing transform recipes.
+pub struct SmithingTransformRecipeBuilder {
+    id: String,
+    template: Ingredient,
+    base: Ingredient,
+    addition: Ingredient,
+    output: ItemStack,
+    permission: Option<String>,
+}
+
+impl SmithingTransformRecipeBuilder {
+    /// Creates a new smithing transform recipe builder.
+    #[must_use]
+    pub fn new(
+        id: impl Into<String>,
+        template: impl Into<Ingredient>,
+        base: impl Into<Ingredient>,
+        addition: impl Into<Ingredient>,
+        output: ItemStack,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            template: template.into(),
+            base: base.into(),
+            addition: addition.into(),
+            output,
+            permission: None,
+        }
+    }
+
+    /// Sets an optional permission node required to use this recipe.
+    #[must_use]
+    pub fn permission(mut self, permission: impl Into<String>) -> Self {
+        self.permission = Some(permission.into());
+        self
+    }
+
+    /// Builds the smithing transform recipe after validating.
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if the ID is empty.
+    pub fn build(self) -> Result<(String, SmithingTransformRecipe), RecipeError> {
+        if self.id.is_empty() {
+            return Err(RecipeError::EmptyId);
+        }
+        Ok((
+            self.id,
+            SmithingTransformRecipe {
+                template: self.template.into(),
+                base: self.base.into(),
+                addition: self.addition.into(),
+                output: self.output,
+                permission: self.permission,
+            },
+        ))
+    }
+
+    /// Registers this smithing transform recipe with the provided [`RecipeManager`].
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if validation fails.
+    pub async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
+        manager.register_recipe(self).await
+    }
+}
+
+/// Builder for smithing armor trim recipes.
+pub struct SmithingTrimRecipeBuilder {
+    id: String,
+    template: Ingredient,
+    base: Ingredient,
+    addition: Ingredient,
+    pattern: String,
+    permission: Option<String>,
+}
+
+impl SmithingTrimRecipeBuilder {
+    /// Creates a new smithing trim recipe builder.
+    #[must_use]
+    pub fn new(
+        id: impl Into<String>,
+        template: impl Into<Ingredient>,
+        base: impl Into<Ingredient>,
+        addition: impl Into<Ingredient>,
+        pattern: impl AsRef<str>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            template: template.into(),
+            base: base.into(),
+            addition: addition.into(),
+            pattern: crate::keys::qualify(pattern.as_ref()),
+            permission: None,
+        }
+    }
+
+    /// Sets an optional permission node required to use this recipe.
+    #[must_use]
+    pub fn permission(mut self, permission: impl Into<String>) -> Self {
+        self.permission = Some(permission.into());
+        self
+    }
+
+    /// Builds the smithing trim recipe after validating.
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if the ID is empty.
+    pub fn build(self) -> Result<(String, SmithingTrimRecipe), RecipeError> {
+        if self.id.is_empty() {
+            return Err(RecipeError::EmptyId);
+        }
+        Ok((
+            self.id,
+            SmithingTrimRecipe {
+                template: self.template.into(),
+                base: self.base.into(),
+                addition: self.addition.into(),
+                pattern: self.pattern,
+                permission: self.permission,
+            },
+        ))
+    }
+
+    /// Registers this smithing trim recipe with the provided [`RecipeManager`].
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if validation fails.
+    pub async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
+        manager.register_recipe(self).await
+    }
+}
+
+/// Builder for brewing stand recipes.
+pub struct BrewingRecipeBuilder {
+    id: String,
+    input_item: String,
+    input_potion: Option<String>,
+    reagent: Ingredient,
+    output_item: String,
+    output_potion: Option<String>,
+    permission: Option<String>,
+}
+
+impl BrewingRecipeBuilder {
+    /// Creates a new brewing recipe builder.
+    #[must_use]
+    pub fn new(
+        id: impl Into<String>,
+        input_item: impl AsRef<str>,
+        reagent: impl Into<Ingredient>,
+        output_item: impl AsRef<str>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            input_item: crate::keys::qualify(input_item.as_ref()),
+            input_potion: None,
+            reagent: reagent.into(),
+            output_item: crate::keys::qualify(output_item.as_ref()),
+            output_potion: None,
+            permission: None,
+        }
+    }
+
+    /// Sets the required input potion key (e.g. `"minecraft:awkward"`).
+    #[must_use]
+    pub fn input_potion(mut self, potion: impl AsRef<str>) -> Self {
+        self.input_potion = Some(crate::keys::qualify(potion.as_ref()));
+        self
+    }
+
+    /// Sets the output potion key (e.g. `"minecraft:swiftness"`).
+    #[must_use]
+    pub fn output_potion(mut self, potion: impl AsRef<str>) -> Self {
+        self.output_potion = Some(crate::keys::qualify(potion.as_ref()));
+        self
+    }
+
+    /// Sets an optional permission node.
+    #[must_use]
+    pub fn permission(mut self, permission: impl Into<String>) -> Self {
+        self.permission = Some(permission.into());
+        self
+    }
+
+    /// Builds the brewing recipe after validating.
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if the ID is empty.
+    pub fn build(self) -> Result<(String, BrewingRecipe), RecipeError> {
+        if self.id.is_empty() {
+            return Err(RecipeError::EmptyId);
+        }
+        Ok((
+            self.id,
+            BrewingRecipe {
+                input_item: self.input_item,
+                input_potion: self.input_potion,
+                reagent: self.reagent.into(),
+                output_item: self.output_item,
+                output_potion: self.output_potion,
+                permission: self.permission,
+            },
+        ))
+    }
+
+    /// Registers this brewing recipe with the provided [`RecipeManager`].
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if validation fails.
+    pub async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
+        manager.register_recipe(self).await
+    }
+}
+
+/// Builder for crafting transmute recipes (preserving input item components onto a new item type).
+pub struct TransmuteRecipeBuilder {
+    id: String,
+    input: Ingredient,
+    material: Ingredient,
+    output: ItemStack,
+    group: Option<String>,
+    category: Option<RecipeCategory>,
+    permission: Option<String>,
+}
+
+impl TransmuteRecipeBuilder {
+    /// Creates a new transmute recipe builder.
+    #[must_use]
+    pub fn new(
+        id: impl Into<String>,
+        input: impl Into<Ingredient>,
+        material: impl Into<Ingredient>,
+        output: ItemStack,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            input: input.into(),
+            material: material.into(),
+            output,
+            group: None,
+            category: None,
+            permission: None,
+        }
+    }
+
+    /// Sets the recipe group.
+    #[must_use]
+    pub fn group(mut self, group: impl Into<String>) -> Self {
+        self.group = Some(group.into());
+        self
+    }
+
+    /// Sets the recipe category in the recipe book.
+    #[must_use]
+    pub const fn category(mut self, category: RecipeCategory) -> Self {
+        self.category = Some(category);
+        self
+    }
+
+    /// Sets an optional permission node required to see and craft this recipe.
+    #[must_use]
+    pub fn permission(mut self, permission: impl Into<String>) -> Self {
+        self.permission = Some(permission.into());
+        self
+    }
+
+    /// Builds the transmute recipe after validating.
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if the ID is empty.
+    pub fn build(self) -> Result<(String, TransmuteRecipe), RecipeError> {
+        if self.id.is_empty() {
+            return Err(RecipeError::EmptyId);
+        }
+        Ok((
+            self.id,
+            TransmuteRecipe {
+                input: self.input.into(),
+                material: self.material.into(),
+                output: self.output,
+                group: self.group,
+                category: self.category,
+                permission: self.permission,
+            },
+        ))
+    }
+
+    /// Registers this transmute recipe with the provided [`RecipeManager`].
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if validation fails.
+    pub async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
+        manager.register_recipe(self).await
+    }
+}
+
 /// Trait for recipe types that can be registered with a [`RecipeManager`].
 pub trait RegistrableRecipe {
     /// Registers this recipe with the provided recipe manager.
@@ -826,7 +1467,7 @@ pub trait RegistrableRecipe {
 impl RegistrableRecipe for ShapedRecipeBuilder {
     async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
         let (id, recipe) = self.build()?;
-        manager.register_shaped(id, recipe).await;
+        manager.register(id, Recipe::Shaped(recipe)).await?;
         Ok(())
     }
 }
@@ -834,15 +1475,57 @@ impl RegistrableRecipe for ShapedRecipeBuilder {
 impl RegistrableRecipe for ShapelessRecipeBuilder {
     async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
         let (id, recipe) = self.build()?;
-        manager.register_shapeless(id, recipe).await;
+        manager.register(id, Recipe::Shapeless(recipe)).await?;
         Ok(())
     }
 }
 
 impl RegistrableRecipe for CookingRecipeBuilder {
     async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
-        let (id, cooking_type, recipe) = self.build()?;
-        manager.register_cooking(id, cooking_type, recipe).await;
+        let (id, entry) = self.build()?;
+        manager.register(id, Recipe::Cooking(entry)).await?;
+        Ok(())
+    }
+}
+
+impl RegistrableRecipe for StonecuttingRecipeBuilder {
+    async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
+        let (id, recipe) = self.build()?;
+        manager.register(id, Recipe::Stonecutting(recipe)).await?;
+        Ok(())
+    }
+}
+
+impl RegistrableRecipe for SmithingTransformRecipeBuilder {
+    async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
+        let (id, recipe) = self.build()?;
+        manager
+            .register(id, Recipe::SmithingTransform(recipe))
+            .await?;
+        Ok(())
+    }
+}
+
+impl RegistrableRecipe for SmithingTrimRecipeBuilder {
+    async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
+        let (id, recipe) = self.build()?;
+        manager.register(id, Recipe::SmithingTrim(recipe)).await?;
+        Ok(())
+    }
+}
+
+impl RegistrableRecipe for BrewingRecipeBuilder {
+    async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
+        let (id, recipe) = self.build()?;
+        manager.register(id, Recipe::Brewing(recipe)).await?;
+        Ok(())
+    }
+}
+
+impl RegistrableRecipe for TransmuteRecipeBuilder {
+    async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
+        let (id, recipe) = self.build()?;
+        manager.register(id, Recipe::Transmute(recipe)).await?;
         Ok(())
     }
 }
@@ -861,7 +1544,7 @@ impl Context {
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
     pub async fn register_recipe(&self, recipe: impl RegistrableRecipe) -> Result<(), RecipeError> {
-        self.get_recipe_manager().register(recipe).await
+        self.get_recipe_manager().register_recipe(recipe).await
     }
 
     /// Registers a shaped crafting recipe.
@@ -893,6 +1576,17 @@ impl Context {
     pub async fn register_cooking_recipe(
         &self,
         builder: CookingRecipeBuilder,
+    ) -> Result<(), RecipeError> {
+        self.register_recipe(builder).await
+    }
+
+    /// Registers a stonecutting recipe.
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if validation fails.
+    pub async fn register_stonecutting_recipe(
+        &self,
+        builder: StonecuttingRecipeBuilder,
     ) -> Result<(), RecipeError> {
         self.register_recipe(builder).await
     }
@@ -906,7 +1600,7 @@ impl Server {
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
     pub async fn register_recipe(&self, recipe: impl RegistrableRecipe) -> Result<(), RecipeError> {
-        self.get_recipe_manager().register(recipe).await
+        self.get_recipe_manager().register_recipe(recipe).await
     }
 
     /// Registers a shaped crafting recipe.
@@ -941,16 +1635,25 @@ impl Server {
     ) -> Result<(), RecipeError> {
         self.register_recipe(builder).await
     }
+
+    /// Registers a stonecutting recipe.
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if validation fails.
+    pub async fn register_stonecutting_recipe(
+        &self,
+        builder: StonecuttingRecipeBuilder,
+    ) -> Result<(), RecipeError> {
+        self.register_recipe(builder).await
+    }
 }
 
 impl RecipeManager {
-    /// Registers a custom recipe with the server.
-    ///
-    /// Accepts any recipe builder ([`ShapedRecipeBuilder`], [`ShapelessRecipeBuilder`], [`CookingRecipeBuilder`]).
+    /// Registers a custom recipe with the server using any recipe builder.
     ///
     /// # Examples
     /// ```rust,ignore
-    /// manager.register(
+    /// manager.register_recipe(
     ///     ShapedRecipeBuilder::new("my:sword", output)
     ///         .pattern([" D ", " D ", " S "])
     ///         .key('D', "diamond")
@@ -960,8 +1663,24 @@ impl RecipeManager {
     ///
     /// # Errors
     /// Returns [`RecipeError`] if recipe validation fails.
-    pub async fn register(&self, recipe: impl RegistrableRecipe) -> Result<(), RecipeError> {
+    pub async fn register_recipe(&self, recipe: impl RegistrableRecipe) -> Result<(), RecipeError> {
         recipe.register(self).await
+    }
+
+    /// Registers a custom furnace fuel using an ergonomic [`Ingredient`] value.
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if validation fails.
+    pub async fn register_custom_fuel(
+        &self,
+        id: impl AsRef<str>,
+        ingredient: impl Into<Ingredient>,
+        burn_ticks: u32,
+    ) -> Result<(), RecipeError> {
+        let wit_ingredient: WitRecipeIngredient = ingredient.into().into();
+        self.register_fuel(id.as_ref().to_string(), wit_ingredient, burn_ticks)
+            .await?;
+        Ok(())
     }
 
     /// Registers a shaped crafting recipe from a builder.
@@ -972,7 +1691,7 @@ impl RecipeManager {
         &self,
         builder: ShapedRecipeBuilder,
     ) -> Result<(), RecipeError> {
-        self.register(builder).await
+        self.register_recipe(builder).await
     }
 
     /// Registers a shapeless crafting recipe from a builder.
@@ -983,7 +1702,7 @@ impl RecipeManager {
         &self,
         builder: ShapelessRecipeBuilder,
     ) -> Result<(), RecipeError> {
-        self.register(builder).await
+        self.register_recipe(builder).await
     }
 
     /// Registers a cooking recipe from a builder.
@@ -994,7 +1713,62 @@ impl RecipeManager {
         &self,
         builder: CookingRecipeBuilder,
     ) -> Result<(), RecipeError> {
-        self.register(builder).await
+        self.register_recipe(builder).await
+    }
+
+    /// Registers a stonecutting recipe from a builder.
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if validation fails.
+    pub async fn register_stonecutting_recipe(
+        &self,
+        builder: StonecuttingRecipeBuilder,
+    ) -> Result<(), RecipeError> {
+        self.register_recipe(builder).await
+    }
+
+    /// Registers a smithing transform recipe from a builder.
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if validation fails.
+    pub async fn register_smithing_transform_recipe(
+        &self,
+        builder: SmithingTransformRecipeBuilder,
+    ) -> Result<(), RecipeError> {
+        self.register_recipe(builder).await
+    }
+
+    /// Registers a smithing trim recipe from a builder.
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if validation fails.
+    pub async fn register_smithing_trim_recipe(
+        &self,
+        builder: SmithingTrimRecipeBuilder,
+    ) -> Result<(), RecipeError> {
+        self.register_recipe(builder).await
+    }
+
+    /// Registers a brewing stand recipe from a builder.
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if validation fails.
+    pub async fn register_brewing_recipe(
+        &self,
+        builder: BrewingRecipeBuilder,
+    ) -> Result<(), RecipeError> {
+        self.register_recipe(builder).await
+    }
+
+    /// Registers a crafting transmute recipe from a builder.
+    ///
+    /// # Errors
+    /// Returns [`RecipeError`] if validation fails.
+    pub async fn register_transmute_recipe(
+        &self,
+        builder: TransmuteRecipeBuilder,
+    ) -> Result<(), RecipeError> {
+        self.register_recipe(builder).await
     }
 }
 

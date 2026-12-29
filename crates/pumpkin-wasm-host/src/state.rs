@@ -23,6 +23,7 @@ pub struct PluginHostState {
     pub resource_table: ResourceTable,
     pub limits: wasmtime::StoreLimits,
     pub plugin: Option<Weak<WasmPlugin>>,
+    pub(crate) plugin_context: Option<Weak<pumpkin_core::plugin::Context>>,
     pub server: Option<Arc<Server>>,
     pub permissions: Vec<String>,
     pub name: Option<String>,
@@ -53,6 +54,7 @@ impl PluginHostState {
             resource_table,
             limits: wasmtime::StoreLimitsBuilder::new().build(),
             plugin: None,
+            plugin_context: None,
             server: None,
             permissions: Vec::new(),
             name: None,
@@ -112,7 +114,7 @@ impl PluginHostState {
         pumpkin_plugin_host::HostContext {
             server: self.server.as_ref(),
             name: self.name.as_deref(),
-            plugin_context: None,
+            plugin_context: self.plugin_context.as_ref(),
             commands: self
                 .plugin
                 .clone()
@@ -138,7 +140,7 @@ impl PluginHostState {
         ApiSnapshot {
             server: self.server.clone(),
             name: self.name.clone(),
-            plugin_context: None,
+            plugin_context: self.plugin_context.clone(),
             commands: self
                 .plugin
                 .clone()

@@ -64,7 +64,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 19;
+pub const PLUGIN_API_VERSION: u32 = 20;
 
 const PLUGIN_DIR: &str = "./plugins";
 // Older decisions were keyed by a declared name or a separate read of the path.
@@ -1130,6 +1130,8 @@ impl PluginManager {
         let loader_clone = loader.clone();
 
         let task = server.spawn_task(async move {
+            // Batch recipe syncs during on_load so registering N recipes flushes once.
+            let recipe_batch = context.begin_recipe_sync_batch();
             // A panic must still reach the failure path, or the plugin stays Loading forever
             let result = INITIALIZING_PLUGIN
                 .scope(
@@ -1142,6 +1144,7 @@ impl PluginManager {
                 .unwrap_or_else(|_| Err("on_load panicked".to_string()));
             match result {
                 Ok(()) => {
+                    drop(recipe_batch);
                     // Update plugin state to loaded
                     let still_reserved = {
                         let mut plugins = self_ref_clone
@@ -1236,6 +1239,7 @@ impl PluginManager {
                     context.unregister_commands();
                     context.unregister_permissions();
                     context.unregister_worldgen_overlays();
+                    context.unregister_recipes();
                     // Unloading too: an owner unload its on_unload waits on gives up right away
                     let mut unloading =
                         UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
@@ -1254,6 +1258,9 @@ impl PluginManager {
                     context.unregister_commands();
                     context.unregister_permissions();
                     context.unregister_worldgen_overlays();
+                    context.unregister_recipes();
+                    context.invalidate_recipe_permissions();
+                    drop(recipe_batch);
                     self_ref_clone.pin_owner(&context, owner.as_deref());
                     // The instance's code lives in the library, so drop it before unloading
                     drop(instance);

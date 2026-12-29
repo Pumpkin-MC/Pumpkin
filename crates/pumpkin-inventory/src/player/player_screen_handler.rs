@@ -40,6 +40,8 @@ pub struct PlayerScreenHandler {
     behaviour: ScreenHandlerBehaviour,
     /// The 2x2 crafting grid inventory.
     crafting_inventory: Arc<dyn RecipeInputInventory>,
+    /// The 2x2 crafting output slot.
+    pub result_slot: Arc<crate::crafting::crafting_screen_handler::ResultSlot>,
 }
 
 impl RecipeFinderScreenHandler for PlayerScreenHandler {}
@@ -83,13 +85,20 @@ impl PlayerScreenHandler {
     ) -> Self {
         let crafting_inventory: Arc<dyn RecipeInputInventory> =
             Arc::new(CraftingInventory::new(2, 2));
+        let placeholder_result =
+            Arc::new(crate::crafting::crafting_screen_handler::ResultSlot::new(
+                crafting_inventory.clone(),
+                None,
+            ));
 
         let mut player_screen_handler = Self {
             behaviour: ScreenHandlerBehaviour::new(sync_id, window_type),
             crafting_inventory: crafting_inventory.clone(),
+            result_slot: placeholder_result,
         };
 
-        player_screen_handler.add_recipe_slots(crafting_inventory, provider);
+        player_screen_handler.result_slot =
+            player_screen_handler.add_recipe_slots(crafting_inventory, provider);
 
         // Add armor slots (head, chest, legs, feet)
         for i in 0..4 {
@@ -235,10 +244,12 @@ impl ScreenHandler for PlayerScreenHandler {
 
             let stack = slot_stack.clone();
 
-            if stack.is_empty() {
-                slot.set_stack_prev(ItemStack::EMPTY.clone(), stack_prev.clone());
-            } else {
-                slot.set_stack(stack.clone());
+            if slot_index != 0 {
+                if stack.is_empty() {
+                    slot.set_stack_prev(ItemStack::EMPTY.clone(), stack_prev.clone());
+                } else {
+                    slot.set_stack(stack.clone());
+                }
             }
 
             if stack.item_count == stack_prev.item_count {
@@ -250,8 +261,6 @@ impl ScreenHandler for PlayerScreenHandler {
             slot.on_take_item(player, &taken_stack);
 
             if slot_index == 0 {
-                // From crafting result slot (0)
-                // Notify the result slot to refill
                 slot.on_quick_move_crafted(stack.clone(), stack_prev.clone());
                 // For crafting result slot, drop any remaining items
                 if !stack.is_empty() {

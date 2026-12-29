@@ -20,6 +20,7 @@ use pumpkin_util::text::TextComponent;
 struct BrewingScreenFactory(
     Arc<dyn Inventory>,
     Arc<dyn crate::block::entities::PropertyDelegate>,
+    Arc<crate::server::RecipeManager>,
 );
 
 impl ScreenHandlerFactory for BrewingScreenFactory {
@@ -29,9 +30,14 @@ impl ScreenHandlerFactory for BrewingScreenFactory {
         player_inventory: &Arc<PlayerInventory>,
         _player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler> {
-        let inventory = self.0.clone();
-        pumpkin_inventory::brewing::create_brewing(sync_id, player_inventory, inventory, &self.1)
-            .map(|handler| Arc::new(Mutex::new(handler)) as SharedScreenHandler)
+        pumpkin_inventory::brewing::create_brewing(
+            sync_id,
+            player_inventory,
+            self.0.clone(),
+            &self.1,
+            self.2.clone(),
+        )
+        .map(|handler| Arc::new(Mutex::new(handler)) as SharedScreenHandler)
     }
 
     fn get_display_name(&self) -> TextComponent {
@@ -73,7 +79,11 @@ impl BlockBehaviour for BrewingStandBlock {
         let block_entity = args.world.get_block_entity(args.position)?;
         let inventory = block_entity.clone().get_inventory()?;
         let pd = block_entity.to_property_delegate()?;
-        Some(Box::new(BrewingScreenFactory(inventory, pd)))
+        Some(Box::new(BrewingScreenFactory(
+            inventory,
+            pd,
+            args.server.recipe_manager.clone(),
+        )))
     }
 
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {

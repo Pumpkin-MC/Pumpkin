@@ -31,7 +31,83 @@ pub use crate::wit::pumpkin::plugin::{
         ViewError, ViewSlot,
     },
     inventory::{Inventory, InventoryTransfer, PlayerInventory, SlotChange, TransactionError},
+    player::{MerchantOffer, Workstation},
 };
+
+impl MerchantOffer {
+    /// Creates a trade offer with standard defaults (`max_uses = 16`, `reward_exp = true`).
+    #[must_use]
+    pub const fn new(cost_a: ItemStack, output: ItemStack) -> Self {
+        Self {
+            cost_a,
+            cost_b: None,
+            output,
+            max_uses: 16,
+            uses: 0,
+            xp: 0,
+            price_multiplier: 0.0,
+            demand: 0,
+            special_price_diff: 0,
+            reward_exp: true,
+        }
+    }
+
+    /// Sets the optional secondary payment item.
+    #[must_use]
+    pub fn cost_b(mut self, cost_b: ItemStack) -> Self {
+        self.cost_b = Some(cost_b);
+        self
+    }
+
+    /// Sets the maximum number of uses before the offer is out of stock.
+    #[must_use]
+    pub const fn max_uses(mut self, max_uses: u32) -> Self {
+        self.max_uses = max_uses;
+        self
+    }
+
+    /// Sets the initial use count.
+    #[must_use]
+    pub const fn uses(mut self, uses: u32) -> Self {
+        self.uses = uses;
+        self
+    }
+
+    /// Sets the merchant XP awarded per trade.
+    #[must_use]
+    pub const fn xp(mut self, xp: u32) -> Self {
+        self.xp = xp;
+        self
+    }
+
+    /// Sets the demand price multiplier.
+    #[must_use]
+    pub const fn price_multiplier(mut self, price_multiplier: f32) -> Self {
+        self.price_multiplier = price_multiplier;
+        self
+    }
+
+    /// Sets the current demand modifier.
+    #[must_use]
+    pub const fn demand(mut self, demand: i32) -> Self {
+        self.demand = demand;
+        self
+    }
+
+    /// Sets the special price adjustment (discounts or markups).
+    #[must_use]
+    pub const fn special_price_diff(mut self, special_price_diff: i32) -> Self {
+        self.special_price_diff = special_price_diff;
+        self
+    }
+
+    /// Sets whether completing this trade awards player experience.
+    #[must_use]
+    pub const fn reward_exp(mut self, reward_exp: bool) -> Self {
+        self.reward_exp = reward_exp;
+        self
+    }
+}
 
 impl Gui {
     /// Locks all slots without individual policy overrides for future viewers.

@@ -412,6 +412,63 @@ async fn eventually(condition: impl Fn() -> bool) {
 }
 
 #[test]
+fn loading_plugin_only_batches_its_own_recipe_updates() {
+    use crate::entity::ai::test_support::{java_sound_recipient, read_java_packets_through_marker};
+    use pumpkin_data::{
+        dimension::Dimension,
+        packet::{CURRENT_MC_VERSION, clientbound::play::UPDATE_RECIPES},
+    };
+    use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
+
+    let loader = Arc::new(TestLoader::default());
+    let started = Arc::new(Notify::new());
+    let finish = Arc::new(Notify::new());
+    let (on_started, on_finish) = (started.clone(), finish.clone());
+    let path = loader.add(
+        "loading",
+        hook(move |context| {
+            let (started, finish) = (on_started.clone(), on_finish.clone());
+            async move {
+                context.sync_recipes();
+                context.sync_recipes();
+                started.notify_one();
+                finish.notified().await;
+                Ok(())
+            }
+        }),
+        ok(),
+    );
+    let server = test_server(loader);
+    server.runtime.block_on(async {
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, peer) = java_sound_recipient(&server, &world, "Viewer").unwrap();
+        let client = player.client.java().unwrap();
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let load = server.plugin_manager.try_load_plugin(&server, &path);
+        tokio::pin!(load);
+        tokio::select! {
+            _ = &mut load => panic!("on_load is still blocked"),
+            () = started.notified() => {}
+        }
+        server.sync_dynamic_recipes_to_players();
+        assert!(client.try_send_packet(&CKeepAlive::new(1)));
+        finish.notify_one();
+        assert!(load.await.is_ok());
+        assert!(client.try_send_packet(&CKeepAlive::new(2)));
+        for marker in [1, 2] {
+            let packets =
+                read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, marker)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                packets.iter().filter(|p| p.id == UPDATE_RECIPES.0).count(),
+                1
+            );
+        }
+    });
+}
+
+#[test]
 fn cancelled_unload_still_releases_the_plugin() {
     let loader = Arc::new(TestLoader::default());
     let started = Arc::new(Notify::new());

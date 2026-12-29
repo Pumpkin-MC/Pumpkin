@@ -105,7 +105,7 @@ pub use events::{EventAccessError, EventHandler, EventKind, EventRef};
 pub use ext::player::{PlayerCooldownExt, PlayerEnderChestExt};
 pub use game_events_wit::GameEvent;
 pub use host::game_rules::{GameRule, GameRuleValue};
-pub use inventory::{Gui, Inventory, InventoryView, PlayerInventory};
+pub use inventory::{Gui, Inventory, InventoryView, MerchantOffer, PlayerInventory, Workstation};
 pub use item::{IntoItemKey, ItemStackExt};
 pub use mobs::{
     Ageable, AgeableData, Cat, CatData, Creeper, CreeperData, DyeColor, Enderman, EndermanData,
@@ -116,8 +116,10 @@ pub use mobs::{
 pub use persistent_data::PersistentDataHolder;
 pub use potions_wit::PotionType;
 pub use recipe::{
-    CookingRecipeBuilder, Ingredient, RecipeCategory, RecipeError, RecipeManager,
-    RegistrableRecipe, ShapedRecipeBuilder, ShapelessRecipeBuilder,
+    BrewingRecipeBuilder, CookingRecipeBuilder, Ingredient, RecipeCategory, RecipeError,
+    RecipeManager, RegistrableRecipe, ShapedRecipeBuilder, ShapelessRecipeBuilder,
+    SmithingTransformRecipeBuilder, SmithingTrimRecipeBuilder, StonecuttingRecipeBuilder,
+    TransmuteRecipeBuilder,
 };
 pub use screens_wit::Screen;
 pub use statistics_wit::{CustomStatistic, StatisticCategory};

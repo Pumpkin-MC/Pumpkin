@@ -103,7 +103,6 @@ use pumpkin_data::{
 };
 use pumpkin_data::{BlockDirection, BlockId, BlockState, translation};
 use pumpkin_inventory::Clearable;
-use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use pumpkin_inventory::screen_handler::InventoryPlayer;
 use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
 use pumpkin_protocol::bedrock::client::set_actor_data::{
@@ -115,9 +114,7 @@ use pumpkin_protocol::bedrock::client::start_game::{
 use pumpkin_protocol::java::client::play::{
     CBlockUpdate, CRespawn, CSetBlockDestroyStage, CWorldEvent, PlayerSpawnData,
 };
-use pumpkin_protocol::java::client::play::{
-    CPlayerSpawnPosition, CRecipeBookAdd, CRecipeBookSettings, CSystemChatMessage,
-};
+use pumpkin_protocol::java::client::play::{CPlayerSpawnPosition, CSystemChatMessage};
 use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
 use pumpkin_protocol::{
     bedrock::client::{
@@ -1697,6 +1694,7 @@ impl World {
         });
         for player in self.players_in_credits.load().iter() {
             player.process_inbound_packets();
+            player.sync_pending_recipes(server);
         }
         let packet_elapsed = t_packets.elapsed();
         // Vanilla `ServerLevel.tick` is handling the tick from its start through `runBlockEvents`.
@@ -2907,17 +2905,11 @@ impl World {
             client.send_game_packet(data).await;
         }
 
-        let recipes = server.bedrock_crafting_data();
-        let stonecutter_recipes = crate::net::bedrock::recipe::stonecutter_recipes(&recipes);
-        let crafting_data = pumpkin_protocol::bedrock::client::CCraftingData {
-            recipes,
-            clean_recipes: true,
-        };
-        if let Ok(data) = client.serialize_packet(&crafting_data) {
-            client
-                .stonecutter_recipes
-                .store(Arc::new(stonecutter_recipes));
-            client.send_game_packet(data).await;
+        player.refresh_recipe_permissions(server);
+        if server.advanced_config.recipe.send_recipes
+            && let Some(data) = server.serialize_bedrock_crafting_data_for_player(client, &player)
+        {
+            client.send_crafting_data(data).await;
         }
 
         player.on_screen_handler_opened(&player.player_screen_handler);
@@ -3455,21 +3447,15 @@ impl World {
             .living_entity
             .send_current_equipment_attribute_modifiers();
 
-        // TODO: send `CUpdateRecipes` here and on a reload, like vanilla `PlayerList`: the client
-        // lists the stonecutter recipes from it.
+        player.refresh_recipe_permissions(server);
         if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
             && server.advanced_config.recipe.send_recipes
-            && java_client.version.load() >= JavaMinecraftVersion::V_1_21_2
         {
-            let settings_packet = CRecipeBookSettings::default_closed();
-            if let Ok(data) = java_client.serialize_packet(&settings_packet) {
-                java_client.send_packet_now(data).await;
-            }
-            let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
-            let add_packet = CRecipeBookAdd::new(true, &dynamic_recipes);
-            if let Ok(data) = java_client.serialize_packet(&add_packet) {
-                java_client.send_packet_now(data).await;
-            }
+            java_client
+                .send_packet_batch_now(|enqueue| {
+                    server.enqueue_java_recipes(java_client, player, true, enqueue);
+                })
+                .await;
         }
         if client.is_closed() || server.stop_token.is_cancelled() {
             return false;

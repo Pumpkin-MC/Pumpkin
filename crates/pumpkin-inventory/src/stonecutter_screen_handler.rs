@@ -1,5 +1,5 @@
 use std::any::Any;
-use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::crafting::recipe_provider::RecipeProvider;
@@ -24,14 +24,20 @@ use pumpkin_protocol::codec::recipe::DynamicRecipe;
 use pumpkin_protocol::java::server::play::SlotActionType;
 
 pub struct StonecutterRecipeChoice {
+    pub recipe_id: String,
     pub result_id: String,
     pub count: u8,
     pub components: &'static [(DataComponent, &'static dyn DataComponentImpl)],
+    pub assembled_stack: Option<ItemStack>,
+    pub permission: Option<String>,
 }
 
 impl StonecutterRecipeChoice {
     #[must_use]
     pub fn assemble(&self) -> ItemStack {
+        if let Some(stack) = &self.assembled_stack {
+            return stack.clone();
+        }
         let key = self
             .result_id
             .strip_prefix("minecraft:")
@@ -57,24 +63,40 @@ pub fn get_stonecutter_recipes(
     }
     let item = input.item;
     let mut results = Vec::new();
+    let disabled = provider.map(RecipeProvider::get_disabled_vanilla_recipes);
     for r in RECIPES_STONECUTTING {
+        if disabled
+            .as_ref()
+            .is_some_and(|mask| mask.is_disabled(r.recipe_id))
+        {
+            continue;
+        }
         if r.ingredient.match_item(item) {
             results.push(StonecutterRecipeChoice {
+                recipe_id: r.recipe_id.to_string(),
                 result_id: r.result.id.to_string(),
                 count: r.result.count,
                 components: r.result.components,
+                assembled_stack: None,
+                permission: None,
             });
         }
     }
     if let Some(provider) = provider {
-        for dynamic in provider.get_dynamic_recipes() {
+        // Java numbers the buttons using the advertised item holder set.
+        for dynamic in provider.get_dynamic_recipes().iter() {
             if let DynamicRecipe::Stonecutting(r) = dynamic
-                && r.ingredient.match_item(item)
+                && provider.can_use_recipe(r.permission.as_deref())
+                && r.ingredient.match_item(input.item)
             {
+                let assembled_stack = Some(r.result.to_item_stack());
                 results.push(StonecutterRecipeChoice {
-                    result_id: r.result.item_id,
+                    recipe_id: r.recipe_id.clone(),
+                    result_id: r.result.item_id.clone(),
                     count: r.result.count,
                     components: &[],
+                    assembled_stack,
+                    permission: r.permission.clone(),
                 });
             }
         }
@@ -86,8 +108,10 @@ pub struct StonecutterState {
     pub input_inventory: Arc<SimpleInventory>,
     pub output_inventory: Arc<SimpleInventory>,
     pub selected_recipe_index: AtomicI32,
-    pub input_item: AtomicU16,
-    /// The choices for `input_item`, which a reload leaves as they are (vanilla `recipesForInput`).
+    /// Last observed input stack identity (item + components) for cache invalidation.
+    /// Count-only changes preserve the cached choices and selection.
+    pub last_input: Mutex<ItemStack>,
+    /// The choices for `last_input`, which a reload leaves as they are (vanilla `recipesForInput`).
     pub recipes_for_input: Mutex<Arc<[StonecutterRecipeChoice]>>,
     pub last_sound_time: AtomicI64,
     pub recipe_provider: Option<Arc<dyn RecipeProvider>>,
@@ -105,10 +129,68 @@ impl StonecutterState {
         index >= 0 && (index as usize) < self.recipes_for_input().len()
     }
 
+    fn is_choice_permitted(&self, choice: &StonecutterRecipeChoice) -> bool {
+        let input = self.input_inventory.get_stack(0);
+        if input.is_empty()
+            || !self
+                .last_input
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .are_items_and_components_equal(&input)
+        {
+            return false;
+        }
+        let Some(provider) = self.recipe_provider.as_deref() else {
+            return true;
+        };
+        let Some(output) = &choice.assembled_stack else {
+            return !provider.is_vanilla_recipe_disabled(&choice.recipe_id);
+        };
+        provider.get_dynamic_recipes().iter().any(|recipe| {
+            matches!(recipe, DynamicRecipe::Stonecutting(r)
+                if r.recipe_id == choice.recipe_id
+                    && r.permission == choice.permission
+                    && provider.can_use_recipe(r.permission.as_deref())
+                    && r.ingredient.match_stack(&input)
+                    && r.result.to_item_stack().is_same_stack(output))
+        })
+    }
+
+    pub fn is_selected_recipe_permitted(&self) -> bool {
+        let index = self.selected_recipe_index.load(Ordering::Relaxed);
+        if index < 0 {
+            return false;
+        }
+        let recipes = self.recipes_for_input();
+        let valid = recipes.get(index as usize).is_some_and(|choice| {
+            self.is_choice_permitted(choice)
+                && choice
+                    .assemble()
+                    .is_same_stack(&self.output_inventory.get_stack(0))
+        });
+        if !valid {
+            self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
+        }
+        valid
+    }
+
     pub fn slots_changed(&self) {
         let input = self.input_inventory.get_stack(0);
-        let input_item = if input.is_empty() { 0 } else { input.item.id };
-        if self.input_item.swap(input_item, Ordering::Relaxed) != input_item {
+        let mut last = self
+            .last_input
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if last.are_items_and_components_equal(&input) {
+            return;
+        }
+        let item_changed = last.get_item().id != input.get_item().id;
+        *last = if input.is_empty() {
+            ItemStack::EMPTY.clone()
+        } else {
+            input.copy_with_count(1)
+        };
+        drop(last);
+        if item_changed {
             self.selected_recipe_index.store(-1, Ordering::Relaxed);
             self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
             let recipes = get_stonecutter_recipes(&input, self.recipe_provider.as_deref());
@@ -116,6 +198,8 @@ impl StonecutterState {
                 .recipes_for_input
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = recipes.into();
+        } else {
+            self.setup_result_slot(self.selected_recipe_index.load(Ordering::Relaxed));
         }
     }
 
@@ -123,6 +207,7 @@ impl StonecutterState {
         let recipes = self.recipes_for_input();
         let result = if index >= 0
             && let Some(recipe) = recipes.get(index as usize)
+            && self.is_choice_permitted(recipe)
         {
             recipe.assemble()
         } else {
@@ -179,7 +264,7 @@ impl StonecutterScreenHandler {
             input_inventory: input_inventory.clone(),
             output_inventory: output_inventory.clone(),
             selected_recipe_index: AtomicI32::new(-1),
-            input_item: AtomicU16::new(0),
+            last_input: Mutex::new(ItemStack::EMPTY.clone()),
             recipes_for_input: Mutex::default(),
             last_sound_time: AtomicI64::new(0),
             recipe_provider,
@@ -291,7 +376,7 @@ impl ScreenHandler for StonecutterScreenHandler {
         let Some(slot) = self.get_behaviour().slots.get(slot_index as usize).cloned() else {
             return ItemStack::EMPTY.clone();
         };
-        if !slot.has_stack() {
+        if !slot.has_stack() || !slot.can_take_items(player) {
             return ItemStack::EMPTY.clone();
         }
 
@@ -393,13 +478,21 @@ impl Slot for StonecutterOutputSlot {
         self.id.store(id as u8, Ordering::Relaxed);
     }
 
+    // ResultContainer removes the whole output even for a right-click or single drop.
+    fn take_stack(&self, _amount: u8) -> ItemStack {
+        self.inventory.remove_stack(self.index)
+    }
+
     fn on_take_item(&self, player: &dyn InventoryPlayer, stack: &ItemStack) {
         player.increment_stat(
             StatisticCategory::Crafted,
             stack.item.id as i32,
             stack.item_count as i32,
         );
-        player.on_recipe_crafted(stack);
+        let index = self.state.selected_recipe_index.load(Ordering::Relaxed);
+        if let Some(choice) = self.state.recipes_for_input().get(index as usize) {
+            player.on_recipe_crafted(&choice.recipe_id);
+        }
         let remaining = self.state.input_inventory.remove_stack_specific(0, 1);
         if !remaining.is_empty() {
             self.state
@@ -417,6 +510,10 @@ impl Slot for StonecutterOutputSlot {
             player.play_block_sound(Sound::UiStonecutterTakeResult, 1.0);
         }
         self.mark_dirty();
+    }
+
+    fn can_take_items(&self, _player: &dyn InventoryPlayer) -> bool {
+        self.state.is_selected_recipe_permitted()
     }
 
     fn can_insert(&self, _stack: &ItemStack) -> bool {
@@ -450,6 +547,7 @@ impl Slot for StonecutterOutputSlot {
 mod tests {
     use super::*;
     use crate::entity_equipment::EntityEquipment;
+    use pumpkin_data::data_component_impl::CustomNameImpl;
     use pumpkin_protocol::codec::recipe::{
         OwnedRecipeIngredient, OwnedRecipeResult, OwnedStonecutterRecipe,
     };
@@ -457,8 +555,8 @@ mod tests {
     struct Recipes(Mutex<Vec<DynamicRecipe>>);
 
     impl RecipeProvider for Recipes {
-        fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
-            self.0.lock().unwrap().clone()
+        fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]> {
+            Arc::from(self.0.lock().unwrap().as_slice())
         }
     }
 
@@ -472,7 +570,9 @@ mod tests {
                 result: OwnedRecipeResult {
                     item_id: output.into(),
                     count: 1,
+                    stack: None,
                 },
+                permission: None,
             })
         };
         let recipes = Arc::new(Recipes(Mutex::new(vec![
@@ -484,7 +584,7 @@ mod tests {
             input_inventory: Arc::new(SimpleInventory::new(1)),
             output_inventory: Arc::new(SimpleInventory::new(1)),
             selected_recipe_index: AtomicI32::new(-1),
-            input_item: AtomicU16::new(0),
+            last_input: Mutex::new(ItemStack::EMPTY.clone()),
             recipes_for_input: Mutex::default(),
             last_sound_time: AtomicI64::new(0),
             recipe_provider: Some(recipes.clone()),
@@ -494,11 +594,58 @@ mod tests {
             .set_stack(0, ItemStack::new(2, &Item::DIRT));
         state.slots_changed();
 
-        recipes.0.lock().unwrap().remove(0);
+        recipes
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(0);
         state.slots_changed();
         state.setup_result_slot(1);
 
         assert_eq!(state.output_inventory.get_stack(0).item.id, Item::BRICKS.id);
+        state.selected_recipe_index.store(1, Ordering::Relaxed);
+        recipes
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(0);
+        assert!(!state.is_selected_recipe_permitted());
+        assert!(state.output_inventory.get_stack(0).is_empty());
+    }
+
+    #[test]
+    fn component_checks_preserve_advertised_button_indices() {
+        let plain = ItemStack::new(1, &Item::STICK);
+        let mut named = plain.clone();
+        named.set_data_component(CustomNameImpl {
+            name: pumpkin_util::text::TextComponent::text("Named stick"),
+        });
+        let recipe = |input, output: &str| {
+            DynamicRecipe::Stonecutting(OwnedStonecutterRecipe {
+                recipe_id: format!("test:{output}"),
+                group: None,
+                ingredient: OwnedRecipeIngredient::Exact(input),
+                result: OwnedRecipeResult::from_id_count(format!("minecraft:{output}"), 1),
+                permission: None,
+            })
+        };
+        let recipes = Arc::new(Recipes(Mutex::new(vec![
+            recipe(plain, "stone"),
+            recipe(named.clone(), "glass"),
+        ])));
+        let inventory = Arc::new(PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::default(),
+        ));
+        let handler = StonecutterScreenHandler::new(1, &inventory, Some(recipes));
+        handler.input_inventory.set_stack(0, named);
+        handler.set_selected_recipe(Some(0));
+        assert!(handler.output_inventory.get_stack(0).is_empty());
+        handler.set_selected_recipe(Some(1));
+        assert_eq!(
+            handler.output_inventory.get_stack(0).item.id,
+            Item::GLASS.id
+        );
     }
 
     #[test]
@@ -511,7 +658,9 @@ mod tests {
                 result: OwnedRecipeResult {
                     item_id: if i < 255 { "stone" } else { "bricks" }.into(),
                     count: 1,
+                    stack: None,
                 },
+                permission: None,
             })
         });
         let inventory = Arc::new(PlayerInventory::new(
@@ -531,5 +680,29 @@ mod tests {
         }
         handler.set_selected_recipe(None);
         assert!(handler.output_inventory.get_stack(0).is_empty());
+    }
+
+    #[test]
+    fn dynamic_stonecutting_preserves_output_components() {
+        let mut custom_output = ItemStack::new(2, &Item::DIAMOND);
+        custom_output.set_data_component(CustomNameImpl {
+            name: pumpkin_util::text::TextComponent::text("Cut Gem"),
+        });
+        let provider = Recipes(Mutex::new(vec![DynamicRecipe::Stonecutting(
+            OwnedStonecutterRecipe {
+                recipe_id: "test:cut_gem".to_string(),
+                group: None,
+                ingredient: OwnedRecipeIngredient::Simple("minecraft:stick".to_string()),
+                result: OwnedRecipeResult::from_stack(custom_output.clone()),
+                permission: None,
+            },
+        )]));
+
+        let choices = get_stonecutter_recipes(&ItemStack::new(1, &Item::STICK), Some(&provider));
+        assert_eq!(choices.len(), 1);
+        let assembled = choices[0].assemble();
+        assert_eq!(assembled.item.id, Item::DIAMOND.id);
+        assert_eq!(assembled.item_count, 2);
+        assert!(assembled.are_items_and_components_equal(&custom_output));
     }
 }

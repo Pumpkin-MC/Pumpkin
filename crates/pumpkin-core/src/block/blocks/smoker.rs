@@ -5,8 +5,9 @@ use crate::block::entities::{PropertyDelegate, furnace_like_block_entity::Experi
 use pumpkin_data::{
     BlockStateId, block_properties::FurnaceLikeProperties, screen::WindowType, translation,
 };
-use pumpkin_inventory::Inventory;
 use pumpkin_inventory::{
+    Inventory,
+    crafting::recipe_provider::RecipeProvider,
     furnace_like::furnace_like_screen_handler::FurnaceLikeScreenHandler,
     player::player_inventory::PlayerInventory,
     screen_handler::{InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler},
@@ -25,6 +26,7 @@ struct SmokerScreenFactory {
     inventory: Arc<dyn Inventory>,
     property_delegate: Arc<dyn PropertyDelegate>,
     experience_container: Arc<dyn ExperienceContainer>,
+    recipe_provider: Option<Arc<dyn RecipeProvider>>,
 }
 
 impl SmokerScreenFactory {
@@ -32,11 +34,13 @@ impl SmokerScreenFactory {
         inventory: Arc<dyn Inventory>,
         property_delegate: Arc<dyn PropertyDelegate>,
         experience_container: Arc<dyn ExperienceContainer>,
+        recipe_provider: Option<Arc<dyn RecipeProvider>>,
     ) -> Self {
         Self {
             inventory,
             property_delegate,
             experience_container,
+            recipe_provider,
         }
     }
 }
@@ -48,13 +52,14 @@ impl ScreenHandlerFactory for SmokerScreenFactory {
         player_inventory: &Arc<PlayerInventory>,
         _player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler> {
-        let concrete_handler = FurnaceLikeScreenHandler::new(
+        let concrete_handler = FurnaceLikeScreenHandler::with_recipe_provider(
             sync_id,
             player_inventory,
             self.inventory.clone(),
             &self.property_delegate,
             self.experience_container.clone(),
             WindowType::Smoker,
+            self.recipe_provider.clone(),
         );
 
         let concrete_arc = Arc::new(Mutex::new(concrete_handler));
@@ -104,6 +109,7 @@ impl BlockBehaviour for SmokerBlock {
             inventory,
             property_delegate,
             experience_container,
+            Some(args.server.recipe_manager.clone()),
         )))
     }
 

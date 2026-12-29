@@ -2,7 +2,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock, PoisonError, RwLock,
+        Arc, Mutex, OnceLock, PoisonError, RwLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -50,7 +50,25 @@ pub struct Context {
     /// A lock: sealing waits for in-flight command and permission registrations.
     sealed: RwLock<bool>,
     loading_commands: AtomicBool,
+    /// During this plugin's load, tracks whether a recipe broadcast is pending.
+    recipe_batch: Mutex<Option<bool>>,
 }
+pub(crate) struct RecipeSyncBatchGuard<'a>(&'a Context);
+
+impl Drop for RecipeSyncBatchGuard<'_> {
+    fn drop(&mut self) {
+        let pending = self
+            .0
+            .recipe_batch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if pending == Some(true) {
+            self.0.server.sync_dynamic_recipes_to_players();
+        }
+    }
+}
+
 impl Context {
     /// Creates a new instance of `Context`.
     ///
@@ -79,6 +97,7 @@ impl Context {
             commands: AtomicBool::new(false),
             sealed: RwLock::new(false),
             loading_commands: AtomicBool::new(false),
+            recipe_batch: Mutex::new(None),
         }
     }
 
@@ -394,6 +413,52 @@ impl Context {
         }
     }
 
+    pub(crate) fn invalidate_recipe_permissions(&self) {
+        for player in self.server.player_list() {
+            player.invalidate_recipe_permissions();
+        }
+    }
+
+    pub(crate) fn begin_recipe_sync_batch(&self) -> RecipeSyncBatchGuard<'_> {
+        *self
+            .recipe_batch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(false);
+        RecipeSyncBatchGuard(self)
+    }
+
+    /// Coalesce registrations during this plugin's load, including calls from its worker tasks.
+    pub fn sync_recipes(&self) {
+        if let Some(pending) = self
+            .recipe_batch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            *pending = true;
+            return;
+        }
+        self.server.sync_dynamic_recipes_to_players();
+    }
+
+    /// Keep recipe mutations inside the same unload boundary as permission registration.
+    pub fn with_recipe_registration(&self, register: impl FnOnce() -> bool) -> bool {
+        let sealed = self.sealed.read().unwrap_or_else(PoisonError::into_inner);
+        !*sealed && register()
+    }
+
+    /// Removes every dynamic recipe this plugin registered and refreshes online recipe books.
+    pub(crate) fn unregister_recipes(&self) {
+        if self
+            .server
+            .recipe_manager
+            .remove_plugin_recipes(self.metadata.name.as_str())
+            > 0
+        {
+            self.sync_recipes();
+        }
+    }
+
     /// Reloads (resends) all commands for all currently online players.
     pub fn reload_commands_for_everyone(&self) {
         for world in self.server.worlds.load().iter() {
@@ -430,7 +495,10 @@ impl Context {
         if *sealed {
             return Err(format!("Plugin {} is unloading", self.metadata.name));
         }
-        self.permission_manager.register_permission(permission)
+        self.permission_manager.register_permission(permission)?;
+        drop(sealed);
+        self.invalidate_recipe_permissions();
+        Ok(())
     }
 
     /// Check if a player has a permission
@@ -522,7 +590,7 @@ impl Context {
     /// # Constraints
     /// The handler must implement the `DynEventHandler` trait.
     pub fn register_event_dyn(&self, event_type: &'static str, handler: &Arc<dyn DynEventHandler>) {
-        use super::events::player::PlayerInventorySlotChangeEvent;
+        use super::events::player::{PlayerInventorySlotChangeEvent, PlayerPermissionCheckEvent};
 
         // A late subscriber needs the state before the first interaction.
         let registration =
@@ -544,6 +612,9 @@ impl Context {
         }
         self.plugin_manager
             .register_dyn_if(event_type, handler, || !self.is_closed());
+        if event_type == PlayerPermissionCheckEvent::get_name_static() {
+            self.invalidate_recipe_permissions();
+        }
     }
 
     /// Registers a custom plugin loader that can load additional plugin types.

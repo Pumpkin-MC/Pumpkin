@@ -82,7 +82,8 @@ pub mod tick_rate_manager;
 pub mod ticker;
 
 pub use pumpkin_gametest::{GameTestOutcome, GameTestOutcomeStatus, GameTestReporter};
-pub use recipe::RecipeManager;
+pub use recipe::{RecipeManager, ResolvedCookingRecipe};
+
 pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTestRunRequest};
 
 use crate::data::advancement_data::AdvancementManager;
@@ -1083,24 +1084,102 @@ impl Server {
     /// Loads the packs enabled now and sends them out. One reload at a time, so the last one
     /// to finish is the one for the last selection.
     fn load_datapacks(&self) {
-        let _reloading = lock_off_worker(&self.datapack_reload);
+        let reloading = lock_off_worker(&self.datapack_reload);
         let enabled_packs = self.level_info.load().data_packs.enabled.clone();
         let world_path = self.basic_config.get_world_path();
         self.datapack_manager
             .load_all(&world_path, &enabled_packs, &self.recipe_manager);
         self.broadcast_tags();
+        drop(reloading);
+        self.sync_dynamic_recipes_to_players();
+    }
 
-        let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
+    /// Re-enables all vanilla recipes, restores loaded datapack recipes, and resyncs connected players.
+    pub fn reset_recipes(&self) {
+        self.recipe_manager.reset_vanilla_recipes();
+        self.sync_dynamic_recipes_to_players();
+    }
+
+    /// Broadcasts the current dynamic recipe book and workstation recipes to all connected players.
+    pub fn sync_dynamic_recipes_to_players(&self) {
+        let callbacks = self.plugin_manager.has_handlers::<
+            crate::plugin::player::player_permission_check::PlayerPermissionCheckEvent,
+        >();
         for player in self.player_list() {
-            if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
-                let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
-                    true,
-                    &dynamic_recipes,
-                );
-                if let Ok(data) = java_client.serialize_packet(&add_packet) {
-                    java_client.try_enqueue_packet(data);
+            if callbacks {
+                // A plugin can register a recipe from its own permission callback.
+                player.invalidate_recipe_permissions();
+            } else {
+                self.sync_recipes_for_player(&player);
+            }
+        }
+    }
+
+    pub(crate) fn sync_recipes_for_player(&self, player: &Arc<Player>) {
+        if player.client.closed() {
+            return;
+        }
+        player.refresh_recipe_permissions(self);
+        if !self.advanced_config.recipe.send_recipes {
+            return;
+        }
+        match player.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                self.enqueue_java_recipes(client, player, false, |packet| {
+                    client.try_enqueue_packet(packet);
+                });
+            }
+            ClientPlatform::Bedrock(client) => {
+                if let Some(data) = self.serialize_bedrock_crafting_data_for_player(client, player)
+                {
+                    client.enqueue_crafting_data(data);
                 }
             }
+            ClientPlatform::SimulatedPlayer(_) => {}
+        }
+    }
+
+    pub(crate) fn enqueue_java_recipes(
+        &self,
+        client: &JavaClient,
+        player: &Player,
+        joining: bool,
+        mut enqueue: impl FnMut(bytes::Bytes),
+    ) {
+        use pumpkin_protocol::java::client::play::{
+            CRecipeBookAddFiltered, CRecipeBookSettings, CUpdateRecipes,
+        };
+        let version = client.version.load();
+        if version < pumpkin_util::version::JavaMinecraftVersion::V_1_21_2 {
+            return;
+        }
+        // Order the snapshot and its enqueue with incremental adds and removes.
+        // Enqueue never invokes packet callbacks inline or waits for the Java writer.
+        let discovered = player
+            .discovered_recipes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let recipes = self.recipe_manager.get_dynamic_recipes_internal();
+        let disabled = self.recipe_manager.get_disabled_vanilla_recipes();
+        let visible = recipe::filter_dynamic_recipes_for_player(&recipes, self, player);
+        if let Ok(payload) = CUpdateRecipes::encode_payload_filtered(
+            visible.as_ref(),
+            |id| disabled.is_disabled(id),
+            version,
+        ) && let Ok(data) = client.serialize_packet(&CUpdateRecipes::new(&payload))
+        {
+            enqueue(data);
+        }
+        if joining && let Ok(data) = client.serialize_packet(&CRecipeBookSettings::default_closed())
+        {
+            enqueue(data);
+        }
+        let (vanilla_mask, visibility) =
+            player.recipe_book_visibility(self, &recipes, &disabled, |id| discovered.contains(id));
+        let add = CRecipeBookAddFiltered::new(true, &recipes, &visibility)
+            .with_vanilla_visibility(&vanilla_mask);
+        if let Ok(data) = client.serialize_packet(&add) {
+            enqueue(data);
         }
     }
 
@@ -1119,12 +1198,15 @@ impl Server {
         )
     }
 
-    /// The data pack recipes a joining Bedrock client gets, with the tags of the same load.
-    pub(crate) fn bedrock_crafting_data(
+    /// Serializes Bedrock `CCraftingData` for a joining player under the datapack reload lock
+    /// so recipes and tag expansion come from a consistent reload snapshot.
+    pub(crate) fn serialize_bedrock_crafting_data_for_player(
         &self,
-    ) -> Vec<pumpkin_protocol::bedrock::client::BedrockRecipe> {
+        client: &crate::net::bedrock::BedrockClient,
+        player: &crate::entity::player::Player,
+    ) -> Option<crate::net::bedrock::recipe::CraftingData> {
         let _reloading = lock_off_worker(&self.datapack_reload);
-        crate::net::bedrock::recipe::crafting_data(&self.recipe_manager)
+        crate::net::bedrock::recipe::serialize_crafting_data_for_player(client, self, player)
     }
 
     /// Sends the loaded tags to a joining client, never after those of a newer load.

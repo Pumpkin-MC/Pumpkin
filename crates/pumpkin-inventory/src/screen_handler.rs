@@ -55,6 +55,9 @@ use pumpkin_protocol::{
 };
 use pumpkin_util::text::TextComponent;
 
+/// One action can consume at most a full input stack, even if remainders cycle.
+pub const MAX_RECIPE_TAKES: usize = u8::MAX as usize;
+
 /// Offhand slot of the player screen handler
 pub const OFF_HAND_SCREEN_SLOT: i32 = 45;
 
@@ -250,7 +253,10 @@ pub trait InventoryPlayer: Send + Sync {
     fn on_enchanted_item(&self, _levels: i32) {}
 
     /// Called when the player takes a crafted item from a crafting result slot.
-    fn on_recipe_crafted(&self, _item: &ItemStack) {}
+    fn on_recipe_crafted(&self, _recipe_id: &str) {}
+
+    /// Called with all recipes accumulated since the previous furnace result take.
+    fn on_recipes_smelted(&self, _recipes: Vec<String>) {}
 
     /// Called when the player takes a brewed potion from a brewing stand potion slot.
     fn on_brewed_potion(&self) {}
@@ -657,6 +663,28 @@ pub trait ScreenHandler: Send + Sync {
     /// where items go when shift-clicked from specific slots.
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack;
 
+    /// Drops one output stack so callers can prepare the next result outside the menu lock.
+    fn throw_result(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
+        let state = self.get_behaviour();
+        let Some(slot) = state.slots.get(slot_index as usize) else {
+            return ItemStack::EMPTY.clone();
+        };
+        if !state.can_grab_from_slot(slot_index as usize)
+            || !state
+                .cursor_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        {
+            return ItemStack::EMPTY.clone();
+        }
+        let taken = slot.safe_take(slot.get_cloned_stack().item_count, u8::MAX, player);
+        if !taken.is_empty() {
+            player.drop_item(taken.clone(), true);
+        }
+        taken
+    }
+
     /// Handles a button click event (e.g., enchantment selection, beacon effects).
     fn on_button_click(&mut self, _player: &dyn InventoryPlayer, _button_id: i32) -> bool {
         false
@@ -964,16 +992,13 @@ pub trait ScreenHandler: Send + Sync {
                 let prev_stack = slot.get_cloned_stack();
                 if !prev_stack.is_empty() {
                     if button == 1 {
-                        // Throw all
-                        while slot
-                            .get_cloned_stack()
-                            .are_items_and_components_equal(&prev_stack)
-                        {
-                            let drop_stack = slot.safe_take(prev_stack.item_count, u8::MAX, player);
-                            if drop_stack.is_empty() {
+                        for _ in 0..MAX_RECIPE_TAKES {
+                            if slot.get_cloned_stack().get_item().id != prev_stack.get_item().id
+                                || self.throw_result(player, slot_index).is_empty()
+                                || !slot.can_repeat_take()
+                            {
                                 break;
                             }
-                            player.drop_item(drop_stack, true);
                         }
                     } else {
                         let drop_stack = slot.safe_take(1, u8::MAX, player);
@@ -1056,15 +1081,14 @@ pub trait ScreenHandler: Send + Sync {
                     return;
                 }
 
-                let mut moved_stack = self.quick_move(player, slot_index);
-
-                while !moved_stack.is_empty()
-                    && ItemStack::are_items_and_components_equal(
-                        &slot.get_cloned_stack(),
-                        &moved_stack,
-                    )
-                {
-                    moved_stack = self.quick_move(player, slot_index);
+                for _ in 0..MAX_RECIPE_TAKES {
+                    let moved = self.quick_move(player, slot_index);
+                    if moved.is_empty()
+                        || !slot.can_repeat_take()
+                        || slot.get_cloned_stack().get_item().id != moved.get_item().id
+                    {
+                        break;
+                    }
                 }
             } else {
                 // Pickup

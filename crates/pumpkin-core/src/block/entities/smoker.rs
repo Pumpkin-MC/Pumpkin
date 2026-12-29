@@ -5,7 +5,7 @@ use std::{
     array::from_fn,
     collections::HashMap,
     sync::{
-        Arc, Mutex as StdMutex, RwLock,
+        Arc, Mutex as StdMutex, OnceLock, RwLock,
         atomic::{AtomicBool, AtomicU16, Ordering},
     },
 };
@@ -35,6 +35,10 @@ pub struct SmokerBlockEntity {
     /// Tracks recipes used for XP calculation (vanilla `RecipesUsed` NBT format)
     /// Maps result item ID -> craft count
     pub recipes_used: StdMutex<HashMap<String, u32>>,
+    /// Tracks XP values for dynamic cooking recipes crafted in this smoker
+    pub dynamic_recipe_xp: StdMutex<HashMap<String, f32>>,
+    /// Cached server recipe manager for dynamic cooking recipes and custom fuels
+    pub recipe_manager: OnceLock<Arc<crate::server::RecipeManager>>,
     pub metadata: super::ContainerMetadata,
 }
 
@@ -54,6 +58,8 @@ impl SmokerBlockEntity {
             lit_total_time: AtomicU16::new(0),
             lit_time_remaining: AtomicU16::new(0),
             recipes_used: StdMutex::new(HashMap::new()),
+            dynamic_recipe_xp: StdMutex::new(HashMap::new()),
+            recipe_manager: OnceLock::new(),
             metadata: super::ContainerMetadata::default(),
         }
     }

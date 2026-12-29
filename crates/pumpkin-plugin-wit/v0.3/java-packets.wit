@@ -1508,7 +1508,7 @@ interface java-packets {
     old-diameter: f64,
     /// The diameter the border is moving toward.
     new-diameter: f64,
-    /// The time (in milliseconds) it will take to reach `new_diameter`.
+    /// The time (in game ticks) it will take to reach `new_diameter`.
     speed: s64,
     /// The maximum distance a player can be teleported by a portal
     /// before the border prevents the teleport.
@@ -1674,9 +1674,9 @@ interface java-packets {
     chunk-section: tuple<f64, f64, f64>,
     /// Suppress light updates (used in 1.16..=1.19.4)
     suppress-light-updates: bool,
-    /// Array of block updates: (`BlockPos`, `BlockStateId`)
+    /// Array of block updates: (`BlockPos`, `BlockStateId`), borrowed when sending.
     /// 
-    /// WARNING: Could not fully translate type `Vec < (BlockPos , BlockStateId) >` to WIT
+    /// WARNING: Could not fully translate type `Cow < 'a , [(BlockPos , BlockStateId)] >` to WIT
     updates: list<tuple<tuple<s32, s32, s32>, inexpressible-host-type>>,
   }
   record c-open-book {
@@ -1963,6 +1963,15 @@ interface java-packets {
     replace: bool,
     /// WARNING: Could not fully translate type `& 'a [DynamicRecipe]` to WIT
     dynamic-recipes: list<inexpressible-host-type>,
+  }
+  /// Variant of [`CRecipeBookAdd`] that skips recipes where their visibility flag is `false`
+  /// while preserving each recipe's stable global display ID.
+  record c-recipe-book-add-filtered {
+    replace: bool,
+    /// WARNING: Could not fully translate type `& 'a [DynamicRecipe]` to WIT
+    dynamic-recipes: list<inexpressible-host-type>,
+    visibility: list<bool>,
+    vanilla-visibility: option<list<bool>>,
   }
   record c-recipe-book-remove {
     recipes: list<s32>,

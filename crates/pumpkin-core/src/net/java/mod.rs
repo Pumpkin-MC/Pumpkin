@@ -1059,6 +1059,19 @@ impl JavaClient {
         .await
     }
 
+    /// Queue the batch synchronously so the producer can release its locks before we wait.
+    pub(crate) async fn send_packet_batch_now(&self, produce: impl FnOnce(&mut dyn FnMut(Bytes))) {
+        // A callback for an earlier packet in this batch doesn't make this send reentrant.
+        let reentrant = self.writer_in_transform.load(Ordering::Acquire);
+        let mut writes = Vec::new();
+        produce(&mut |packet| {
+            writes.push(self.send_and_wait(packet, OutgoingPacket::high_priority, reentrant));
+        });
+        for write in writes {
+            write.await;
+        }
+    }
+
     /// Enqueue and wait for the writer's completion, `Framed` or `Flushed` per `make`.
     /// `false` when the packet was dropped instead of queued, or cancelled by a
     /// `PacketSentEvent` handler.
@@ -1066,30 +1079,30 @@ impl JavaClient {
     /// Called while this client's writer runs a `PacketSentEvent` handler (the handler
     /// itself sending to the player), it returns once the packet is queued: the writer
     /// only gets to it after the handler returns, so waiting would never end.
-    async fn send_and_wait(
+    fn send_and_wait(
         &self,
         packet: Bytes,
         make: fn(Bytes, oneshot::Sender<bool>) -> OutgoingPacket,
         reentrant: bool,
-    ) -> bool {
-        let Some((packet, packet_len, transform)) = self.reserve_pending_bytes(packet, true) else {
-            return false;
-        };
-
-        let (completion_tx, completion_rx) = oneshot::channel();
-        if !self.queue_outgoing(
-            make(packet, completion_tx).with_transform(transform),
-            packet_len,
-        ) {
-            return false;
+    ) -> impl Future<Output = bool> + '_ {
+        let completion =
+            self.reserve_pending_bytes(packet, true)
+                .and_then(|(packet, packet_len, transform)| {
+                    let (tx, rx) = oneshot::channel();
+                    self.queue_outgoing(make(packet, tx).with_transform(transform), packet_len)
+                        .then_some(rx)
+                });
+        async move {
+            let Some(completion) = completion else {
+                return false;
+            };
+            let written = wait_for_write(reentrant, completion).await;
+            if written.is_err() && !self.close_token.is_cancelled() {
+                // The outgoing packet task dropped before confirming the write.
+                self.close();
+            }
+            written.unwrap_or(false)
         }
-
-        let written = wait_for_write(reentrant, completion_rx).await;
-        if written.is_err() && !self.close_token.is_cancelled() {
-            // The outgoing packet task dropped before confirming the write.
-            self.close();
-        }
-        written.unwrap_or(false)
     }
 
     /// For layouts other than the current one; everything else uses [`Self::write_packet`].

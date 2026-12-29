@@ -547,6 +547,7 @@ pub async fn on_load(
                     store.data_mut().wasi_http_hooks.allow_outbound = allow_http_outbound;
                     store.data_mut().server = Some(server);
                     store.data_mut().name = Some(name);
+                    store.data_mut().plugin_context = Some(Arc::downgrade(&context));
                     store.data_mut().native_data_folder = native_data_folder;
                 });
 

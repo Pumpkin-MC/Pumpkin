@@ -1,11 +1,14 @@
 use super::BlockEntity;
 use crate::entity::Entity;
 use crate::entity::item::ItemEntity;
+use crate::plugin::api::events::block::{
+    block_cook::BlockCookEvent, campfire_start::CampfireStartEvent,
+};
+use crate::server::ResolvedCookingRecipe;
 use crate::world::World;
 use pumpkin_data::Block;
 use pumpkin_data::block_properties::CampfireLikeProperties;
 use pumpkin_data::entity::EntityType;
-use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::recipes::{CookingRecipeKind, get_cooking_recipe_with_ingredient};
 use pumpkin_nbt::compound::NbtCompound;
@@ -101,6 +104,7 @@ impl BlockEntity for CampfireBlockEntity {
             return;
         }
 
+        let server = world.server.upgrade();
         let mut changed = false;
         let mut completed = false;
 
@@ -113,42 +117,37 @@ impl BlockEntity for CampfireBlockEntity {
                 continue;
             }
 
-            let Some(recipe) =
-                get_cooking_recipe_with_ingredient(stack.item, CookingRecipeKind::CampfireCooking)
-            else {
-                continue;
-            };
-
-            let total = {
-                let mut total = self.cooking_total_times[slot]
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if *total <= 0 {
-                    let mut cooking_time = recipe.cookingtime;
-                    if let Some(server) = world.server.upgrade() {
-                        let mut event = crate::plugin::api::events::block::campfire_start::CampfireStartEvent::new(
-                            self.position,
-                            world.clone(),
-                            stack.clone(),
-                            slot as u8,
-                            cooking_time,
-                        );
-                        event = server.plugin_manager.fire_blocking(&server, event);
-                        if event.cancelled {
-                            continue;
-                        }
-                        cooking_time = event.cooking_time;
+            let mut total = *self.cooking_total_times[slot]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if total <= 0
+                && let Some(recipe) = Self::resolve_recipe(server.as_ref(), &stack)
+            {
+                total = recipe.cooking_time;
+                if let Some(server) = &server {
+                    let event = CampfireStartEvent::new(
+                        self.position,
+                        world.clone(),
+                        stack.clone(),
+                        slot as u8,
+                        total,
+                    );
+                    let event = server.plugin_manager.fire_blocking(server, event);
+                    if event.cancelled {
+                        continue;
                     }
-                    *total = cooking_time;
+                    total = event.cooking_time;
                 }
-                *total
-            };
+                *self.cooking_total_times[slot]
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = total;
+            }
 
             let finished = {
                 let mut progress = self.cooking_times[slot]
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                *progress += 1;
+                *progress = progress.saturating_add(1);
                 changed = true;
                 *progress >= total
             };
@@ -157,19 +156,12 @@ impl BlockEntity for CampfireBlockEntity {
                 continue;
             }
 
-            let Some(result_item) = Item::from_registry_key(recipe.result.id) else {
-                continue;
-            };
-
-            let mut result = ItemStack::new(recipe.result.count, result_item);
-            if let Some(server) = world.server.upgrade() {
-                let mut event = crate::plugin::api::events::block::block_cook::BlockCookEvent::new(
-                    self.position,
-                    world.clone(),
-                    stack.clone(),
-                    result.clone(),
-                );
-                event = server.plugin_manager.fire_blocking(&server, event);
+            // CampfireBlockEntity.cookTick returns the input if the recipe disappeared.
+            let mut result = Self::resolve_recipe(server.as_ref(), &stack)
+                .map_or_else(|| stack.clone(), |recipe| recipe.result);
+            if let Some(server) = &server {
+                let event = BlockCookEvent::new(self.position, world.clone(), stack, result);
+                let event = server.plugin_manager.fire_blocking(server, event);
                 if event.cancelled {
                     continue;
                 }
@@ -265,6 +257,23 @@ impl CampfireBlockEntity {
             cooking_times: std::array::from_fn(|_| Mutex::new(0)),
             cooking_total_times: std::array::from_fn(|_| Mutex::new(0)),
         }
+    }
+
+    fn resolve_recipe(
+        server: Option<&Arc<crate::server::Server>>,
+        stack: &ItemStack,
+    ) -> Option<ResolvedCookingRecipe> {
+        server.map_or_else(
+            || {
+                get_cooking_recipe_with_ingredient(stack.item, CookingRecipeKind::CampfireCooking)
+                    .and_then(ResolvedCookingRecipe::from_vanilla)
+            },
+            |server| {
+                server
+                    .recipe_manager
+                    .find_cooking_recipe_for_stack(stack, &CookingRecipeKind::CampfireCooking)
+            },
+        )
     }
 
     fn write_cooking_nbt(&self, nbt: &mut NbtCompound) {
@@ -365,6 +374,7 @@ pub fn build_campfire_actor(position: BlockPos, items: &[ItemStack; 4]) -> NbtCo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pumpkin_data::item::Item;
 
     #[test]
     fn campfire_actor_builder() {

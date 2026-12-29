@@ -8,7 +8,10 @@
 
 use std::sync::{Arc, atomic::AtomicU8};
 
-use crate::{inventory::Inventory, window_property::ExperienceContainer};
+use crate::{
+    crafting::recipe_provider::RecipeProvider, inventory::Inventory,
+    window_property::ExperienceContainer,
+};
 use pumpkin_data::{
     data_component_impl::CookingFuelImpl, item::Item, statistic::StatisticCategory,
 };
@@ -35,6 +38,7 @@ pub struct FurnaceLikeSlot {
     pub slot_type: FurnaceLikeSlotType,
     pub index: usize,
     pub id: AtomicU8,
+    pub recipe_provider: Option<Arc<dyn RecipeProvider>>,
 }
 
 impl FurnaceLikeSlot {
@@ -44,11 +48,20 @@ impl FurnaceLikeSlot {
     /// - `inventory` - The furnace's inventory
     /// - `slot_type` - Whether this is the input (Top) or fuel (Bottom) slot
     pub fn new(inventory: Arc<dyn Inventory>, slot_type: FurnaceLikeSlotType) -> Self {
+        Self::with_recipe_provider(inventory, slot_type, None)
+    }
+
+    pub fn with_recipe_provider(
+        inventory: Arc<dyn Inventory>,
+        slot_type: FurnaceLikeSlotType,
+        recipe_provider: Option<Arc<dyn RecipeProvider>>,
+    ) -> Self {
         Self {
             inventory,
             slot_type,
             index: slot_type as usize,
             id: AtomicU8::new(0),
+            recipe_provider,
         }
     }
 }
@@ -77,6 +90,10 @@ impl Slot for FurnaceLikeSlot {
             FurnaceLikeSlotType::Bottom => {
                 stack.get_data_component::<CookingFuelImpl>().is_some()
                     || stack.item.id == Item::BUCKET.id
+                    || self
+                        .recipe_provider
+                        .as_ref()
+                        .is_some_and(|p| p.get_fuel_burn_ticks_for_stack(stack).is_some())
             }
         }
     }
@@ -148,12 +165,14 @@ impl Slot for FurnaceOutputSlot {
             stack.item.id as i32,
             stack.item_count as i32,
         );
-        // Extract accumulated experience and award to player
-        let experience = self.experience_container.extract_experience();
+        let (experience, recipes) = self.experience_container.extract_experience_and_recipes();
         debug!("FurnaceOutputSlot: extracted experience = {experience}");
         if experience > 0 {
             debug!("FurnaceOutputSlot: awarding {experience} xp to player");
             player.award_experience(experience);
+        }
+        if !recipes.is_empty() {
+            player.on_recipes_smelted(recipes);
         }
         self.mark_dirty();
     }

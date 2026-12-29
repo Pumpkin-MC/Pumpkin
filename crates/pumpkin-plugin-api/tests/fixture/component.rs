@@ -209,26 +209,26 @@ impl Plugin for Fixture {
                     .validate()
                     .is_ok()
             );
-            assert_eq!(
+            assert!(matches!(
                 Ingredient::tag("planks"),
-                Ingredient::Tag("minecraft:planks".into())
-            );
-            assert_eq!(
+                Ingredient::Tag(id) if id == "minecraft:planks"
+            ));
+            assert!(matches!(
                 Ingredient::from("custom:ruby"),
-                Ingredient::Item("custom:ruby".into())
-            );
-            assert_eq!(
+                Ingredient::Item(id) if id == "custom:ruby"
+            ));
+            assert!(matches!(
                 Ingredient::from("#logs"),
-                Ingredient::Tag("minecraft:logs".into())
-            );
-            assert_eq!(
+                Ingredient::Tag(id) if id == "minecraft:logs"
+            ));
+            assert!(matches!(
                 Ingredient::from("#minecraft:planks"),
-                Ingredient::Tag("minecraft:planks".into())
-            );
-            assert_eq!(
+                Ingredient::Tag(id) if id == "minecraft:planks"
+            ));
+            assert!(matches!(
                 Ingredient::from(["coal", "charcoal"]),
-                Ingredient::OneOf(vec!["minecraft:coal".into(), "minecraft:charcoal".into()])
-            );
+                Ingredient::OneOf(ids) if ids == ["minecraft:coal", "minecraft:charcoal"]
+            ));
             assert!(
                 EnchantmentBuilder::new("", TextComponent::text("Invalid"))
                     .validate()

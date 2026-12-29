@@ -338,6 +338,12 @@ impl Scanner<'_> {
                 Stmt::Expr(tail, None) => self.value(tail),
                 _ => None,
             },
+            // These event builders return Self. Other methods may change the payload type.
+            Expr::MethodCall(call)
+                if call.method == "with_details" || call.method == "with_result" =>
+            {
+                self.value(&call.receiver)
+            }
             Expr::MethodCall(call) => self
                 .value(dispatch_argument(call)?)
                 .map(|(name, _)| (name, true)),
@@ -643,7 +649,11 @@ mod tests {
                 opaque!(Leave::new());
                 events.for_each(|(_, event)| plugins.fire(server, event));
                 events.for_each(|_| plugins.fire(server, Login::new()));
-                world.plugin_event(|| Damage::new());
+                let damage = Damage::new().with_details(details);
+                let result = plugins.fire_blocking(server, damage);
+                consume(result.amount);
+                plugins.fire(server, Leave::new().into_other());
+                world.plugin_event(|| Preview::new().with_result(stack));
                 send_cancellable_blocking! {{server; Move::new(); 'after: {} }}
             }
             #[tokio::test]
@@ -652,7 +662,7 @@ mod tests {
             mod tests { fn fake() { plugins.fire(server, Leave::new()); } }
         "#,
         )?;
-        let mut inventory: Inventory = ["Join", "Leave", "Damage", "Move"]
+        let mut inventory: Inventory = ["Join", "Leave", "Damage", "Preview", "Move"]
             .into_iter()
             .map(|name| (name.to_owned(), Evidence::default()))
             .collect();
@@ -664,10 +674,11 @@ mod tests {
             scope: Scope::default(),
         }
         .items(&source.items);
-        for name in ["Join", "Damage", "Move"] {
+        for name in ["Join", "Damage", "Preview", "Move"] {
             assert!(!inventory[name].dispatch.is_empty());
         }
         assert!(!inventory["Join"].returned_fields_used.is_empty());
+        assert!(!inventory["Damage"].returned_fields_used.is_empty());
         let leave = &inventory["Leave"];
         assert!(leave.dispatch.is_empty());
         assert!(!leave.test_references.is_empty());

@@ -121,6 +121,7 @@ impl CrafterBlock {
     pub const CRAFTING_TICK_DELAY: u8 = 4;
     pub const MAX_CRAFTING_TICKS: i32 = 6;
 
+    #[expect(clippy::too_many_lines)]
     fn dispense_from(world: &Arc<World>, pos: &BlockPos, block: &Block) {
         let Some(block_entity) = world.get_block_entity(pos) else {
             return;
@@ -157,22 +158,44 @@ impl CrafterBlock {
             if let Some(server) = server.as_deref() {
                 crate::world::map::resolve_map_post_processing(&mut result_stack, server);
             }
+            let matched_recipe_id = recipe_result
+                .recipe_id
+                .clone()
+                .or_else(|| Some(format!("minecraft:{}", result_stack.item.registry_key)));
             if let Some(server) = server {
+                let initial_stack = result_stack.clone();
                 let mut event =
                     crate::plugin::api::events::block::crafter_craft::CrafterCraftEvent::new(
                         *pos,
                         world.clone(),
                         result_stack.clone(),
                     );
+                event.recipe_id.clone_from(&matched_recipe_id);
                 event = server.plugin_manager.fire_blocking(&server, event);
                 if event.cancelled {
                     return;
                 }
-                result_stack = event.result;
+                let output_changed = event
+                    .output
+                    .as_ref()
+                    .is_none_or(|stack| !stack.is_same_stack(&initial_stack));
+                let next_stack = if !output_changed && !event.result.is_same_stack(&initial_stack) {
+                    event.result
+                } else {
+                    match event.output {
+                        Some(stack) => stack,
+                        None => return,
+                    }
+                };
+                if next_stack.is_empty() {
+                    return;
+                }
+                result_stack = next_stack;
             }
             Self::dispense_item(world, pos, crafter, &mut result_stack, props.orientation);
 
-            let recipe_id = format!("minecraft:{}", result_stack.item.registry_key);
+            let recipe_id = matched_recipe_id
+                .unwrap_or_else(|| format!("minecraft:{}", result_stack.item.registry_key));
             let center_pos = pos.to_centered_f64();
             let players = world.players.load();
             for player in players.iter() {

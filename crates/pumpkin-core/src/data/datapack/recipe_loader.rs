@@ -87,10 +87,7 @@ fn parse_ingredient(value: &Value) -> Option<OwnedRecipeIngredient> {
 
 fn parse_result(value: &Value) -> Option<OwnedRecipeResult> {
     match value {
-        Value::String(s) => Some(OwnedRecipeResult {
-            item_id: normalize_id(s),
-            count: 1,
-        }),
+        Value::String(s) => Some(OwnedRecipeResult::from_id_count(normalize_id(s), 1)),
         Value::Object(map) => {
             let id = map
                 .get("id")
@@ -101,10 +98,7 @@ fn parse_result(value: &Value) -> Option<OwnedRecipeResult> {
                 .and_then(Value::as_u64)
                 .unwrap_or(1)
                 .min(99) as u8;
-            Some(OwnedRecipeResult {
-                item_id: normalize_id(id),
-                count,
-            })
+            Some(OwnedRecipeResult::from_id_count(normalize_id(id), count))
         }
         _ => None,
     }
@@ -194,6 +188,8 @@ fn parse_shaped(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe>
         key,
         pattern,
         result,
+        remainders: Vec::new(),
+        permission: None,
     })
 }
 
@@ -215,8 +211,11 @@ fn parse_shapeless(recipe_id: String, value: &Value) -> Option<OwnedCraftingReci
         recipe_id: Some(recipe_id),
         category,
         group,
+        show_notification: true,
         ingredients,
         result,
+        remainders: Vec::new(),
+        permission: None,
     })
 }
 
@@ -249,6 +248,7 @@ fn parse_cooking(
         cooking_time,
         experience,
         result,
+        permission: None,
     })
 }
 
@@ -261,7 +261,8 @@ fn parse_brewing(recipe_id: String, value: &Value) -> Option<OwnedBrewingRecipe>
         .and_then(Value::as_str)
         .map(normalize_id);
 
-    let reagent = normalize_id(value.get("reagent")?.get("item")?.as_str()?);
+    let reagent =
+        OwnedRecipeIngredient::Simple(normalize_id(value.get("reagent")?.get("item")?.as_str()?));
 
     let output = value.get("output")?;
     let output_item = normalize_id(output.get("id").or_else(|| output.get("item"))?.as_str()?);
@@ -279,6 +280,7 @@ fn parse_brewing(recipe_id: String, value: &Value) -> Option<OwnedBrewingRecipe>
         reagent,
         output_item,
         output_potion,
+        permission: None,
     })
 }
 
@@ -290,16 +292,16 @@ fn parse_transmute(recipe_id: String, value: &Value) -> Option<OwnedCraftingReci
         .map(ToString::to_string);
     let input = parse_ingredient(value.get("input")?)?;
     let material = parse_ingredient(value.get("material")?)?;
-    let result = parse_result(value.get("result")?).unwrap_or(OwnedRecipeResult {
-        item_id: "minecraft:filled_map".to_string(),
-        count: 1,
-    });
-    Some(OwnedCraftingRecipe::Shapeless {
+    let result = parse_result(value.get("result")?)
+        .unwrap_or_else(|| OwnedRecipeResult::from_id_count("minecraft:filled_map".to_string(), 1));
+    Some(OwnedCraftingRecipe::Transmute {
         recipe_id: Some(recipe_id),
         category,
         group,
-        ingredients: vec![input, material],
+        input,
+        material,
         result,
+        permission: None,
     })
 }
 
@@ -316,8 +318,11 @@ fn parse_dye(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> {
         recipe_id: Some(recipe_id),
         category,
         group,
+        show_notification: true,
         ingredients: vec![target, dye],
         result,
+        remainders: Vec::new(),
+        permission: None,
     })
 }
 
@@ -340,6 +345,8 @@ fn parse_decorated_pot(recipe_id: String, value: &Value) -> Option<OwnedCrafting
         key: vec![('B', back), ('L', left), ('R', right), ('F', front)],
         pattern: vec![" B ".to_string(), "L R".to_string(), " F ".to_string()],
         result,
+        remainders: Vec::new(),
+        permission: None,
     })
 }
 
@@ -360,6 +367,8 @@ fn parse_imbue(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> 
         key: vec![('#', material), ('X', source)],
         pattern: vec!["###".to_string(), "#X#".to_string(), "###".to_string()],
         result,
+        remainders: Vec::new(),
+        permission: None,
     })
 }
 
@@ -375,6 +384,7 @@ fn parse_stonecutting(recipe_id: String, value: &Value) -> Option<OwnedStonecutt
         group,
         ingredient,
         result,
+        permission: None,
     })
 }
 
@@ -392,6 +402,7 @@ fn parse_smithing_transform(
         base,
         addition,
         result,
+        permission: None,
     })
 }
 
@@ -406,6 +417,7 @@ fn parse_smithing_trim(recipe_id: String, value: &Value) -> Option<OwnedSmithing
         base,
         addition,
         pattern: normalize_id(&pattern),
+        permission: None,
     })
 }
 
@@ -557,7 +569,10 @@ mod tests {
             );
             assert_eq!(brewing.input_item, "minecraft:potion");
             assert_eq!(brewing.input_potion.as_deref(), Some("minecraft:water"));
-            assert_eq!(brewing.reagent, "minecraft:nether_wart");
+            assert!(matches!(
+                &brewing.reagent,
+                OwnedRecipeIngredient::Simple(id) if id == "minecraft:nether_wart"
+            ));
             assert_eq!(brewing.output_item, "minecraft:potion");
             assert_eq!(brewing.output_potion.as_deref(), Some("minecraft:awkward"));
         } else {

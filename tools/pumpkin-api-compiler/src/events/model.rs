@@ -121,6 +121,7 @@ impl<'a> ResolvedEvent<'a> {
                 if !self
                     .fields
                     .iter()
+                    .chain(self.extensions.iter().flat_map(|e| &e.fields))
                     .any(|f| f.writable && f.sources.contains(&field.as_str()))
                 {
                     return Err(format!("invalid writeback field {field}"));
@@ -149,9 +150,6 @@ impl<'a> ResolvedEvent<'a> {
         conversion: Conversion,
         sources: Vec<&'a str>,
     ) -> Result<(), String> {
-        if !matches!(self.core.writeback, Writeback::Replace) {
-            return Err(format!("{name}: extensions need replace writeback"));
-        }
         let mut field = self.wire_field(name, ty, conversion, sources);
         field.writable &= !self.core.fields.iter().any(|source| {
             source.read_only_extension && field.sources.contains(&source.name.as_str())

@@ -280,8 +280,13 @@ fn writeback(
                 writable.push(resolved.name.clone())
             }
             syn::Meta::NameValue(meta)
-                if meta.path.is_ident("extension") || meta.path.is_ident("read_only_extension") =>
+                if meta.path.is_ident("extension")
+                    || meta.path.is_ident("read_only_extension")
+                    || (selective && meta.path.is_ident("writable_extension")) =>
             {
+                if meta.path.is_ident("writable_extension") {
+                    writable.push(resolved.name.clone());
+                }
                 resolved.read_only_extension = meta.path.is_ident("read_only_extension");
                 let syn::Expr::Lit(syn::ExprLit {
                     lit: syn::Lit::Str(value),
