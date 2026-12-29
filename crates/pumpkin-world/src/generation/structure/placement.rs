@@ -732,7 +732,7 @@ fn should_generate_frequency(
 ) -> bool {
     match method {
         FrequencyReductionMethod::Default => {
-            let region_seed = get_large_feature_with_salt(seed, salt as i32, chunk_x, chunk_z);
+            let region_seed = get_large_feature_with_salt(seed, chunk_x, chunk_z, salt as i32);
             let mut random = LegacyRand::from_seed(region_seed);
             random.next_f32() < frequency
         }
