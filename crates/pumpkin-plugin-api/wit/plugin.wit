@@ -16359,6 +16359,11 @@ interface server {
         /// Returns the numeric network biome ID (`u8`) for any vanilla or registered custom biome ID.
         @since(version = 0.2.1)
         get-biome-raw-id: func(id: string) -> option<u8>;
+        /// Decorates the registered custom biome `id` with the features of the vanilla biome
+        /// `features_from` (e.g. `"minecraft:cherry_grove"`), and makes worldgen treat it as that
+        /// biome wherever it needs vanilla biome data. Applies to chunks generated afterwards.
+        @since(version = 0.3.0)
+        set-custom-biome-features: func(id: string, features-from: string) -> result<_, string>;
         /// Broadcasts custom server links to all connected players (displayed in the client Esc pause menu in 1.21+).
         set-server-links: func(links: list<server-link>);
         /// Returns every permission node registered on the server, by Pumpkin and by plugins.

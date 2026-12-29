@@ -8,6 +8,24 @@ use pumpkin_data::chunk::{Biome, BiomeTree, NETHER_BIOME_SOURCE, OVERWORLD_BIOME
 use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
 pub mod cached_chunk_resolver;
 pub mod custom;
+
+/// The vanilla biome worldgen uses for raw ID `id`: the biome itself, or the one a runtime biome
+/// takes its features from.
+#[must_use]
+pub fn worldgen_biome(id: u8) -> Option<&'static Biome> {
+    Biome::from_id(id).or_else(|| custom::features_from(id))
+}
+
+/// Raw ID of the vanilla or runtime biome called `name`. Vanilla names may leave out
+/// `minecraft:`.
+#[must_use]
+pub fn id_by_name(name: &str) -> Option<u8> {
+    name.strip_prefix("minecraft:")
+        .or_else(|| (!name.contains(':')).then_some(name))
+        .and_then(Biome::from_name)
+        .map(|biome| biome.id)
+        .or_else(|| custom::id(name))
+}
 pub mod end;
 pub mod multi_noise;
 pub mod position_finder;

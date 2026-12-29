@@ -30,11 +30,12 @@ use crate::command::argument_types::identifier::IdentifierArgumentType;
 use crate::command::argument_types::nbt_path::{NbtPath, NbtPathArgumentType};
 use crate::command::argument_types::objective::{ObjectiveArgumentType, read_only_score_error};
 use crate::command::argument_types::range::{FloatRangeArgumentType, IntRangeArgumentType};
+use crate::command::argument_types::registry::RegistryArgument;
 use crate::command::argument_types::resource::{ENTITY_TYPE_ARGUMENT, ResourceArgument};
 use crate::command::argument_types::resource_key::{
     BIOME_REGISTRY, DIMENSION_REGISTRY, ResourceKeyArgument,
 };
-use crate::command::argument_types::resource_or_tag::{ResourceOrTag, ResourceOrTagArgument};
+use crate::command::argument_types::resource_or_tag::{ResourceOrTag, ResourceOrTagKeyArgument};
 use crate::command::argument_types::score_holder::{ResolvedScoreHolder, ScoreHolderArgumentType};
 use crate::command::commands::data::{
     BlockDataAccessor, DataAccessor, EntityDataAccessor, StorageDataAccessor,
@@ -390,34 +391,28 @@ fn execute_unless_dimension_modifier(
 fn execute_if_biome_modifier(
     context: &CommandContext,
 ) -> crate::command::node::RedirectModifierResult {
-    let pos = BlockPosArgumentType::get_block_pos(context, "pos")?;
-    let biome_arg = context.get_argument::<ResourceOrTag>("biome")?.clone();
-
-    if let Some(ref world) = context.source.world {
-        let biome = world.get_biome(&pos);
-        let targets = biome_arg.biome_ids();
-
-        if targets.contains(&biome.id) {
-            return Ok(vec![context.source.clone()]);
-        }
-    }
-    Ok(vec![])
+    execute_biome_modifier(context, true)
 }
 
 fn execute_unless_biome_modifier(
     context: &CommandContext,
 ) -> crate::command::node::RedirectModifierResult {
-    let pos = BlockPosArgumentType::get_block_pos(context, "pos")?;
-    let biome_arg = context.get_argument::<ResourceOrTag>("biome")?.clone();
+    execute_biome_modifier(context, false)
+}
 
-    if let Some(ref world) = context.source.world {
-        let biome = world.get_biome(&pos);
-        let targets = biome_arg.biome_ids();
-
-        if !targets.contains(&biome.id) {
-            return Ok(vec![context.source.clone()]);
-        }
-    } else {
+fn execute_biome_modifier(
+    context: &CommandContext,
+    expected: bool,
+) -> crate::command::node::RedirectModifierResult {
+    let pos = BlockPosArgumentType::get_loaded_block_pos(context, "pos")?;
+    let biome = context.get_argument::<ResourceOrTag>("biome")?;
+    let matches = context
+        .source
+        .world
+        .as_ref()
+        .and_then(|world| world.level.try_get_biome_id(&pos))
+        .is_some_and(|id| super::locate::biome_targets(biome).contains(&id));
+    if matches == expected {
         return Ok(vec![context.source.clone()]);
     }
     Ok(vec![])
@@ -1425,12 +1420,18 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                 .then(
                     literal("biome").then(
                         argument("pos", BlockPosArgumentType).then(
-                            argument("biome", ResourceOrTagArgument(BIOME_REGISTRY.clone()))
-                                .fork(
-                                    Redirection::Root,
-                                    RedirectModifier::Custom(Arc::new(execute_if_biome_modifier)),
-                                )
-                                .executes(ConditionalExecutor(execute_if_biome_modifier)),
+                            argument(
+                                "biome",
+                                RegistryArgument {
+                                    key: ResourceOrTagKeyArgument(BIOME_REGISTRY.clone()),
+                                    allow_tags: true,
+                                },
+                            )
+                            .fork(
+                                Redirection::Root,
+                                RedirectModifier::Custom(Arc::new(execute_if_biome_modifier)),
+                            )
+                            .executes(ConditionalExecutor(execute_if_biome_modifier)),
                         ),
                     ),
                 )
@@ -1640,14 +1641,18 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                 .then(
                     literal("biome").then(
                         argument("pos", BlockPosArgumentType).then(
-                            argument("biome", ResourceOrTagArgument(BIOME_REGISTRY.clone()))
-                                .fork(
-                                    Redirection::Root,
-                                    RedirectModifier::Custom(Arc::new(
-                                        execute_unless_biome_modifier,
-                                    )),
-                                )
-                                .executes(ConditionalExecutor(execute_unless_biome_modifier)),
+                            argument(
+                                "biome",
+                                RegistryArgument {
+                                    key: ResourceOrTagKeyArgument(BIOME_REGISTRY.clone()),
+                                    allow_tags: true,
+                                },
+                            )
+                            .fork(
+                                Redirection::Root,
+                                RedirectModifier::Custom(Arc::new(execute_unless_biome_modifier)),
+                            )
+                            .executes(ConditionalExecutor(execute_unless_biome_modifier)),
                         ),
                     ),
                 )

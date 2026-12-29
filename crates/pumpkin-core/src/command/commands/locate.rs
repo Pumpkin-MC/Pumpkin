@@ -17,6 +17,7 @@ use pumpkin_world::generation::generator::structure_finder::{
 use rustc_hash::FxHashSet;
 
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
+use crate::command::argument_types::registry::RegistryArgument;
 use crate::command::argument_types::resource_key::BIOME_REGISTRY;
 use crate::command::argument_types::resource_or_tag::{
     POI_REGISTRY, ResourceOrTag, ResourceOrTagArgument, ResourceOrTagKeyArgument,
@@ -279,26 +280,26 @@ impl CommandExecutor for LocateStructureExecutor {
     }
 }
 
+pub(super) fn biome_targets(searched: &ResourceOrTag) -> FxHashSet<u8> {
+    match searched {
+        ResourceOrTag::Resource(id) => pumpkin_world::biome::id_by_name(&id.to_string())
+            .into_iter()
+            .collect(),
+        ResourceOrTag::Tag(id) => tag::get_tag_ids(RegistryKey::WorldgenBiome, &id.to_string())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|&id| u8::try_from(id).ok())
+            .collect(),
+    }
+}
+
 struct LocateBiomeExecutor;
 
 impl CommandExecutor for LocateBiomeExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let searched = context.get_argument::<ResourceOrTag>(ARG_BIOME)?.clone();
 
-        let targets: FxHashSet<u8> = match &searched {
-            ResourceOrTag::Resource(id) => Biome::from_name(id.path())
-                .map(|biome| biome.id)
-                .into_iter()
-                .collect(),
-            ResourceOrTag::Tag(id) => {
-                tag::get_tag_values(RegistryKey::WorldgenBiome, &id.to_string())
-                    .unwrap_or_default()
-                    .iter()
-                    .filter_map(Biome::from_name)
-                    .map(|biome| biome.id)
-                    .collect()
-            }
-        };
+        let targets = biome_targets(&searched);
 
         let not_found = || {
             BIOME_NOT_FOUND_ERROR_TYPE
@@ -321,16 +322,24 @@ impl CommandExecutor for LocateBiomeExecutor {
             BIOME_SEARCH_VERTICAL_STEP,
         );
 
-        let Some((target, biome)) = found else {
+        let Some((target, biome_id)) = found else {
             return Err(not_found());
         };
+        let biome_name = Biome::from_id(biome_id).map_or_else(
+            || {
+                pumpkin_world::biome::custom::name(biome_id)
+                    .map(Into::into)
+                    .unwrap_or_default()
+            },
+            |biome| format!("minecraft:{}", biome.registry_id),
+        );
 
         let distance = absolute_distance(&origin, &target);
         send_success(
             context,
             translation::java::COMMANDS_LOCATE_BIOME_SUCCESS,
             translation::bedrock::COMMANDS_LOCATE_BIOME_SUCCESS,
-            result_name(&searched, &format!("minecraft:{}", biome.registry_id)),
+            result_name(&searched, &biome_name),
             &target,
             true,
             distance,
@@ -419,8 +428,14 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             )
             .then(
                 literal("biome").then(
-                    argument(ARG_BIOME, ResourceOrTagArgument(BIOME_REGISTRY.clone()))
-                        .executes(LocateBiomeExecutor),
+                    argument(
+                        ARG_BIOME,
+                        RegistryArgument {
+                            key: ResourceOrTagKeyArgument(BIOME_REGISTRY.clone()),
+                            allow_tags: true,
+                        },
+                    )
+                    .executes(LocateBiomeExecutor),
                 ),
             )
             .then(

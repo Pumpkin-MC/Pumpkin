@@ -43,6 +43,22 @@ typedef enum {
 } pumpkin_heightmap_kind;
 
 typedef enum {
+    PUMPKIN_FEATURE_STEP_RAW_GENERATION = 0,
+    PUMPKIN_FEATURE_STEP_LAKES = 1,
+    PUMPKIN_FEATURE_STEP_LOCAL_MODIFICATIONS = 2,
+    PUMPKIN_FEATURE_STEP_UNDERGROUND_STRUCTURES = 3,
+    PUMPKIN_FEATURE_STEP_SURFACE_STRUCTURES = 4,
+    PUMPKIN_FEATURE_STEP_STRONGHOLDS = 5,
+    PUMPKIN_FEATURE_STEP_UNDERGROUND_ORES = 6,
+    PUMPKIN_FEATURE_STEP_UNDERGROUND_DECORATION = 7,
+    PUMPKIN_FEATURE_STEP_FLUID_SPRINGS = 8,
+    PUMPKIN_FEATURE_STEP_VEGETAL_DECORATION = 9,
+    PUMPKIN_FEATURE_STEP_TOP_LAYER_MODIFICATION = 10,
+} pumpkin_feature_step;
+
+#define PUMPKIN_FEATURE_STEP_BIT(step) (UINT32_C(1) << (step))
+
+typedef enum {
     PUMPKIN_ROTATION_NONE = 0,
     PUMPKIN_ROTATION_CLOCKWISE_90 = 1,
     PUMPKIN_ROTATION_CLOCKWISE_180 = 2,
@@ -82,6 +98,24 @@ typedef struct {
     int32_t y;
     int32_t z;
 } pumpkin_spawn_position;
+
+/* Vanilla's multi-noise climate at one biome cell, unquantized. */
+typedef struct {
+    float temperature;
+    float humidity;
+    float continentalness;
+    float erosion;
+    float depth;
+    float weirdness;
+} pumpkin_climate_point;
+
+typedef struct {
+    pumpkin_block_state_t from_state;
+    pumpkin_block_state_t to_state;
+} pumpkin_block_swap;
+
+#define PUMPKIN_STRUCTURE_IGNORE_AIR UINT32_C(1)
+#define PUMPKIN_STRUCTURE_IGNORE_ENTITIES (UINT32_C(1) << 1)
 
 /* 256 values indexed x * 16 + z. */
 typedef struct {
@@ -128,6 +162,12 @@ PUMPKIN_IMPORT(rotate_block_state)
 int32_t pumpkin_rotate_block_state(pumpkin_block_state_t state_id, pumpkin_rotation rotation);
 PUMPKIN_IMPORT(mirror_block_state)
 int32_t pumpkin_mirror_block_state(pumpkin_block_state_t state_id, pumpkin_mirror mirror);
+/* Default states of every block in the tag, -1 for an unknown tag. Returns the full count. */
+PUMPKIN_IMPORT(get_tag_block_states)
+int32_t pumpkin_get_tag_block_states(const char *tag, size_t tag_len, pumpkin_block_state_t *out, size_t cap);
+/* Vanilla or plugin-registered biome, -1 when not found. */
+PUMPKIN_IMPORT(get_biome_id_by_name)
+int32_t pumpkin_get_biome_id_by_name(const char *name, size_t name_len);
 
 PUMPKIN_IMPORT(get_x) int32_t pumpkin_get_x(void);
 PUMPKIN_IMPORT(get_z) int32_t pumpkin_get_z(void);
@@ -138,10 +178,30 @@ PUMPKIN_IMPORT(get_dimension) size_t pumpkin_get_dimension(char *out, size_t cap
 
 /* Runs at most once per phase. */
 PUMPKIN_IMPORT(run_vanilla) bool pumpkin_run_vanilla(void);
+/* run_vanilla for PUMPKIN_PHASE_FEATURES that only places the features of the steps in
+ * step_mask (PUMPKIN_FEATURE_STEP_BIT). Structures are still placed. Unknown bits trap. Shares
+ * run_vanilla's once per phase, and what it placed stays if the worker traps later. */
+PUMPKIN_IMPORT(run_vanilla_feature_steps)
+bool pumpkin_run_vanilla_feature_steps(uint32_t step_mask);
+/* Run the placed feature's placement modifiers instead of placing at the origin. */
+#define PUMPKIN_PLACE_FEATURE_WITH_MODIFIERS UINT32_C(1)
+/* Places a vanilla placed feature during PUMPKIN_PHASE_FEATURES with its origin at (dx, y, dz)
+ * from the chunk origin. Returns 1 if a block state changed, 0 if not, -1 for an unknown name.
+ * Unknown flag bits trap. */
+PUMPKIN_IMPORT(place_feature)
+int32_t pumpkin_place_feature(const char *name, size_t name_len, int32_t dx, int32_t y,
+                              int32_t dz, uint64_t seed, uint32_t flags);
 PUMPKIN_IMPORT(sample_vanilla_biome_id)
 int32_t pumpkin_sample_vanilla_biome_id(int32_t x, int32_t y, int32_t z);
 /* INT64_MIN without a vanilla generator. */
 PUMPKIN_IMPORT(sample_vanilla_height) int64_t pumpkin_sample_vanilla_height(int32_t x, int32_t z);
+/* Every column of the chunk. Returns 256, or 0 without a vanilla generator. */
+PUMPKIN_IMPORT(sample_vanilla_heightmap)
+size_t pumpkin_sample_vanilla_heightmap(pumpkin_heightmap *out);
+/* Every biome cell of the chunk, ordered like pumpkin_get_biomes_grid. Returns the full count,
+ * 0 without a vanilla generator. */
+PUMPKIN_IMPORT(sample_vanilla_climate_grid)
+size_t pumpkin_sample_vanilla_climate_grid(pumpkin_climate_point *out, size_t cap);
 
 PUMPKIN_IMPORT(get_block_state_id)
 pumpkin_block_state_t pumpkin_get_block_state_id(uint8_t x, int32_t y, uint8_t z);
@@ -198,11 +258,28 @@ PUMPKIN_IMPORT(place_structure_nbt)
 int32_t pumpkin_place_structure_nbt(int32_t dx, int32_t y, int32_t dz, const uint8_t *nbt,
                                     size_t nbt_len, pumpkin_rotation rotation,
                                     pumpkin_mirror mirror, char *err, size_t err_cap);
+/* flags: PUMPKIN_STRUCTURE_*, unknown bits or invalid swap states trap. Each block is kept with
+ * chance integrity (0..1), rolled per position from seed. Swaps replace resolved states; a block
+ * swapped to another block loses the template's block entity. */
+PUMPKIN_IMPORT(place_structure_nbt_ex)
+int32_t pumpkin_place_structure_nbt_ex(int32_t dx, int32_t y, int32_t dz, const uint8_t *nbt,
+                                       size_t nbt_len, pumpkin_rotation rotation,
+                                       pumpkin_mirror mirror, uint32_t flags, float integrity,
+                                       uint64_t seed, const pumpkin_block_swap *swaps,
+                                       size_t swap_count, char *err, size_t err_cap);
+/* Fails when the block at (x, y, z) has no block entity. */
+PUMPKIN_IMPORT(set_block_entity_loot_table)
+int32_t pumpkin_set_block_entity_loot_table(uint8_t x, int32_t y, uint8_t z, const char *table,
+                                            size_t table_len, int64_t seed, char *err,
+                                            size_t err_cap);
 
 /* Neighbor access exists only during PUMPKIN_PHASE_FEATURES. */
 PUMPKIN_IMPORT(has_neighbor_access) bool pumpkin_has_neighbor_access(void);
 PUMPKIN_IMPORT(get_neighbor_block)
 pumpkin_block_state_t pumpkin_get_neighbor_block(int8_t dx, int32_t y, int8_t dz);
+/* INT32_MIN outside the region the phase can read. */
+PUMPKIN_IMPORT(get_neighbor_top_y)
+int32_t pumpkin_get_neighbor_top_y(int8_t dx, int8_t dz, pumpkin_heightmap_kind kind);
 PUMPKIN_IMPORT(set_neighbor_block)
 void pumpkin_set_neighbor_block(int8_t dx, int32_t y, int8_t dz, pumpkin_block_state_t state_id);
 PUMPKIN_IMPORT(set_neighbor_blocks_batch)

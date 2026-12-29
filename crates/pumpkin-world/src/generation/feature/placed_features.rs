@@ -49,6 +49,14 @@ pub enum Feature {
 }
 
 impl PlacedFeature {
+    #[must_use]
+    pub fn configured_feature(&self) -> Option<&ConfiguredFeature> {
+        match &self.feature {
+            Feature::Named(name) => CONFIGURED_FEATURES.get(name),
+            Feature::Inlined(feature) => Some(feature.as_ref()),
+        }
+    }
+
     pub fn generate_in_proto_chunk(
         &self,
         chunk: &mut crate::ProtoChunk,
@@ -81,10 +89,7 @@ impl PlacedFeature {
         random: &mut RandomGenerator,
         pos: BlockPos,
     ) -> bool {
-        let feature = match &self.feature {
-            Feature::Named(name) => CONFIGURED_FEATURES.get(name),
-            Feature::Inlined(feature) => Some(feature.as_ref()),
-        };
+        let feature = self.configured_feature();
 
         generate_with_modifiers(
             chunk,

@@ -1,8 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::LazyLock;
 
 use pumpkin_data::chunk::Biome;
 use pumpkin_data::placed_feature::PlacedFeature;
+use rustc_hash::FxHashSet;
 
 // The order of biomes in this array is used by FeatureSorter to break ties between otherwise independent features.
 const OVERWORLD_BIOMES: &[&Biome] = &[
@@ -106,65 +107,80 @@ const END_BIOMES: &[&Biome] = &[
 
 static OVERWORLD_FEATURES_PER_STEP: LazyLock<Vec<Vec<PlacedFeature>>> =
     LazyLock::new(|| sort_features_per_step(OVERWORLD_BIOMES));
-static OVERWORLD_BIOME_IDS: LazyLock<HashSet<u8>> =
-    LazyLock::new(|| OVERWORLD_BIOMES.iter().map(|biome| biome.id).collect());
-
 static NETHER_FEATURES_PER_STEP: LazyLock<Vec<Vec<PlacedFeature>>> =
     LazyLock::new(|| sort_features_per_step(NETHER_BIOMES));
-static NETHER_BIOME_IDS: LazyLock<HashSet<u8>> =
-    LazyLock::new(|| NETHER_BIOMES.iter().map(|biome| biome.id).collect());
-
 static END_FEATURES_PER_STEP: LazyLock<Vec<Vec<PlacedFeature>>> =
     LazyLock::new(|| sort_features_per_step(END_BIOMES));
-static END_BIOME_IDS: LazyLock<HashSet<u8>> =
-    LazyLock::new(|| END_BIOMES.iter().map(|biome| biome.id).collect());
+const VOID_BIOMES: &[&Biome] = &[&Biome::THE_VOID];
+static VOID_FEATURES_PER_STEP: LazyLock<Vec<Vec<PlacedFeature>>> =
+    LazyLock::new(|| sort_features_per_step(VOID_BIOMES));
 
-pub fn select_features(biome_ids: &[u8], step: usize) -> Vec<(usize, PlacedFeature)> {
-    if biome_ids.iter().any(|b| NETHER_BIOME_IDS.contains(b)) {
-        select_features_for_dimension(
-            biome_ids,
-            step,
-            &NETHER_BIOME_IDS,
-            &NETHER_FEATURES_PER_STEP,
-        )
-    } else if biome_ids.iter().any(|b| END_BIOME_IDS.contains(b)) {
-        select_features_for_dimension(biome_ids, step, &END_BIOME_IDS, &END_FEATURES_PER_STEP)
-    } else {
-        select_features_for_dimension(
-            biome_ids,
-            step,
-            &OVERWORLD_BIOME_IDS,
-            &OVERWORLD_FEATURES_PER_STEP,
-        )
-    }
+pub(super) struct FeatureSelection {
+    groups: Vec<FeatureGroup>,
 }
 
-fn select_features_for_dimension(
-    biome_ids: &[u8],
-    step: usize,
-    allowed_biomes: &HashSet<u8>,
-    features_per_step: &[Vec<PlacedFeature>],
-) -> Vec<(usize, PlacedFeature)> {
-    let mut selected = HashSet::new();
+struct FeatureGroup {
+    biomes: Vec<&'static Biome>,
+    order: &'static [Vec<PlacedFeature>],
+}
 
-    for biome_id in biome_ids {
-        if !allowed_biomes.contains(biome_id) {
-            continue;
+impl FeatureSelection {
+    pub(super) fn new(ids: impl Iterator<Item = u8>) -> Self {
+        let mut present = [false; 256];
+        for biome in ids.filter_map(crate::biome::worldgen_biome) {
+            present[usize::from(biome.id)] = true;
         }
-        if let Some(features) = Biome::from_id(*biome_id).and_then(|biome| biome.features.get(step))
-        {
-            selected.extend(features.iter().copied());
+
+        // A donor can come from another dimension. Resolve the active lists once per chunk.
+        let mut groups = Vec::new();
+        for (source, order) in [
+            (OVERWORLD_BIOMES, &OVERWORLD_FEATURES_PER_STEP),
+            (NETHER_BIOMES, &NETHER_FEATURES_PER_STEP),
+            (END_BIOMES, &END_FEATURES_PER_STEP),
+            (VOID_BIOMES, &VOID_FEATURES_PER_STEP),
+        ] {
+            let biomes: Vec<_> = source
+                .iter()
+                .copied()
+                .filter(|biome| present[usize::from(biome.id)])
+                .collect();
+            if !biomes.is_empty() {
+                groups.push(FeatureGroup { biomes, order });
+            }
         }
+        Self { groups }
     }
 
-    features_per_step
-        .get(step)
-        .into_iter()
-        .flatten()
-        .copied()
-        .enumerate()
-        .filter(|(_, feature)| selected.contains(feature))
-        .collect()
+    pub(super) fn select(&self, step: usize) -> Vec<(usize, PlacedFeature)> {
+        let mut result = Vec::new();
+        let mut selected = FxHashSet::default();
+        for group in &self.groups {
+            let Some(order) = group.order.get(step) else {
+                continue;
+            };
+            selected.clear();
+            for biome in &group.biomes {
+                if let Some(features) = biome.features.get(step) {
+                    selected.extend(features.iter().copied());
+                }
+            }
+            if selected.is_empty() {
+                continue;
+            }
+            // First list wins for shared features. Never renumber the remaining decorator seeds.
+            for (_, feature) in &result {
+                selected.remove(feature);
+            }
+            result.extend(
+                order
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter(|(_, feature)| selected.contains(feature)),
+            );
+        }
+        result
+    }
 }
 
 fn sort_features_per_step(biomes: &[&Biome]) -> Vec<Vec<PlacedFeature>> {
@@ -238,6 +254,10 @@ fn visit_feature(
 mod tests {
     use super::*;
 
+    fn select_features(ids: &[u8], step: usize) -> Vec<(usize, PlacedFeature)> {
+        FeatureSelection::new(ids.iter().copied()).select(step)
+    }
+
     #[test]
     fn dry_grass_uses_vanilla_global_feature_index() {
         let step = &OVERWORLD_FEATURES_PER_STEP[9];
@@ -293,5 +313,50 @@ mod tests {
                 .enumerate()
                 .all(|(index, (feature_index, _))| index == *feature_index)
         );
+    }
+
+    #[test]
+    fn custom_biome_gets_the_features_it_is_bound_to() {
+        crate::biome::custom::register(238, "pumpkin_test:bound");
+        crate::biome::custom::register(239, "pumpkin_test:unbound");
+        assert!(crate::biome::custom::set_features_from(
+            "pumpkin_test:bound",
+            &Biome::CHERRY_GROVE
+        ));
+        for step in 0..OVERWORLD_FEATURES_PER_STEP.len() {
+            assert_eq!(
+                select_features(&[238], step),
+                select_features(&[Biome::CHERRY_GROVE.id], step)
+            );
+            assert!(select_features(&[239], step).is_empty());
+        }
+
+        // A nether biome's features don't replace the ones of the overworld biome next to it.
+        crate::biome::custom::register(237, "pumpkin_test:nether_bound");
+        assert!(crate::biome::custom::set_features_from(
+            "pumpkin_test:nether_bound",
+            &Biome::CRIMSON_FOREST
+        ));
+        for step in 0..OVERWORLD_FEATURES_PER_STEP.len() {
+            let mixed = select_features(&[Biome::PLAINS.id, 237], step);
+            let plains = select_features(&[Biome::PLAINS.id], step);
+            assert!(mixed.starts_with(&plains));
+            for (index, feature) in select_features(&[Biome::CRIMSON_FOREST.id], step) {
+                let expected = plains
+                    .iter()
+                    .find(|pair| pair.1 == feature)
+                    .copied()
+                    .unwrap_or((index, feature));
+                assert!(mixed.contains(&expected));
+            }
+            if step == 9 {
+                for mushroom in [
+                    PlacedFeature::BrownMushroomNormal,
+                    PlacedFeature::RedMushroomNormal,
+                ] {
+                    assert_eq!(mixed.iter().filter(|pair| pair.1 == mushroom).count(), 1);
+                }
+            }
+        }
     }
 }

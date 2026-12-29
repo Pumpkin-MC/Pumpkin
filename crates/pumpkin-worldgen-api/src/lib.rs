@@ -82,6 +82,13 @@ pub mod sys {
         ) -> bool;
         pub safe fn rotate_block_state(state_id: super::BlockStateId, rotation: i32) -> i32;
         pub safe fn mirror_block_state(state_id: super::BlockStateId, mirror: i32) -> i32;
+        pub unsafe fn get_tag_block_states(
+            tag: *const u8,
+            tag_len: usize,
+            out: *mut super::BlockStateId,
+            cap: usize,
+        ) -> i32;
+        pub safe fn get_biome_id_by_name(name: *const u8, name_len: usize) -> i32;
 
         pub safe fn get_x() -> i32;
         pub safe fn get_z() -> i32;
@@ -90,8 +97,20 @@ pub mod sys {
         pub safe fn get_sea_level() -> i32;
         pub unsafe fn get_dimension(out: *mut u8, cap: usize) -> usize;
         pub safe fn run_vanilla() -> bool;
+        pub safe fn run_vanilla_feature_steps(step_mask: u32) -> bool;
+        pub safe fn place_feature(
+            name: *const u8,
+            name_len: usize,
+            dx: i32,
+            y: i32,
+            dz: i32,
+            seed: i64,
+            flags: u32,
+        ) -> i32;
         pub safe fn sample_vanilla_biome_id(x: i32, y: i32, z: i32) -> i32;
         pub safe fn sample_vanilla_height(x: i32, z: i32) -> i64;
+        pub unsafe fn sample_vanilla_heightmap(out: *mut i32) -> usize;
+        pub unsafe fn sample_vanilla_climate_grid(out: *mut super::ClimatePoint, cap: usize) -> usize;
 
         pub safe fn get_block_state_id(x: u8, y: i32, z: u8) -> super::BlockStateId;
         pub safe fn set_block_state_id(x: u8, y: i32, z: u8, state_id: super::BlockStateId);
@@ -179,9 +198,36 @@ pub mod sys {
             err: *mut u8,
             err_cap: usize,
         ) -> i32;
+        pub unsafe fn place_structure_nbt_ex(
+            dx: i32,
+            y: i32,
+            dz: i32,
+            nbt: *const u8,
+            nbt_len: usize,
+            rotation: i32,
+            mirror: i32,
+            flags: u32,
+            integrity: f32,
+            seed: i64,
+            swaps: *const super::BlockSwap,
+            swap_count: usize,
+            err: *mut u8,
+            err_cap: usize,
+        ) -> i32;
+        pub unsafe fn set_block_entity_loot_table(
+            x: u8,
+            y: i32,
+            z: u8,
+            table: *const u8,
+            table_len: usize,
+            seed: i64,
+            err: *mut u8,
+            err_cap: usize,
+        ) -> i32;
 
         pub safe fn has_neighbor_access() -> bool;
         pub safe fn get_neighbor_block(dx: i8, y: i32, dz: i8) -> super::BlockStateId;
+        pub safe fn get_neighbor_top_y(dx: i8, dz: i8, kind: i32) -> i32;
         pub safe fn set_neighbor_block(dx: i8, y: i32, dz: i8, state_id: super::BlockStateId);
         pub safe fn set_neighbor_blocks_batch(
             entries: *const super::NeighborBlockEntry,
@@ -226,6 +272,71 @@ pub enum HeightmapKind {
     MotionBlocking = 2,
     /// Highest solid or liquid block, skipping leaves.
     MotionBlockingNoLeaves = 3,
+}
+
+/// Vanilla's multi-noise climate parameters at one biome cell, unquantized.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClimatePoint {
+    pub temperature: f32,
+    pub humidity: f32,
+    pub continentalness: f32,
+    pub erosion: f32,
+    pub depth: f32,
+    pub weirdness: f32,
+}
+
+/// Replaces `from` with `to` while a structure template is placed.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockSwap {
+    pub from: BlockStateId,
+    pub to: BlockStateId,
+}
+
+/// Extra settings for [`WorldgenChunkBuffer::place_structure_nbt_ex`].
+#[derive(Clone, Debug)]
+pub struct StructurePlacement<'a> {
+    pub rotation: BlockRotation,
+    pub mirror: BlockMirror,
+    /// Skips `minecraft:air` as vanilla's block ignore processor does.
+    pub ignore_air: bool,
+    pub ignore_entities: bool,
+    /// Chance (`0.0..=1.0`) each block is placed, rolled per position from `seed`.
+    pub integrity: f32,
+    pub seed: u64,
+    pub swaps: &'a [BlockSwap],
+}
+
+impl Default for StructurePlacement<'_> {
+    fn default() -> Self {
+        Self {
+            rotation: BlockRotation::None,
+            mirror: BlockMirror::None,
+            ignore_air: false,
+            ignore_entities: false,
+            integrity: 1.0,
+            seed: 0,
+            swaps: &[],
+        }
+    }
+}
+
+/// A vanilla decoration step, in the order they run.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeatureStep {
+    RawGeneration = 0,
+    Lakes = 1,
+    LocalModifications = 2,
+    UndergroundStructures = 3,
+    SurfaceStructures = 4,
+    Strongholds = 5,
+    UndergroundOres = 6,
+    UndergroundDecoration = 7,
+    FluidSprings = 8,
+    VegetalDecoration = 9,
+    TopLayerModification = 10,
 }
 
 /// 90-degree step rotation around the vertical Y axis.
@@ -374,6 +485,35 @@ pub fn mirror_block_state(state_id: BlockStateId, mirror: BlockMirror) -> BlockS
     optional_state(sys::mirror_block_state(state_id, mirror as i32)).unwrap_or(state_id)
 }
 
+/// The default state of every block in `tag` (e.g. `"#minecraft:logs"`), or `None` for an
+/// unknown tag.
+#[must_use]
+pub fn get_tag_block_states(tag: &str) -> Option<Vec<BlockStateId>> {
+    // SAFETY: a zero capacity writes nothing.
+    let len =
+        unsafe { sys::get_tag_block_states(tag.as_ptr(), tag.len(), core::ptr::null_mut(), 0) };
+    let mut states = vec![0; usize::try_from(len).ok()?];
+    loop {
+        // A datapack reload can change the membership between the two calls.
+        // SAFETY: the host writes at most states.len() entries.
+        let count = unsafe {
+            sys::get_tag_block_states(tag.as_ptr(), tag.len(), states.as_mut_ptr(), states.len())
+        };
+        let count = usize::try_from(count).ok()?;
+        if count <= states.len() {
+            states.truncate(count);
+            return Some(states);
+        }
+        states.resize(count, 0);
+    }
+}
+
+/// The network ID of a vanilla (`"minecraft:plains"` or `"plains"`) or plugin-registered biome.
+#[must_use]
+pub fn get_biome_id_by_name(name: &str) -> Option<u8> {
+    u8::try_from(sys::get_biome_id_by_name(name.as_ptr(), name.len())).ok()
+}
+
 /// The 16x16 chunk column of the running generation stage.
 ///
 /// During the `features` phase, 3x3 neighbor chunk access is available via the `*_neighbor_*`
@@ -430,6 +570,47 @@ impl WorldgenChunkBuffer {
         sys::run_vanilla()
     }
 
+    /// Like [`run_vanilla`](Self::run_vanilla) during the `features` phase, but only places the
+    /// features of `steps`. Structures are still placed in every step. Returns `false` outside
+    /// `features` or once vanilla ran. What it placed stays if the worker traps later.
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "callers usually run vanilla for its effect"
+    )]
+    pub fn run_vanilla_feature_steps(&self, steps: &[FeatureStep]) -> bool {
+        let mask = steps.iter().fold(0, |mask, &step| mask | 1 << step as u32);
+        sys::run_vanilla_feature_steps(mask)
+    }
+
+    /// Places the vanilla placed feature `name` (e.g. `"minecraft:ore_iron_middle"`) with its
+    /// origin at `(dx, y, dz)` from this chunk's origin, during the `features` phase. With
+    /// `with_modifiers` its placement modifiers (count, height range, biome filter and so on)
+    /// pick the positions; without them its configured feature is placed at the origin.
+    ///
+    /// Returns whether a block state changed, or `None` for an unknown name.
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "callers usually place features for their effect"
+    )]
+    pub fn place_feature(
+        &self,
+        name: &str,
+        (dx, y, dz): (i32, i32, i32),
+        seed: u64,
+        with_modifiers: bool,
+    ) -> Option<bool> {
+        let placed = sys::place_feature(
+            name.as_ptr(),
+            name.len(),
+            dx,
+            y,
+            dz,
+            seed as i64,
+            u32::from(with_modifiers),
+        );
+        (placed >= 0).then_some(placed != 0)
+    }
+
     /// Vanilla biome ID at world coordinates `(x, y, z)`, if a vanilla generator is attached.
     #[must_use]
     pub fn sample_vanilla_biome_id(&self, x: i32, y: i32, z: i32) -> Option<u8> {
@@ -447,6 +628,28 @@ impl WorldgenChunkBuffer {
     #[must_use]
     pub fn sample_vanilla_height(&self, x: i32, z: i32) -> Option<i32> {
         i32::try_from(sys::sample_vanilla_height(x, z)).ok()
+    }
+
+    /// [`sample_vanilla_height`](Self::sample_vanilla_height) for every column of this chunk,
+    /// indexed `x * 16 + z`, if a vanilla generator is attached.
+    #[must_use]
+    pub fn sample_vanilla_heightmap(&self) -> Option<[i32; 256]> {
+        let mut out = [0i32; 256];
+        // SAFETY: `out` holds the 256 values the host writes.
+        let count = unsafe { sys::sample_vanilla_heightmap(out.as_mut_ptr()) };
+        (count == 256).then_some(out)
+    }
+
+    /// Vanilla's climate at every biome cell (4x4x4 blocks) of this chunk, indexed like
+    /// [`get_biomes_grid`](Self::get_biomes_grid). Empty without a vanilla generator.
+    #[must_use]
+    pub fn sample_vanilla_climate_grid(&self) -> Vec<ClimatePoint> {
+        let cells = (self.get_height() / 4) as usize * 16;
+        let mut out = vec![ClimatePoint::default(); cells];
+        // SAFETY: `out` has room for `out.len()` points.
+        let count = unsafe { sys::sample_vanilla_climate_grid(out.as_mut_ptr(), out.len()) };
+        out.truncate(count);
+        out
     }
 
     pub fn set_block_state_id(&self, x: u8, y: i32, z: u8, state_id: BlockStateId) {
@@ -670,6 +873,14 @@ impl WorldgenChunkBuffer {
         sys::get_neighbor_block(dx, y, dz)
     }
 
+    /// [`get_top_y_by_kind`](Self::get_top_y_by_kind) at `(dx, dz)` from the center chunk's
+    /// origin (`dx`, `dz` in `-16..32`), or `None` outside the region this phase can read.
+    #[must_use]
+    pub fn get_neighbor_top_y(&self, dx: i8, dz: i8, kind: HeightmapKind) -> Option<i32> {
+        let y = sys::get_neighbor_top_y(dx, dz, kind as i32);
+        (y != i32::MIN).then_some(y)
+    }
+
     pub fn set_neighbor_block(&self, dx: i8, y: i32, dz: i8, state_id: BlockStateId) {
         sys::set_neighbor_block(dx, y, dz, state_id);
     }
@@ -705,6 +916,66 @@ impl WorldgenChunkBuffer {
                 )
             }
         })
+    }
+
+    /// [`place_structure_nbt`](Self::place_structure_nbt) with the extra settings of
+    /// `placement`.
+    pub fn place_structure_nbt_ex(
+        &self,
+        (dx, y, dz): (i32, i32, i32),
+        nbt_bytes: &[u8],
+        placement: &StructurePlacement<'_>,
+    ) -> Result<u32, String> {
+        let flags = u32::from(placement.ignore_air) | u32::from(placement.ignore_entities) << 1;
+        with_error_buffer(|err, err_cap| {
+            // SAFETY: the host writes at most `err_cap` bytes into `err`.
+            unsafe {
+                sys::place_structure_nbt_ex(
+                    dx,
+                    y,
+                    dz,
+                    nbt_bytes.as_ptr(),
+                    nbt_bytes.len(),
+                    placement.rotation as i32,
+                    placement.mirror as i32,
+                    flags,
+                    placement.integrity,
+                    placement.seed as i64,
+                    placement.swaps.as_ptr(),
+                    placement.swaps.len(),
+                    err,
+                    err_cap,
+                )
+            }
+        })
+    }
+
+    /// Sets the loot table (e.g. `"minecraft:chests/simple_dungeon"`) of the container at
+    /// `(x, y, z)` in the center chunk.
+    pub fn set_block_entity_loot_table(
+        &self,
+        x: u8,
+        y: i32,
+        z: u8,
+        table: &str,
+        seed: i64,
+    ) -> Result<(), String> {
+        with_error_buffer(|err, err_cap| {
+            // SAFETY: the host writes at most `err_cap` bytes into `err`.
+            unsafe {
+                sys::set_block_entity_loot_table(
+                    x,
+                    y,
+                    z,
+                    table.as_ptr(),
+                    table.len(),
+                    seed,
+                    err,
+                    err_cap,
+                )
+            }
+        })
+        .map(drop)
     }
 }
 

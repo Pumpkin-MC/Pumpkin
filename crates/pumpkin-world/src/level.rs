@@ -1531,7 +1531,7 @@ impl Level {
 
     /// Resolves a block biome using the same quart cells as the chunk sent to the client.
     #[must_use]
-    pub fn try_get_biome(&self, position: &BlockPos) -> Option<&'static Biome> {
+    pub fn try_get_biome_id(&self, position: &BlockPos) -> Option<u8> {
         let origin = position.chunk_position();
         let chunk = self.read_chunk_sync(&origin, Arc::clone)?;
         let min_y = chunk.section.min_y;
@@ -1546,21 +1546,24 @@ impl Level {
         if target != origin
             && let Some(neighbor) = self.read_chunk_sync(&target, Arc::clone)
         {
-            return Biome::from_id(
-                neighbor
-                    .section
-                    .get_noise_biome_quart(quart.x, quart.y, quart.z)?,
-            );
+            return neighbor
+                .section
+                .get_noise_biome_quart(quart.x, quart.y, quart.z);
         }
 
         // CachedChunkBiomeResolver extends the nearest edge for unloaded neighbors.
         let x = origin.x << 2;
         let z = origin.y << 2;
-        Biome::from_id(chunk.section.get_noise_biome_quart(
+        chunk.section.get_noise_biome_quart(
             quart.x.clamp(x, x + 3),
             quart.y,
             quart.z.clamp(z, z + 3),
-        )?)
+        )
+    }
+
+    #[must_use]
+    pub fn try_get_biome(&self, position: &BlockPos) -> Option<&'static Biome> {
+        self.try_get_biome_id(position).and_then(Biome::from_id)
     }
 
     /// Resolves the biome at `position` using vanilla's Voronoi `BiomeManager.getBiome` zoom,

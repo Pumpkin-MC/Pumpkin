@@ -23,7 +23,9 @@ pub trait GeneratorInit {
     fn new(seed: Seed, dimension: Dimension) -> Self;
 }
 
-use pumpkin_data::structures::{StructureKeys, StructurePlacementCalculator, StructureSet};
+use pumpkin_data::structures::{
+    GenerationStep, StructureKeys, StructurePlacementCalculator, StructureSet,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use std::sync::Arc;
@@ -41,6 +43,34 @@ pub struct FlatLayer {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct StructureQueryFailed;
+
+/// The decoration steps whose placed features run. Bit `n` is the step with ordinal `n` (see
+/// [`GenerationStep`]); structures are placed in every step regardless.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FeatureSteps(u16);
+
+impl FeatureSteps {
+    pub const ALL: Self = Self((1 << Self::COUNT) - 1);
+    pub const COUNT: usize = GenerationStep::TopLayerModification.ordinal() + 1;
+
+    /// `None` when `bits` names a step that doesn't exist.
+    #[must_use]
+    pub const fn from_bits(bits: u32) -> Option<Self> {
+        if bits & !(Self::ALL.0 as u32) != 0 {
+            return None;
+        }
+        Some(Self(bits as u16))
+    }
+
+    #[must_use]
+    pub const fn contains(self, step: usize) -> bool {
+        step < Self::COUNT && self.0 & (1 << step) != 0
+    }
+}
+
+/// Runs vanilla decoration of the selected steps on a region.
+pub type VanillaFeatures<'a> =
+    dyn Fn(&mut crate::chunk_system::generation_cache::Cache, FeatureSteps) + 'a;
 
 pub trait CustomChunkGenerator: Send + Sync {
     fn dimension(&self) -> &Dimension;
@@ -128,7 +158,7 @@ pub trait CustomChunkGenerator: Send + Sync {
         cache: &mut crate::chunk_system::generation_cache::Cache,
         block_registry: &dyn crate::world::WorldPortalExt,
         _vanilla: Option<&VanillaGenerator>,
-        _run_vanilla: Option<&dyn Fn(&mut crate::chunk_system::generation_cache::Cache)>,
+        _run_vanilla: Option<&VanillaFeatures<'_>>,
     ) {
         self.step_to_features(cache, block_registry);
     }
@@ -155,6 +185,17 @@ pub trait CustomChunkGenerator: Send + Sync {
         _z: i32,
     ) -> Result<Option<&'static Biome>, StructureQueryFailed> {
         Ok(None)
+    }
+
+    /// Workers with no biome query export can skip probing individual samples.
+    fn supports_biome_query(&self) -> bool {
+        true
+    }
+
+    /// Raw ID of the biome this generator puts at block `(x, y, z)`, for biome searches.
+    /// Return `None` to delegate this sample to the vanilla source, if present.
+    fn biome_id_at(&self, _x: i32, _y: i32, _z: i32) -> Result<Option<u8>, StructureQueryFailed> {
+        Err(StructureQueryFailed)
     }
 }
 
@@ -410,7 +451,11 @@ impl HybridChunkGenerator {
 
     #[must_use]
     pub fn uses_vanilla_biomes_only(&self) -> bool {
-        self.phases.biomes.is_vanilla() && !self.overlays.iter().any(|o| o.phases.biomes)
+        self.phases.biomes.is_vanilla() && !self.has_biome_overlay()
+    }
+
+    fn has_biome_overlay(&self) -> bool {
+        self.overlays.iter().any(|o| o.phases.biomes)
     }
 
     #[must_use]
@@ -645,23 +690,28 @@ impl HybridChunkGenerator {
     ) {
         let vanilla = self.vanilla.as_deref();
         let run_vanilla_features = |cache: &mut crate::chunk_system::generation_cache::Cache,
-                                    vanilla: &VanillaGenerator| {
-            ProtoChunk::generate_features_and_structure(
+                                    vanilla: &VanillaGenerator,
+                                    steps: FeatureSteps| {
+            ProtoChunk::generate_feature_steps(
                 cache,
                 block_registry,
                 &vanilla.random_config,
+                steps,
             );
         };
         match (self.phases.features, vanilla, &self.base) {
-            (PhaseMode::Vanilla, Some(vanilla), _) => run_vanilla_features(cache, vanilla),
+            (PhaseMode::Vanilla, Some(vanilla), _) => {
+                run_vanilla_features(cache, vanilla, FeatureSteps::ALL);
+            }
             (PhaseMode::Skip, Some(vanilla), _) if self.uses_vanilla_structures() => {
                 ProtoChunk::generate_structures(cache, block_registry, &vanilla.random_config);
             }
             (PhaseMode::Custom, Some(vanilla), Some(base)) => {
                 let vanilla_ran = std::cell::Cell::new(false);
-                let run_vanilla = |c: &mut crate::chunk_system::generation_cache::Cache| {
+                let run_vanilla = |c: &mut crate::chunk_system::generation_cache::Cache,
+                                   steps: FeatureSteps| {
                     vanilla_ran.set(true);
-                    run_vanilla_features(c, vanilla);
+                    run_vanilla_features(c, vanilla, steps);
                 };
                 base.step_to_features_with_vanilla(
                     cache,
@@ -928,6 +978,40 @@ impl VanillaGenerator {
         self.biome_supplier
             .biome(block_x >> 2, block_y >> 2, block_z >> 2, &mut sampler)
             .id
+    }
+
+    /// Vanilla's climate at every biome cell of a chunk, indexed like
+    /// [`ProtoChunk::flat_biome_map`].
+    #[must_use]
+    pub fn sample_climate_cells(
+        &self,
+        chunk_x: i32,
+        chunk_z: i32,
+        bottom_y: i32,
+        height: u16,
+    ) -> Vec<crate::biome::multi_noise::NoiseValuePoint> {
+        use crate::generation::biome_coords;
+
+        let mut sampler =
+            crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler::generate(
+                &self.base_router.multi_noise,
+            );
+        let cells_xz = biome_coords::from_block(16);
+        let cells_y = biome_coords::from_block(i32::from(height));
+        let (x0, y0, z0) = (
+            biome_coords::from_chunk(chunk_x),
+            biome_coords::from_block(bottom_y),
+            biome_coords::from_chunk(chunk_z),
+        );
+        let mut cells = Vec::with_capacity((cells_xz * cells_y * cells_xz) as usize);
+        for x in 0..cells_xz {
+            for y in 0..cells_y {
+                for z in 0..cells_xz {
+                    cells.push(sampler.sample(x0 + x, y0 + y, z0 + z));
+                }
+            }
+        }
+        cells
     }
 
     /// Vanilla's surface height estimate at `(block_x, block_z)`. `cache` keeps the estimates

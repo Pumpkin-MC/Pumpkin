@@ -1,12 +1,13 @@
 use pumpkin_data::chunk::Biome;
 use pumpkin_util::math::position::BlockPos;
-use rustc_hash::FxHashSet;
+use std::collections::HashSet;
+use std::hash::BuildHasher;
 
 use crate::biome::BiomeSupplier;
 use crate::generation::biome_coords;
 use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
 
-use super::{VanillaGenerator, WorldGenerator};
+use super::{StructureQueryFailed, WorldGenerator};
 
 /// Finds the closest position whose sampled biome id is contained in
 /// `targets`, mirroring vanilla's `BiomeSource.findClosestBiome3d`.
@@ -17,97 +18,108 @@ use super::{VanillaGenerator, WorldGenerator};
 /// (staying within the dimension's build height). The first match wins, which
 /// approximates the nearest one just like vanilla.
 ///
-/// Returns the block position of the sample point plus the concrete biome
-/// found there.
+/// Returns the block position of the sample point plus the raw ID of the
+/// biome found there, which can be a runtime biome in plugin generated worlds.
 #[must_use]
-#[expect(clippy::implicit_hasher)]
-pub fn find_closest_biome_3d(
+pub fn find_closest_biome_3d<S: BuildHasher>(
     world_gen: &WorldGenerator,
     origin: BlockPos,
-    targets: &FxHashSet<u8>,
+    targets: &HashSet<u8, S>,
     horizontal_radius: i32,
     horizontal_step: i32,
     vertical_step: i32,
-) -> Option<(BlockPos, &'static Biome)> {
-    match world_gen {
+) -> Option<(BlockPos, u8)> {
+    let (vanilla, custom) = match world_gen {
         WorldGenerator::Flat(flat) => {
-            // Superflat worlds use a single fixed biome everywhere, matching
-            // the resolution in `FlatGenerator::step_to_biomes`.
             let name = flat.biome.strip_prefix("minecraft:").unwrap_or(&flat.biome);
             let biome = Biome::from_name(name).unwrap_or(&Biome::PLAINS);
-            targets.contains(&biome.id).then_some((origin, biome))
+            return targets.contains(&biome.id).then_some((origin, biome.id));
         }
-        WorldGenerator::Noise(generator) => find_in_noise_world(
-            generator,
-            origin,
-            targets,
-            horizontal_radius,
-            horizontal_step,
-            vertical_step,
-        ),
-        WorldGenerator::Hybrid(hybrid) if hybrid.uses_vanilla_biomes_only() => {
-            hybrid.vanilla.as_deref().and_then(|generator| {
-                find_in_noise_world(
-                    generator,
-                    origin,
-                    targets,
-                    horizontal_radius,
-                    horizontal_step,
-                    vertical_step,
-                )
-            })
+        WorldGenerator::Noise(generator) => (Some(generator.as_ref()), None),
+        WorldGenerator::Custom(generator) => (None, Some(generator.as_ref())),
+        // A structure query cannot tell how an overlay edits the previous phase's output.
+        WorldGenerator::Hybrid(hybrid)
+            if hybrid.has_biome_overlay() || hybrid.phases.biomes.is_skip() =>
+        {
+            return None;
         }
-        // Plugin generators only expose biomes by generating a whole chunk, so
-        // there is no sampler to search against.
-        WorldGenerator::Custom(_) | WorldGenerator::Hybrid(_) => None,
-    }
-}
-
-fn find_in_noise_world(
-    generator: &VanillaGenerator,
-    origin: BlockPos,
-    targets: &FxHashSet<u8>,
-    horizontal_radius: i32,
-    horizontal_step: i32,
-    vertical_step: i32,
-) -> Option<(BlockPos, &'static Biome)> {
-    // Vanilla intersects the request with `BiomeSource#possibleBiomes` first,
-    // so asking for a biome that cannot generate in this dimension returns
-    // immediately instead of scanning the whole search radius.
-    if !targets
-        .iter()
-        .any(|id| generator.possible_biomes.contains(&u16::from(*id)))
-    {
+        WorldGenerator::Hybrid(hybrid) => (hybrid.vanilla.as_deref(), hybrid.biome_base()),
+    };
+    // A missing query gives no information about which cells the generator replaced.
+    if custom.is_some_and(|generator| !generator.supports_biome_query()) {
         return None;
     }
+    // Only a custom query can produce IDs outside the vanilla source's possible biomes.
+    if custom.is_none() {
+        let possible = &vanilla?.possible_biomes;
+        if !targets.iter().any(|id| possible.contains(&u16::from(*id))) {
+            return None;
+        }
+    }
 
-    let supplier = &generator.biome_supplier;
+    let mut noise = vanilla.map(|generator| {
+        (
+            &generator.biome_supplier,
+            MultiNoiseSampler::generate(&generator.base_router.multi_noise),
+        )
+    });
+    let dimension = world_gen.dimension();
+    let ys = out_from_origin(
+        origin.0.y,
+        dimension.min_y + 1,
+        dimension.min_y + dimension.height,
+        vertical_step,
+    );
+    search_rings(
+        origin,
+        targets,
+        (horizontal_radius, horizontal_step),
+        &ys,
+        &mut |x, y, z| {
+            if let Some(generator) = custom
+                && let Some(id) = generator.biome_id_at(x, y, z)?
+            {
+                return Ok(Some(id));
+            }
+            Ok(noise.as_mut().map(|(supplier, sampler)| {
+                supplier
+                    .biome(
+                        biome_coords::from_block(x),
+                        biome_coords::from_block(y),
+                        biome_coords::from_block(z),
+                        sampler,
+                    )
+                    .id
+            }))
+        },
+    )
+    .ok()
+    .flatten()
+}
 
-    let mut sampler = MultiNoiseSampler::generate(&generator.base_router.multi_noise);
-
-    // `level.getMinY() + 1` to `level.getMaxY() + 1` in vanilla.
-    let min_y = i32::from(generator.settings.shape.min_y) + 1;
-    let max_y =
-        i32::from(generator.settings.shape.min_y) + i32::from(generator.settings.shape.height);
-    let ys = out_from_origin(origin.0.y, min_y, max_y, vertical_step);
-
-    let check_column = |x: i32, z: i32, sampler: &mut MultiNoiseSampler| {
-        let biome_x = biome_coords::from_block(x);
-        let biome_z = biome_coords::from_block(z);
-        for &y in &ys {
-            let biome = supplier.biome(biome_x, biome_coords::from_block(y), biome_z, sampler);
-            if targets.contains(&biome.id) {
-                return Some((BlockPos::new(x, y, z), biome));
+/// Probes the columns of square rings around `origin`, nearest ring first, at each of `ys`.
+/// Stops at the first failed query, since the next ones would most likely fail too.
+fn search_rings<S: BuildHasher>(
+    origin: BlockPos,
+    targets: &HashSet<u8, S>,
+    (horizontal_radius, horizontal_step): (i32, i32),
+    ys: &[i32],
+    biome_at: &mut dyn FnMut(i32, i32, i32) -> Result<Option<u8>, StructureQueryFailed>,
+) -> Result<Option<(BlockPos, u8)>, StructureQueryFailed> {
+    let mut check_column = |x: i32, z: i32| {
+        for &y in ys {
+            if let Some(id) = biome_at(x, y, z)?.filter(|id| targets.contains(id)) {
+                return Ok(Some((BlockPos::new(x, y, z), id)));
             }
         }
-        None
+        Ok(None)
     };
 
     let rings = horizontal_radius / horizontal_step;
     for radius in 0..=rings {
         if radius == 0 {
-            if let Some(found) = check_column(origin.0.x, origin.0.z, &mut sampler) {
-                return Some(found);
+            if let Some(found) = check_column(origin.0.x, origin.0.z)? {
+                return Ok(Some(found));
             }
             continue;
         }
@@ -117,8 +129,8 @@ fn find_in_noise_world(
             for dz in [-radius, radius] {
                 let x = origin.0.x + dx * horizontal_step;
                 let z = origin.0.z + dz * horizontal_step;
-                if let Some(found) = check_column(x, z, &mut sampler) {
-                    return Some(found);
+                if let Some(found) = check_column(x, z)? {
+                    return Ok(Some(found));
                 }
             }
         }
@@ -126,14 +138,14 @@ fn find_in_noise_world(
             for dx in [-radius, radius] {
                 let x = origin.0.x + dx * horizontal_step;
                 let z = origin.0.z + dz * horizontal_step;
-                if let Some(found) = check_column(x, z, &mut sampler) {
-                    return Some(found);
+                if let Some(found) = check_column(x, z)? {
+                    return Ok(Some(found));
                 }
             }
         }
     }
 
-    None
+    Ok(None)
 }
 
 /// Y levels to probe, ordered outwards from `origin` (upwards first) and
@@ -168,7 +180,10 @@ mod test {
     use rustc_hash::FxHashSet;
 
     use super::super::flat::FlatGenerator;
-    use super::super::{GeneratorInit, VanillaGenerator, WorldGenerator};
+    use super::super::{
+        CustomChunkGenerator, GeneratorInit, GeneratorPhases, HybridChunkGenerator, PhaseMode,
+        StructureQueryFailed, VanillaGenerator, WorldGenerator,
+    };
     use super::{find_closest_biome_3d, out_from_origin};
 
     fn targets(biomes: &[&Biome]) -> FxHashSet<u8> {
@@ -203,8 +218,74 @@ mod test {
             64,
         )
         .expect("a desert should be within range");
-        assert_eq!(biome.id, Biome::DESERT.id);
+        assert_eq!(biome, Biome::DESERT.id);
         assert_eq!(pos, BlockPos::new(-96, 4, 32));
+    }
+
+    #[test]
+    fn hybrid_delegates_only_unmodified_samples() {
+        struct PartialBiomes {
+            supports_query: bool,
+        }
+        impl CustomChunkGenerator for PartialBiomes {
+            fn dimension(&self) -> &Dimension {
+                &Dimension::OVERWORLD
+            }
+            fn seed(&self) -> u64 {
+                13579
+            }
+            fn supports_biome_query(&self) -> bool {
+                self.supports_query
+            }
+            fn biome_id_at(
+                &self,
+                x: i32,
+                _: i32,
+                _: i32,
+            ) -> Result<Option<u8>, StructureQueryFailed> {
+                match x {
+                    -96 => Ok(None),
+                    -64 => Ok(Some(Biome::CRIMSON_FOREST.id)),
+                    _ => Err(StructureQueryFailed),
+                }
+            }
+        }
+
+        let world_gen = |supports_query| {
+            WorldGenerator::Hybrid(Box::new(HybridChunkGenerator::new(
+                Some(std::sync::Arc::new(VanillaGenerator::new(
+                    Seed(13579),
+                    Dimension::OVERWORLD,
+                ))),
+                Some(std::sync::Arc::new(PartialBiomes { supports_query })),
+                GeneratorPhases {
+                    biomes: PhaseMode::Custom,
+                    ..Default::default()
+                },
+            )))
+        };
+        let search = |world_gen: &WorldGenerator, x, biome: &Biome| {
+            find_closest_biome_3d(
+                world_gen,
+                BlockPos::new(x, 4, 32),
+                &targets(&[biome]),
+                0,
+                32,
+                64,
+            )
+        };
+        assert_eq!(search(&world_gen(false), -96, &Biome::DESERT), None);
+        let generator = world_gen(true);
+        assert_eq!(
+            search(&generator, -96, &Biome::DESERT),
+            Some((BlockPos::new(-96, 4, 32), Biome::DESERT.id))
+        );
+        assert_eq!(
+            search(&generator, -64, &Biome::CRIMSON_FOREST),
+            Some((BlockPos::new(-64, 4, 32), Biome::CRIMSON_FOREST.id))
+        );
+        // The same vanilla biome cell as -96, but the worker failed here.
+        assert_eq!(search(&generator, -95, &Biome::DESERT), None);
     }
 
     #[test]
@@ -235,7 +316,7 @@ mod test {
 
         assert!(search(&Biome::DESERT).is_none());
         assert_eq!(
-            search(&Biome::THE_VOID).map(|(_, biome)| biome.id),
+            search(&Biome::THE_VOID).map(|(_, biome)| biome),
             Some(Biome::THE_VOID.id)
         );
     }
@@ -281,7 +362,7 @@ mod test {
             64,
         )
         .expect("the flat biome is everywhere");
-        assert_eq!(biome.id, Biome::PLAINS.id);
+        assert_eq!(biome, Biome::PLAINS.id);
         assert_eq!(pos, origin);
 
         assert!(

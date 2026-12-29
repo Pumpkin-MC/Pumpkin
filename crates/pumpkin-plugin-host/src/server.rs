@@ -1165,6 +1165,20 @@ impl Server {
             .and_then(|raw| u8::try_from(raw).ok())
     }
 
+    /// Decorates the registered custom biome `id` with the features of the vanilla biome
+    /// `features_from` (e.g. `"minecraft:cherry_grove"`), and makes worldgen treat it as that
+    /// biome wherever it needs vanilla biome data. Applies to chunks generated afterwards.
+    #[api(since = "0.3.0")]
+    pub fn set_custom_biome_features(&self, id: &str, features_from: &str) -> Result<(), String> {
+        let biome = pumpkin_world::biome::id_by_name(features_from)
+            .and_then(pumpkin_data::chunk::Biome::from_id)
+            .ok_or_else(|| format!("{features_from} is not a vanilla biome"))?;
+        if !pumpkin_world::biome::custom::set_features_from(id.trim(), biome) {
+            return Err(format!("{id} is not a registered custom biome"));
+        }
+        Ok(())
+    }
+
     /// Broadcasts custom server links to all connected players (displayed in the client Esc pause menu in 1.21+).
     #[expect(
         clippy::needless_pass_by_value,
