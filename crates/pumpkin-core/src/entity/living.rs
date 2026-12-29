@@ -797,13 +797,13 @@ impl LivingEntity {
         equipment: &[(EquipmentSlot, ItemStack)],
         emit_events: bool,
     ) {
+        let publication = self.claim_equipment_publication(equipment);
+        self.apply_equipment_attribute_modifiers(equipment);
         // A slot a listener changed meanwhile was already published with its newer stack.
-        let current = self.apply_equipment_attribute_modifiers(equipment);
         let equipment: Vec<(EquipmentSlot, ItemStack)> = equipment
             .iter()
-            .zip(current)
-            .filter(|(_, current)| *current)
-            .map(|(entry, _)| entry.clone())
+            .filter(|(slot, _)| self.publishes_equipment(slot, publication))
+            .cloned()
             .collect();
         let equipment = equipment.as_slice();
         if equipment.is_empty() {
@@ -929,6 +929,16 @@ impl LivingEntity {
             self.queue_location_refresh(slot);
         }
         self.drain_location_refresh();
+    }
+
+    /// The stack clients were last told is in `slot`.
+    #[cfg(test)]
+    pub(crate) fn reported_equipment(&self, slot: &EquipmentSlot) -> Option<ItemStack> {
+        self.reported_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(slot)
+            .cloned()
     }
 
     fn queue_location_refresh(&self, slot: &EquipmentSlot) {

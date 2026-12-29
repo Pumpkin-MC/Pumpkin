@@ -1,5 +1,6 @@
 use pumpkin_plugin_api::{
-    Context, GameRule, Plugin, PluginMetadata, Result,
+    Context, GameRule, Plugin, PluginMetadata, Result, Server,
+    events::{EventHandler, EventPriority, EventRef, PlayerChatEvent},
     host::{
         common::{BlockPos, NbtTag, NbtTree},
         item_stack::ItemStack,
@@ -12,6 +13,12 @@ use pumpkin_plugin_api::{
     register_plugin,
     scheduler::schedule_delayed_task,
 };
+
+/// Events added since the release must not keep a plugin that registers any from loading.
+struct ReleasedHandler;
+impl EventHandler<PlayerChatEvent> for ReleasedHandler {
+    async fn handle(&self, _server: Server, _event: EventRef<'_, PlayerChatEvent>) {}
+}
 
 struct Probe;
 impl Plugin for Probe {
@@ -32,6 +39,11 @@ impl Plugin for Probe {
 
     async fn on_load(&self, context: Context) -> Result<()> {
         use pumpkin_plugin_api::host::gametest;
+        context.register_event_handler::<PlayerChatEvent, _>(
+            ReleasedHandler,
+            EventPriority::Normal,
+            true,
+        );
         let registration = gametest::register("legacy", "test", gametest::TestCallbackId { id: 0 });
         if registration.err().as_deref() != Some("gametest.register not implemented") {
             return Err("legacy GameTest registration result changed".into());

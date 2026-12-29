@@ -221,6 +221,15 @@ macro_rules! host_events {
             }
         }
 
+        /// The event with the WIT case `name`, like `player-chat`.
+        pub(crate) fn event_type_from_case(name: &str) -> Option<EventType> {
+            let name = name.replace('-', "");
+            $(if stringify!($variant).eq_ignore_ascii_case(&name) {
+                return Some(EventType::$variant);
+            })*
+            None
+        }
+
         impl pumpkin::plugin::event::HostEvent for PluginHostState {
             fn drop(&mut self, rep: Resource<WasmEvent>) -> wasmtime::Result<()> {
                 self.drop(rep)

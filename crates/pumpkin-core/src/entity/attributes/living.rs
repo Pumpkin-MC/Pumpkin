@@ -57,6 +57,7 @@ impl EquipmentModifier {
 #[derive(Debug, Default)]
 pub(crate) struct EquipmentSlotModifiers {
     request: u64,
+    publication: u64,
     modifiers: Vec<EquipmentModifier>,
 }
 
@@ -205,6 +206,31 @@ impl LivingEntity {
             .iter()
             .map(|update| Self::owns_equipment_slot(&map, update.slot, update.request))
             .collect()
+    }
+
+    /// Claims the slots for an update that sends their stacks to clients.
+    pub(crate) fn claim_equipment_publication(
+        &self,
+        equipment: &[(EquipmentSlot, ItemStack)],
+    ) -> u64 {
+        let publication = NEXT_EQUIPMENT_REQUEST.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut map = self
+            .equipment_attribute_modifier_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (slot, _) in equipment {
+            map.entry(slot.clone()).or_default().publication = publication;
+        }
+        publication
+    }
+
+    /// Whether no later update has sent the slot's stack since `publication` claimed it.
+    pub(crate) fn publishes_equipment(&self, slot: &EquipmentSlot, publication: u64) -> bool {
+        self.equipment_attribute_modifier_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(slot)
+            .is_none_or(|entry| entry.publication <= publication)
     }
 
     /// Re-applies the attribute modifiers of every equipped stack.
@@ -3217,6 +3243,53 @@ mod tests {
                 assert_eq!(hand_modifier(&living), Some(8.0));
                 assert_eq!(asked(), [(add, None), (add, Some(6.0))]);
             }
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn equipment_is_published_unless_a_listener_published_a_newer_stack() -> TestResult {
+        use std::sync::atomic::AtomicBool;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        // The listener only applies modifiers again, or puts another stack in the slot.
+        for replaces in [false, true] {
+            let living = Arc::new(test_support::living(&world, &EntityType::ZOMBIE));
+            let (inner, armed) = (living.clone(), AtomicBool::new(true));
+            server.plugin_manager.register_blocking(
+                Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                    if event.entity_id != inner.entity.entity_id
+                        || !armed.swap(false, Ordering::Relaxed)
+                    {
+                        return;
+                    }
+                    if replaces {
+                        inner.send_equipment_changes(&[(EquipmentSlot::MAIN_HAND, hand_item(6.0))]);
+                    } else {
+                        inner.apply_current_equipment_attribute_modifiers();
+                    }
+                })),
+                EventPriority::Normal,
+                None,
+            );
+            let item = hand_item(4.0);
+            living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .put(&EquipmentSlot::MAIN_HAND, item.clone());
+            living.send_equipment_changes(&[(EquipmentSlot::MAIN_HAND, item.clone())]);
+            let expected = if replaces { hand_item(6.0) } else { item };
+            assert!(
+                living
+                    .reported_equipment(&EquipmentSlot::MAIN_HAND)
+                    .is_some_and(|stack| stack.are_equal(&expected))
+            );
+            let amount = if replaces { 6.0 } else { 4.0 };
+            assert_eq!(hand_modifier(&living), Some(amount));
         }
         server.shutdown().await;
         Ok(())

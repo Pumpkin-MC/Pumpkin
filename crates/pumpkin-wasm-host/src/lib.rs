@@ -742,7 +742,7 @@ mod resource_with {
 
 pub fn add_to_linker(linker: &mut Linker<PluginHostState>) -> wasmtime::Result<()> {
     bindings::Plugin::add_to_linker::<_, HasSelf<_>>(linker, |state: &mut PluginHostState| state)?;
-    Ok(())
+    context::link_register_event(linker)
 }
 
 pub fn prepare_plugin(
