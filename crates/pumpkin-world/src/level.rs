@@ -1644,11 +1644,6 @@ impl Level {
             .save_chunks(&self.level_folder, vec![(pos, chunk)])
             .await
             .map_err(io)?;
-        self.entity_saver.sync_regions(&[pos]).await.map_err(io)?;
-        #[cfg(unix)]
-        std::fs::File::open(&self.level_folder.entities_folder)
-            .and_then(|dir| dir.sync_all())
-            .map_err(ChunkReadingError::IoError)?;
         // A cleanup queued before this checkpoint may still hold the cached
         // chunk. Its next write must include the same graph.
         if let Some(cached) = self.get_entity_chunk_sync(&pos) {
@@ -1658,7 +1653,13 @@ impl Level {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             );
+            cached.mark_dirty(true);
         }
+        self.entity_saver.sync_regions(&[pos]).await.map_err(io)?;
+        #[cfg(unix)]
+        std::fs::File::open(&self.level_folder.entities_folder)
+            .and_then(|dir| dir.sync_all())
+            .map_err(ChunkReadingError::IoError)?;
         Ok(())
     }
 
@@ -2146,8 +2147,11 @@ mod tests {
             .unwrap()
         };
         let level = open();
-        for region in 0..2 {
+        for region in 0..3 {
             let pos = Vector2::new(region * 32, 0);
+            if region == 2 {
+                level.get_entity_chunk(pos).await.mark_dirty(true);
+            }
             let blocker = level
                 .level_folder
                 .entities_folder
@@ -2161,10 +2165,10 @@ mod tests {
                     .await
                     .is_err()
             );
-            assert!(!level.loaded_entity_chunks.contains_key(&pos));
+            assert_eq!(level.loaded_entity_chunks.contains_key(&pos), region == 2);
             if region == 1 {
                 level
-                    .get_entity_chunk(Vector2::new(64, 0))
+                    .get_entity_chunk(Vector2::new(96, 0))
                     .await
                     .mark_dirty(true);
             }

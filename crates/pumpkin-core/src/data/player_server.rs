@@ -595,6 +595,42 @@ impl ServerPlayerData {
         Ok(())
     }
 
+    pub(crate) fn vehicle_released(&self, id: Uuid) -> bool {
+        self.vehicles
+            .owners
+            .try_lock()
+            .is_ok_and(|owners| !owners.contains_key(&id))
+    }
+
+    /// The caller holds neither cargo locks nor the dimension save lock.
+    /// A skipped or unsynced publication retains its old ownership obligation.
+    pub(crate) fn retire_destroyed_cargo(&self, server: &Server, id: Uuid) -> bool {
+        let owner = {
+            let Ok(owners) = self.vehicles.owners.try_lock() else {
+                return false;
+            };
+            let Some(owner) = owners.get(&id) else {
+                return true;
+            };
+            owner.player
+        };
+        if server
+            .worlds
+            .load()
+            .iter()
+            .any(|world| world.get_entity_by_uuid(id).is_some())
+        {
+            return false;
+        }
+        let Some(player) = server.get_player_by_uuid(owner) else {
+            return false;
+        };
+        if let Err(error) = self.save_player_snapshot(&player, false) {
+            debug!("Deferring cargo for destroyed vehicle {id}: {error}");
+        }
+        self.vehicle_released(id)
+    }
+
     pub(crate) fn has_vehicle_claim(&self, id: uuid::Uuid) -> bool {
         self.owned.get(&id).is_some_and(|slot| slot.claimed)
     }
@@ -6733,6 +6769,70 @@ mod test {
             }
             world.level.shutdown().await;
         }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn world_save_retires_destroyed_private_cargo_before_restart() -> TestResult {
+        let folder = tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        activate_origin_chunk(&world);
+        let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+        let boat = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            CENTER,
+            &EntityType::OAK_CHEST_BOAT,
+        )));
+        assert!(world.spawn_entity(boat.clone()));
+        assert!(
+            boat.get_entity()
+                .add_passenger_forced(boat.clone(), owner.clone())
+        );
+        place_diamond(&owner, boat.as_ref(), false);
+        let disk = &server.player_data_storage;
+        disk.extract_data_and_save_player(&owner)?;
+        let id = owner.gameprofile.id;
+        assert!(
+            disk.load_data(&id)?
+                .unwrap()
+                .get_compound("RootVehicle")
+                .is_some()
+        );
+        let area = boat.get_entity().bounding_box.load().expand(3.0, 3.0, 3.0);
+        let drops = || world.get_entities_of_type_at_box(&area, |kind| kind == &EntityType::ITEM);
+        assert!(world.discard_entity(boat.as_ref()));
+        assert!(drops().is_empty());
+        disk.fail_next_vehicle_sync();
+        world.flush_vehicle_drops();
+        assert!(drops().is_empty());
+        assert!(!disk.vehicle_released(boat.get_entity().entity_uuid));
+        world.save().await?;
+        assert_eq!(drops().len(), 1);
+        let (reader, reopened) = vehicle_world(&folder).await?;
+        assert!(
+            reader
+                .player_data_storage
+                .load_data(&id)?
+                .unwrap()
+                .get_compound("RootVehicle")
+                .is_none()
+        );
+        let chunk = reopened
+            .level
+            .get_entity_chunk(boat.get_entity().chunk_pos.load())
+            .await;
+        assert_eq!(
+            chunk
+                .data
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|record| record.get_compound("Item").is_some())
+                .count(),
+            1
+        );
+        reopened.level.shutdown().await;
+        world.level.shutdown().await;
         Ok(())
     }
 

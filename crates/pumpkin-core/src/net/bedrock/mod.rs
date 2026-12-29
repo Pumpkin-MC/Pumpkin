@@ -1278,28 +1278,31 @@ impl BedrockClient {
         entity_id: u64,
         lock_if_current: impl FnOnce() -> Option<T>,
     ) -> bool {
-        let matches_packet = |mut payload: &[u8]| {
-            VarUInt::read(&mut payload).is_ok_and(|id| {
-                matches!(
-                    i32::try_from(id.0),
-                    Ok(CMoveActorAbsolute::PACKET_ID
-                        | CMoveActorDelta::PACKET_ID
-                        | CSetActorMotion::PACKET_ID)
-                ) && VarULong::read(&mut payload).is_ok_and(|actor| actor.0 == entity_id)
-            })
+        let channel = |mut payload: &[u8]| {
+            let id = i32::try_from(VarUInt::read(&mut payload).ok()?.0).ok()?;
+            if VarULong::read(&mut payload).ok()?.0 != entity_id {
+                return None;
+            }
+            match id {
+                CMoveActorAbsolute::PACKET_ID | CMoveActorDelta::PACKET_ID => Some(false),
+                CSetActorMotion::PACKET_ID => Some(true),
+                _ => None,
+            }
         };
+        let expected_channel = channel(&packet_data);
         let expected = packet_data.clone();
         let mut delivered = false;
         self.try_enqueue_packet_data_projecting(
             packet_data,
             lock_if_current,
             |data, primary, guard| {
-                (guard.is_some() || (!primary && !matches_packet(&data))).then_some(data)
+                (guard.is_some() || (!primary && channel(&data).is_none())).then_some(data)
             },
             |data, primary, guard| {
                 // Translators can change both the ID and payload of the primary.
-                delivered |= guard.is_some()
-                    && (*data == expected || (primary && !self.is_current_protocol()));
+                if guard.is_some() && (primary || channel(data) == expected_channel) {
+                    delivered = *data == expected || (primary && !self.is_current_protocol());
+                }
             },
         );
         delivered

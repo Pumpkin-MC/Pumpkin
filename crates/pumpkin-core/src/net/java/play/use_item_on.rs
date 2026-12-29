@@ -640,7 +640,7 @@ fn matches_block_update(
         759..=761 | 764..=769 => 9,
         762 | 763 => 10,
         770..=777 => 8,
-        778 => pumpkin_data::packet::clientbound::play::BLOCK_UPDATE.0,
+        778 | 779 => pumpkin_data::packet::clientbound::play::BLOCK_UPDATE.0,
         _ => return false,
     };
     if !payload.get_var_int().is_ok_and(|id| id.0 == packet_id) {
@@ -785,6 +785,127 @@ mod tests {
         },
         world::vehicle_tests::{TestResult, java_rider, vehicle_world},
     };
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rejected_pot_insert_leaves_simulated_hand_intact() -> TestResult {
+        use pumpkin_data::data_component_impl::{EquipmentSlot, MaxStackSizeImpl};
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let (player, _peer) = java_rider(&server, &world, "Pot")?;
+        let position = BlockPos::new(8, 64, 8);
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(8, 64, 8, Block::DECORATED_POT.default_state.id);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+        let pot = Arc::new(DecoratedPotBlockEntity::new(position));
+        world.add_block_entity(pot.clone());
+        // Force rejection under the storage lock after the empty-pot preflight.
+        let mut held = ItemStack::new(1, &Item::APPLE);
+        held.set_data_component(MaxStackSizeImpl { size: 0 });
+        super::JavaClient::call_use_item_on(
+            &player,
+            &position,
+            &Vector3::new(0.5, 0.5, 0.5),
+            BlockDirection::Up,
+            &mut held,
+            &EquipmentSlot::MAIN_HAND,
+            None,
+            &world,
+            &Block::DECORATED_POT,
+            &server,
+        );
+        assert_eq!(held.item_count, 1);
+        assert!(pot.get_item().is_none());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bookshelf_debits_before_the_statistic_callback() -> TestResult {
+        use crate::{
+            block::entities::chiseled_bookshelf::ChiseledBookshelfBlockEntity,
+            plugin::{
+                BoxFuture, EventRwHandler,
+                api::events::{
+                    EventPriority,
+                    player::player_statistic_increment::PlayerStatisticIncrementEvent,
+                },
+            },
+            server::Server,
+        };
+        use pumpkin_data::data_component_impl::EquipmentSlot;
+        use pumpkin_inventory::Inventory;
+        struct ReplaceHand(std::sync::atomic::AtomicBool);
+        impl EventRwHandler<PlayerStatisticIncrementEvent> for ReplaceHand {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PlayerStatisticIncrementEvent,
+            ) -> BoxFuture<'a, ()> {
+                let inventory = event.player.inventory();
+                self.0.store(
+                    inventory.held_item().is_empty(),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                inventory.set_held_item(ItemStack::new(1, &Item::APPLE));
+                Box::pin(std::future::ready(()))
+            }
+        }
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let (player, _peer) = java_rider(&server, &world, "Reader")?;
+        let position = BlockPos::new(8, 64, 8);
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(8, 64, 8, Block::CHISELED_BOOKSHELF.default_state.id);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+        let shelf = Arc::new(ChiseledBookshelfBlockEntity::new(position));
+        world.add_block_entity(shelf.clone());
+        let observer = Arc::new(ReplaceHand(false.into()));
+        server
+            .plugin_manager
+            .register_blocking(observer.clone(), EventPriority::Normal, None);
+        let inventory = player.inventory();
+        inventory.set_held_item(ItemStack::new(1, &Item::BOOK));
+        let mut held = inventory.held_item();
+        super::JavaClient::call_use_item_on(
+            &player,
+            &position,
+            &Vector3::new(0.9, 0.8, 0.0),
+            BlockDirection::North,
+            &mut held,
+            &EquipmentSlot::MAIN_HAND,
+            Some(0),
+            &world,
+            &Block::CHISELED_BOOKSHELF,
+            &server,
+        );
+        assert_eq!(shelf.get_stack(0).item, &Item::BOOK);
+        assert!(observer.0.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(inventory.held_item().item, &Item::APPLE);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn block_correction_matches_current_wire_position() {
+        use pumpkin_protocol::ser::NetworkWriteExt;
+        use pumpkin_util::version::JavaMinecraftVersion;
+        let version = JavaMinecraftVersion::V_26_4_1;
+        let target = BlockPos::new(-8, 64, 12);
+        let mut frame = Vec::new();
+        frame
+            .write_var_int(&VarInt(
+                pumpkin_data::packet::clientbound::play::BLOCK_UPDATE.0,
+            ))
+            .unwrap();
+        frame.write_block_pos(&target, &version).unwrap();
+        frame.write_var_int(&VarInt(1)).unwrap();
+        assert!(super::matches_block_update(&frame, version, target));
+        assert!(!super::matches_block_update(
+            &frame,
+            version,
+            BlockPos::new(-7, 64, 12)
+        ));
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn creative_boat_awards_advancement_only_for_item_use() -> TestResult {

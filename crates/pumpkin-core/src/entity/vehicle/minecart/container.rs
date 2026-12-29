@@ -27,6 +27,7 @@ struct VehicleLoot {
 }
 
 struct CargoRemoval {
+    vehicle: uuid::Uuid,
     scatter: Option<(Arc<World>, Vector3<f64>)>,
     claim: crate::world::CargoClaim,
     generated: Option<Vec<ItemStack>>,
@@ -35,6 +36,7 @@ struct CargoRemoval {
 /// A hopper or menu can still own the source lock after the cargo edit
 /// ends. Only the world may run spawn callbacks for these deferred drops.
 pub struct PendingVehicleDrops {
+    pub(crate) vehicle: uuid::Uuid,
     // The final save drains the queue while the world is still live.
     world: std::sync::Weak<World>,
     _claim: crate::world::CargoClaim,
@@ -50,6 +52,9 @@ impl PendingVehicleDrops {
             return;
         };
         let pos = self.pos;
+        let _scatter = world.claim_vehicle_drop(
+            pumpkin_util::math::position::BlockPos::floored(pos.x, pos.y, pos.z).chunk_position(),
+        );
         let mut items = self.items;
         let table = self.table;
         if let Some((key, seed)) = table {
@@ -188,6 +193,7 @@ impl MinecartInventory {
             return;
         }
         loot.removal = Some(CargoRemoval {
+            vehicle: entity.entity_uuid,
             claim: world.claim_vehicle_drop(entity.chunk_pos.load()),
             scatter: drops.then(|| (world, entity.pos.load())),
             generated: None,
@@ -214,15 +220,26 @@ impl MinecartInventory {
         let Some((world, pos)) = removal.scatter else {
             return;
         };
+        // A mounted autosave can still own this cargo. Keep it unavailable
+        // to pickups until the rider's replacement record is durable.
+        let private = world
+            .server
+            .upgrade()
+            .is_some_and(|server| !server.player_data_storage.vehicle_released(removal.vehicle));
         let drops = PendingVehicleDrops {
+            vehicle: removal.vehicle,
             world: Arc::downgrade(&world),
-            _claim: removal.claim,
+            _claim: if private {
+                world.claim_pending_drop(pos)
+            } else {
+                removal.claim
+            },
             pos,
             items,
             table,
             generated: removal.generated,
         };
-        if defer || std::thread::panicking() {
+        if private || defer || std::thread::panicking() {
             world.pending_vehicle_drops.push(drops);
         } else {
             drops.scatter();
@@ -274,7 +291,9 @@ impl MinecartInventory {
         }
         // Vanilla readChestVehicleSaveData replaces both sources of cargo together.
         items.fill_with(|| ItemStack::EMPTY.clone());
-        if loot_table.is_none() {
+        // Vanilla ignores Items beside LootTable. Only restore the overlay
+        // written for edits through a menu opened before the table was set.
+        if loot_table.is_none() || nbt.get_bool("PumpkinPendingItems") == Some(true) {
             self.read_data(nbt, &mut items);
         }
         pending.table = loot_table;
@@ -287,10 +306,8 @@ impl MinecartInventory {
         if self.drops_claimed.load(Ordering::Acquire) {
             return;
         }
-        if let Some(table) = &loot.table {
-            Self::write_cargo(nbt, Some(table), &[]);
-        } else if let Ok(items) = self.items.try_read() {
-            Self::write_cargo(nbt, None, &items);
+        if let Ok(items) = self.items.try_read() {
+            Self::write_cargo(nbt, loot.table.as_ref(), &items);
         }
     }
 
@@ -340,7 +357,7 @@ impl MinecartInventory {
         }
         let mut live = NbtCompound::new();
         Self::write_cargo(&mut live, loot.table.as_ref(), &items);
-        ["Items", "LootTable", "LootTableSeed"]
+        ["Items", "LootTable", "LootTableSeed", "PumpkinPendingItems"]
             .iter()
             .all(|key| live.get(key) == saved.get(key))
             .then_some(CargoHandoff {
@@ -356,16 +373,19 @@ impl MinecartInventory {
             if *seed != 0 {
                 nbt.put_long("LootTableSeed", *seed);
             }
-        } else {
-            let mut list: Vec<pumpkin_nbt::tag::NbtTag> = Vec::new();
-            for (slot, stack) in items.iter().enumerate() {
-                if let Some(mut compound) = stack.to_nbt() {
-                    compound.put_byte("Slot", slot as i8);
-                    list.push(pumpkin_nbt::tag::NbtTag::Compound(compound));
-                }
+            if items.iter().all(ItemStack::is_empty) {
+                return;
             }
-            nbt.put("Items", pumpkin_nbt::tag::NbtTag::List(list));
+            nbt.put_bool("PumpkinPendingItems", true);
         }
+        let mut list: Vec<pumpkin_nbt::tag::NbtTag> = Vec::new();
+        for (slot, stack) in items.iter().enumerate() {
+            if let Some(mut compound) = stack.to_nbt() {
+                compound.put_byte("Slot", slot as i8);
+                list.push(pumpkin_nbt::tag::NbtTag::Compound(compound));
+            }
+        }
+        nbt.put("Items", pumpkin_nbt::tag::NbtTag::List(list));
     }
 
     /// Vanilla `AbstractContainerMenu.getRedstoneSignalFromContainer`.
@@ -682,6 +702,26 @@ mod tests {
     }
 
     #[test]
+    fn pending_loot_preserves_writes_from_an_existing_menu() {
+        let inventory = MinecartInventory::new(2);
+        let mut source = NbtCompound::new();
+        source.put_string("LootTable", "custom:missing".into());
+        inventory.read_nbt(&source);
+        inventory.set_stack(0, ItemStack::new(1, &Item::APPLE));
+        let mut saved = NbtCompound::new();
+        inventory.write_nbt(&mut saved);
+        assert!(inventory.lock_matching_cargo(&saved).is_some());
+        assert!(inventory.lock_matching_cargo(&source).is_none());
+        let restored = std::sync::Arc::new(MinecartInventory::new(2));
+        restored.read_nbt(&saved);
+        assert!(restored.has_loot_table());
+        assert_eq!(restored.get_stack(0).item, &Item::APPLE);
+        assert!(restored.materialize_loot(|_, _| Some(vec![ItemStack::new(1, &Item::BOOK)])));
+        assert_eq!(restored.get_stack(0).item, &Item::APPLE);
+        assert_eq!(restored.get_stack(1).item, &Item::BOOK);
+    }
+
+    #[test]
     fn deferred_mineshaft_loot_is_preserved_until_unpacked() {
         let inventory = std::sync::Arc::new(MinecartInventory::new(27));
         let mut source = NbtCompound::new();
@@ -721,7 +761,8 @@ mod tests {
             assert!(!inventory.unpack_loot(&super::LootContextParameters::default()));
             let mut snapshot = NbtCompound::new();
             inventory.write_nbt(&mut snapshot);
-            assert_eq!(snapshot.get_long("LootTableSeed"), Some(42));
+            // An active edit cannot supply a complete snapshot.
+            assert!(snapshot.get_string("LootTable").is_none());
             true
         }));
         assert!(inventory.materialize_loot(|key, seed| {

@@ -1870,16 +1870,23 @@ fn write_adventure_matchers(
     seq: &mut impl NetworkWriteExt,
 ) -> Result<(), WritingError> {
     let exact = adventure_matchers(predicate, "components")?;
-    seq.write_list(&exact, |seq, (name, data)| {
+    let mut exact_ids = std::collections::HashSet::new();
+    seq.write_var_int(&VarInt(exact.len() as i32))?;
+    for (name, data) in &exact {
         let component = DataComponent::try_from_name(name).ok_or_else(|| {
             WritingError::Message(format!("Unknown Adventure exact component {name}"))
         })?;
+        if !exact_ids.insert(component.to_id()) {
+            return Err(WritingError::Message(format!(
+                "Duplicate Adventure exact component {name}"
+            )));
+        }
         let value = read_data(component, data).ok_or_else(|| {
             WritingError::Message(format!("Invalid Adventure exact component {name}"))
         })?;
         seq.write_var_int(&VarInt(i32::from(component.to_id())))?;
-        serialize(component, value.as_ref(), seq)
-    })?;
+        serialize(component, value.as_ref(), seq)?;
+    }
 
     let partial = adventure_matchers(predicate, "predicates")?;
     if partial.len() > MAX_ADVENTURE_PARTIAL_MATCHERS {
@@ -4467,6 +4474,20 @@ mod tests {
             MAX_ADVENTURE_PREDICATES + 1
         ]);
         assert!(CanPlaceOnImpl::read_data(&many).is_none());
+    }
+
+    #[test]
+    fn adventure_exact_aliases_cannot_encode_duplicate_ids() {
+        let mut components = NbtCompound::new();
+        let mut predicate = NbtCompound::new();
+        for name in ["damage", "minecraft:damage"] {
+            components.put_int(name, 3);
+            predicate.put_compound("components", components.clone());
+            assert_eq!(
+                write_adventure_matchers(&predicate, &mut Vec::new()).is_ok(),
+                name == "damage"
+            );
+        }
     }
 
     #[test]

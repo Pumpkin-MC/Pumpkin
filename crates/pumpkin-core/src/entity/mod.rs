@@ -2158,7 +2158,7 @@ struct CommittedPassengerMount {
     first_passenger: bool,
     stood: bool,
     displaced_driver: Option<i32>,
-    switch_placement_baseline: Option<(Vector3<f64>, i32)>,
+    java_placement_baseline: Option<(Vector3<f64>, i32)>,
 }
 
 // IMPORTANT: have that 1 and not 0 because fetch_add returns previous value and 0 would be invalid
@@ -9233,6 +9233,12 @@ impl Entity {
         if stand {
             passenger_entity.pose.store(EntityPose::Standing);
         }
+        // Once the link is visible, a newer teleport must win over seat placement,
+        // including on the first mount and during pose callbacks.
+        let java_placement_baseline = passenger
+            .get_player()
+            .filter(|player| player.client.java().is_some())
+            .map(Self::java_rider_placement_baseline);
         passenger_entity.riding.store(true, Ordering::Release);
         *rider_vehicle = Some(Arc::downgrade(&vehicle));
         if let Some(player) = passenger.get_player() {
@@ -9257,9 +9263,6 @@ impl Entity {
             .riding_revision
             .fetch_add(1, Ordering::Release)
             .wrapping_add(1);
-        let switch_placement_baseline = switch
-            .and_then(|_| passenger.get_player())
-            .map(Self::java_rider_placement_baseline);
         drop(rider_vehicle);
         drop(passengers);
         drop(source_passengers);
@@ -9299,7 +9302,7 @@ impl Entity {
                 first_passenger,
                 stood: stand,
                 displaced_driver,
-                switch_placement_baseline,
+                java_placement_baseline,
             },
             mount,
         )
@@ -9319,7 +9322,7 @@ impl Entity {
             first_passenger,
             stood,
             displaced_driver,
-            switch_placement_baseline,
+            java_placement_baseline,
         } = committed;
         let rider = passenger.get_entity();
         // The pose was committed before releasing the riding locks. Refresh it even
@@ -9349,14 +9352,7 @@ impl Entity {
             return false;
         }
         let vehicle_mount = self.is_boat_or_minecart();
-        let java_rider = passenger
-            .get_player()
-            .filter(|player| player.client.java().is_some());
-        let java_placement = java_rider.map(|player| {
-            let (position, teleport_count) = switch_placement_baseline
-                .unwrap_or_else(|| Self::java_rider_placement_baseline(player));
-            (player, position, teleport_count)
-        });
+        let java_placement = passenger.get_player().zip(java_placement_baseline);
         vehicle.on_passenger_added(passenger, first_passenger);
         if !still_boarded() {
             publish_pose();
@@ -9375,11 +9371,11 @@ impl Entity {
         }
         publish_pose();
 
-        if !vehicle_mount && java_rider.is_none() && still_boarded() {
+        if !vehicle_mount && java_placement.is_none() && still_boarded() {
             position_rider(vehicle, passenger);
         }
         rider.send_bedrock_riding_flags(passenger, revision);
-        if let Some((player, before_mount, teleport_count)) = java_placement {
+        if let Some((player, (before_mount, teleport_count))) = java_placement {
             Self::place_java_rider(
                 vehicle,
                 passenger,
@@ -11754,7 +11750,7 @@ mod tests {
                 first_passenger: true,
                 stood: true,
                 displaced_driver: None,
-                switch_placement_baseline: None,
+                java_placement_baseline: None,
             },
             PassengerMount::Gameplay,
         );

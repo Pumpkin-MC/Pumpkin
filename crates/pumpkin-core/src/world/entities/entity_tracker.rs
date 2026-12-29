@@ -6834,6 +6834,68 @@ mod pairing_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bedrock_motion_delivery_uses_the_last_overlapping_frame() -> TestResult {
+        use crate::world::vehicle_tests::bedrock_rider;
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let (viewer, _packets) = bedrock_rider(&server, &world, "Notch").await?;
+        let client = viewer.client.bedrock().ok_or("Bedrock viewer")?;
+        let actor = viewer.entity_id() as u64;
+        let extras = bedrock_motion_extras(client, [actor, actor + 1])?;
+        server
+            .plugin_manager
+            .register_blocking::<PacketSentEvent, _>(
+                Arc::new(RelocateOnSecondMovement {
+                    actor: viewer.clone(),
+                    destination: viewer.get_entity().pos.load(),
+                    packet_id: CSetActorMotion::PACKET_ID,
+                    extras,
+                    deliveries: AtomicUsize::new(1),
+                }),
+                EventPriority::Normal,
+                None,
+            );
+        // The second send is followed by a position change and another
+        // actor's velocity. Neither replaces this actor's velocity.
+        let position = client.serialize_packet(&CMoveActorDelta::new(
+            VarULong(actor),
+            MOVE_ACTOR_DELTA_FLAG_HAS_YAW,
+            0.0,
+            0.0,
+            0.0,
+            1,
+            0,
+            0,
+        ))?;
+        let (_, payload) =
+            crate::net::bedrock::split_raw_packet(&position).ok_or("Position frame")?;
+        let mut unrelated = bedrock_motion_extras(client, [actor + 1, actor + 2])?;
+        unrelated.push((CMoveActorDelta::PACKET_ID, payload));
+        server
+            .plugin_manager
+            .register_blocking::<PacketSentEvent, _>(
+                Arc::new(RelocateOnSecondMovement {
+                    actor: viewer.clone(),
+                    destination: viewer.get_entity().pos.load(),
+                    packet_id: CSetActorMotion::PACKET_ID,
+                    extras: unrelated,
+                    deliveries: AtomicUsize::new(0),
+                }),
+                EventPriority::Normal,
+                None,
+            );
+        let frame = client.serialize_packet(&CSetActorMotion {
+            target_runtime_id: VarULong(actor),
+            motion: Vector3::new(0.0, 1.0, 0.0),
+            tick: VarULong(0),
+        })?;
+        assert!(!client.try_enqueue_actor_movement(frame.clone(), actor, || Some(())));
+        assert!(client.try_enqueue_actor_movement(frame, actor, || Some(())));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn partial_bedrock_vehicle_movement_repairs_an_unchanged_baseline() -> TestResult {
         use crate::world::vehicle_tests::bedrock_rider;
 

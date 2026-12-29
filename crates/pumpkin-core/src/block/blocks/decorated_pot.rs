@@ -143,22 +143,14 @@ impl DecoratedPotBlock {
             return BlockActionResult::PassToDefaultBlockAction;
         }
 
-        let wobble = || {
-            args.world.add_synced_block_event(
-                *args.position,
-                &Block::DECORATED_POT,
-                EVENT_POT_WOBBLES,
-                WOBBLE_POSITIVE,
-            );
-        };
         let used_item_id = i32::from(args.item_stack.item.id);
         let gamemode = args.player.gamemode.load();
+        let mut remaining = args.item_stack.clone();
+        let mut awarded = remaining.split_unless_creative(gamemode, 1);
         let inserted = if let Some(slot) = source_slot {
             if gamemode == pumpkin_util::GameMode::Spectator {
                 return BlockActionResult::PassToDefaultBlockAction;
             }
-            let mut remaining = args.item_stack.clone();
-            let mut awarded = remaining.split_unless_creative(gamemode, 1);
             if remaining.is_empty() {
                 remaining.clear();
             }
@@ -166,16 +158,20 @@ impl DecoratedPotBlock {
                 args.commit_source(slot, gamemode, remaining)
             })
         } else {
-            wobble();
-            let mut awarded = args.item_stack.split_unless_creative(gamemode, 1);
-            pot_entity.try_insert_item_with_commit(&mut awarded, 1, || true)
+            pot_entity.try_insert_item_with_commit(&mut awarded, 1, || {
+                *args.item_stack = remaining;
+                true
+            })
         };
         let Some((new_count, max_stack)) = inserted else {
             return BlockActionResult::PassToDefaultBlockAction;
         };
-        if source_slot.is_some() {
-            wobble();
-        }
+        args.world.add_synced_block_event(
+            *args.position,
+            &Block::DECORATED_POT,
+            EVENT_POT_WOBBLES,
+            WOBBLE_POSITIVE,
+        );
         let pitch_bend = f32::from(new_count) / f32::from(max_stack);
         args.player
             .increment_stat(StatisticCategory::Used, used_item_id, 1);

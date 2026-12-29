@@ -347,6 +347,7 @@ struct PendingPortalTeleport {
 // drops spawn. A hopper search, in contrast, can overlap an empty neighbor.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum CargoScope {
+    PendingDrop(Vector2<i32>),
     Drop(Vector2<i32>),
     Hopper(Vector2<i32>),
 }
@@ -354,7 +355,7 @@ enum CargoScope {
 impl CargoScope {
     const fn pos(self) -> Vector2<i32> {
         match self {
-            Self::Drop(pos) | Self::Hopper(pos) => pos,
+            Self::PendingDrop(pos) | Self::Drop(pos) | Self::Hopper(pos) => pos,
         }
     }
 }
@@ -1299,6 +1300,12 @@ impl World {
         result
     }
 
+    pub(crate) fn claim_pending_drop(&self, pos: Vector3<f64>) -> CargoClaim {
+        self.claim_vehicle_cargo([CargoScope::PendingDrop(
+            BlockPos::floored(pos.x, pos.y, pos.z).chunk_position(),
+        )])
+    }
+
     pub(crate) fn claim_vehicle_drop(&self, pos: Vector2<i32>) -> CargoClaim {
         self.claim_vehicle_cargo([CargoScope::Drop(pos)])
     }
@@ -1329,11 +1336,15 @@ impl World {
     }
 
     fn begin_cargo_capture(&self) {
+        self.begin_cargo_capture_if(|_| true);
+    }
+
+    fn begin_cargo_capture_if(&self, include: impl Fn(&CargoScope) -> bool) {
         let mut activity = self
             .cargo_activity
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        activity.capturing = Some(activity.active.keys().copied().collect());
+        activity.capturing = Some(activity.active.keys().copied().filter(include).collect());
     }
 
     fn finish_cargo_capture(&self) -> FxHashSet<CargoScope> {
@@ -1346,8 +1357,22 @@ impl World {
     }
 
     pub(crate) fn flush_vehicle_drops(&self) {
+        // Process each batch once. A failed publication must neither spin
+        // nor hold up another vehicle's drops.
+        let mut pending = Vec::new();
         while let Some(drops) = self.pending_vehicle_drops.pop() {
-            drops.scatter();
+            if self.server.upgrade().is_some_and(|server| {
+                !server
+                    .player_data_storage
+                    .retire_destroyed_cargo(&server, drops.vehicle)
+            }) {
+                pending.push(drops);
+            } else {
+                drops.scatter();
+            }
+        }
+        for drops in pending {
+            self.pending_vehicle_drops.push(drops);
         }
     }
 
@@ -1657,7 +1682,7 @@ impl World {
         for scope in self.finish_cargo_capture() {
             let pos = scope.pos();
             if groups.contains_key(&pos)
-                || (matches!(scope, CargoScope::Drop(_))
+                || (matches!(scope, CargoScope::Drop(_) | CargoScope::PendingDrop(_))
                     && selected.is_none_or(|chunks| chunks.contains(&pos)))
             {
                 incomplete.insert(pos);
@@ -5467,7 +5492,9 @@ impl World {
         }
         let positions = live.iter().map(|(pos, _)| *pos).collect();
         let roots: Vec<_> = roots.into_values().collect();
-        self.begin_cargo_capture();
+        // A partial merge can checkpoint surviving passengers alongside
+        // unspawned drops. A scatter in progress still invalidates the capture.
+        self.begin_cargo_capture_if(|scope| !matches!(scope, CargoScope::PendingDrop(_)));
         let (groups, busy) =
             self.capture_entity_chunks(&roots, &FxHashSet::default(), Some(&positions), false);
         if !busy.is_empty() {

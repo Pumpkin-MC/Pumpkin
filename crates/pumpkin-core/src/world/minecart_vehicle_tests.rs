@@ -2980,6 +2980,30 @@ async fn cargo_capture_remembers_completed_transfers() -> TestResult {
 }
 
 #[tokio::test]
+async fn pending_vehicle_drops_keep_only_the_empty_origin_busy() -> TestResult {
+    use crate::entity::ai::test_support::world as test_world;
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let origin = BlockPos::floored(CENTER.x, CENTER.y, CENTER.z).chunk_position();
+    let neighbor = Vector2::new(origin.x + 1, origin.y);
+    world.begin_cargo_capture();
+    let pending = world.claim_pending_drop(CENTER);
+    let (groups, busy) =
+        world.capture_entity_chunks(&[], &rustc_hash::FxHashSet::default(), None, false);
+    assert!(groups.is_empty());
+    assert!(busy.contains(&origin));
+    world.begin_cargo_capture();
+    let selected = [origin, neighbor].into_iter().collect();
+    let (groups, busy) = world.capture_entity_chunks(&[], &selected, Some(&selected), true);
+    assert!(busy.contains(&origin));
+    assert!(groups.contains_key(&neighbor));
+    assert!(!groups.contains_key(&origin));
+    drop(pending);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn unloaded_hopper_neighbor_does_not_block_final_save() -> TestResult {
     use crate::entity::ai::test_support::world as test_world;
     let folder = tempfile::tempdir()?;
