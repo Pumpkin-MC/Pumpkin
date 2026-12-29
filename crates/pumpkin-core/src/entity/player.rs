@@ -7098,17 +7098,29 @@ impl Player {
                 if cause == TeleportCause::EndPortal && current_world.dimension == Dimension::THE_END {
                     self.living_entity.entity.velocity.store(Vector3::default());
                 }
-                self.living_entity.entity.set_world(new_world.clone());
-                new_world.players.rcu(|current_list| {
-                    let mut new_list = (**current_list).clone();
-                    if !self.disconnecting.load(Ordering::Acquire) {
-                        new_list.push(player.clone());
-                    }
-                    new_list
-                });
-                drop(admission);
-                new_world.update_sleeping_player_list();
+                rider.set_world(new_world.clone());
                 let arrival_revision = mount.as_ref().map_or_else(|| rider.riding_revision(), |origin| origin.revision);
+                let yaw = yaw_turn.map(|turn| rider.yaw.load() + turn).or(yaw);
+                let portal_velocity = (cause == TeleportCause::NetherPortal)
+                    .then(|| rider.nether_portal_velocity(self.known_movement(), yaw));
+                {
+                    let _pending = self.awaiting_teleport.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let _vehicle = rider.vehicle.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if self.teleport_id_count.load(Ordering::Acquire) == arrival_generation
+                        && rider.riding_revision() == arrival_revision
+                    {
+                        if let Some(velocity) = portal_velocity {
+                            rider.velocity.store(velocity);
+                        }
+                        rider.set_pos(position);
+                        if self.riding_teleport.load() != (RidingTeleport::PlacingArrival { turned: true }) {
+                            rider.set_rotation(yaw.unwrap_or_else(|| rider.yaw.load()), pitch.unwrap_or_else(|| rider.pitch.load()));
+                        }
+                        rider.last_pos.store(position);
+                    }
+                }
+                new_world.insert_player(&player);
+                drop(admission);
                 drop(transfer);
                 drop(registration);
                 if self.disconnecting.load(Ordering::Acquire) {
@@ -7190,7 +7202,7 @@ impl Player {
                 self.send_permission_lvl_update();
 
                 // Dimension and permission packets can invoke teleport listeners.
-                // Register the player at the winner's position, even on supersession.
+                // Only track the player if it still belongs to this destination.
                 let at_destination = || !self.leaving_world()
                     && Arc::ptr_eq(&self.world(), &new_world)
                     && new_world.get_online_player_by_uuid(self.gameprofile.id)
@@ -7198,26 +7210,6 @@ impl Player {
                 if !at_destination() {
                     return false;
                 }
-                let yaw = yaw_turn.map(|turn| rider.yaw.load() + turn).or(yaw);
-                let portal_velocity = (cause == TeleportCause::NetherPortal)
-                    .then(|| rider.nether_portal_velocity(self.known_movement(), yaw));
-                {
-                    let _pending = self.awaiting_teleport.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let _vehicle = rider.vehicle.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if self.teleport_id_count.load(Ordering::Acquire) == arrival_generation
-                        && rider.riding_revision() == arrival_revision
-                    {
-                        if let Some(velocity) = portal_velocity {
-                            rider.velocity.store(velocity);
-                        }
-                        rider.set_pos(position);
-                        if self.riding_teleport.load() != (RidingTeleport::PlacingArrival { turned: true }) {
-                            rider.set_rotation(yaw.unwrap_or_else(|| rider.yaw.load()), pitch.unwrap_or_else(|| rider.pitch.load()));
-                        }
-                        rider.last_pos.store(position);
-                    }
-                }
-
                 // Registered after positioning, so spawns carry the new position.
                 new_world.add_arriving_player(&player);
                 drop(world_transfer);

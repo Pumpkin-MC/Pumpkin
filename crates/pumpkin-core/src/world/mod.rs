@@ -22,6 +22,7 @@ use pumpkin_protocol::bedrock::client::{
 use pumpkin_protocol::bedrock::network_item::NetworkItemDescriptor;
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
+use pumpkin_world::region::{RegionDirectory, RegionMember};
 use pumpkin_world::tick::OrderedTick;
 use pumpkin_world::world_info::data_files::{read_forced_chunks, read_raids};
 use rayon::prelude::*;
@@ -52,6 +53,7 @@ mod item_inventory_tests;
 mod jukebox_vehicle_tests;
 #[cfg(test)]
 mod minecart_placement_tests;
+mod player_search;
 mod plugin_events;
 mod raycast;
 pub(crate) use game_event::vibration;
@@ -63,6 +65,9 @@ pub mod portal;
 pub mod raid;
 pub mod random_sequences;
 pub mod redstone;
+pub mod region;
+#[cfg(test)]
+mod region_tests;
 pub mod spawner;
 pub use spawner::{
     cat_spawner, natural_spawner, patrol_spawner, phantom_spawner, village_siege,
@@ -472,12 +477,12 @@ pub struct World {
     /// portal. Like vanilla `removePlayerImmediately` they are out of the level (not
     /// ticked, tracked or counted here) but still online, so the server finds them.
     pub players_in_credits: ArcSwap<Vec<Arc<Player>>>,
-    /// A map of active entities within the world, keyed by their unique UUID.
-    /// This does not include players.
+    /// Non-player entities in tick order. [`Self::get_entity_by_id`] searches both lists.
     pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
     pub(crate) riding_link_commits: std::sync::Mutex<()>,
+    /// Keeps entity registration and region membership updates in sync.
     entity_registrations: std::sync::Mutex<FxHashMap<uuid::Uuid, i32>>,
     pub(crate) random: std::sync::Mutex<LegacyRand>,
     /// The server's scoreboard. Every world shares it, as vanilla's `ServerLevel.getScoreboard`
@@ -617,6 +622,22 @@ pub(crate) enum BlockEntityLookup {
 }
 
 impl World {
+    /// Returns a handle for scheduling work at a block position.
+    ///
+    /// Keep the handle between calls. Each [`run_at`](region::WorldHandle::run_at)
+    /// call acquires the region that currently contains the position.
+    #[must_use]
+    pub fn handle(self: &Arc<Self>) -> region::WorldHandle {
+        region::WorldHandle::new(self.clone())
+    }
+
+    /// Returns the directory that maps chunks, entities, and players to regions.
+    /// Looking up a region does not reserve it for the caller.
+    #[must_use]
+    pub fn regions(&self) -> &RegionDirectory {
+        self.level.regions()
+    }
+
     const TAB_LIST_ADD_FLAGS: u8 = PlayerInfoFlags::ADD_PLAYER.bits()
         | PlayerInfoFlags::UPDATE_LISTED.bits()
         | PlayerInfoFlags::UPDATE_GAME_MODE.bits()
@@ -708,13 +729,13 @@ impl World {
 
         Self {
             uuid: Uuid::new_v4(),
+            entity_index: Arc::new(EntityIndex::new(level.regions().clone())),
             level,
             level_info,
             metadata_save: Arc::default(),
             players: ArcSwap::new(Arc::new(Vec::new())),
             players_in_credits: ArcSwap::new(Arc::new(Vec::new())),
             entities: ArcSwap::new(Arc::new(Vec::new())),
-            entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
             riding_link_commits: std::sync::Mutex::default(),
             entity_registrations: std::sync::Mutex::default(),
@@ -1255,15 +1276,23 @@ impl World {
             }
         }
 
-        let _registrations = self
+        self.refresh_spawn_state(|| SpawnState::new(spawnable_chunks, &self.entities, self));
+    }
+
+    fn refresh_spawn_state(&self, count: impl Fn() -> SpawnState) {
+        // Only repeat the scan under the registration lock if the roster changed.
+        let entities = self.entities.load_full();
+        let mut state = Arc::new(count());
+        let registration = self
             .entity_registrations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.spawn_state.store(Arc::new(SpawnState::new(
-            spawnable_chunks,
-            &self.entities,
-            self,
-        )));
+        if !Arc::ptr_eq(&entities, &self.entities.load()) {
+            state = Arc::new(count());
+        }
+        let previous = self.spawn_state.swap(state);
+        drop(registration);
+        drop(previous);
     }
 
     fn process_poi_chunks(&self) {
@@ -4401,13 +4430,7 @@ impl World {
                         }
                         player.unload_watched_chunks(self).await;
                         player.change_world_chunks(&self.level, &destination);
-                        player.living_entity.entity.set_world(destination.clone());
-                        destination.players.rcu(|current_list| {
-                            let mut new_list = (**current_list).clone();
-                            new_list.push(player.clone());
-                            new_list
-                        });
-                        destination.update_sleeping_player_list();
+                        destination.insert_transferred_player(player, position, yaw, pitch);
                     }
 
                     (Some(destination), position, yaw, pitch)
@@ -4799,12 +4822,7 @@ impl World {
     ///
     /// * `player`: An `Arc<Player>` reference to the player object.
     pub fn add_player(&self, player: &Arc<Player>) -> Result<(), String> {
-        self.players.rcu(|current_list| {
-            let mut new_list = (**current_list).clone();
-            new_list.push(player.clone());
-            new_list
-        });
-        self.update_sleeping_player_list();
+        self.insert_player(player);
         // Entity tracking starts in the spawn path, after the tab list reached viewers.
         if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
             self.broadcast_new_player(player, Some(player.gameprofile.id));
@@ -4812,6 +4830,52 @@ impl World {
                 .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
         }
         Ok(())
+    }
+
+    pub(crate) fn insert_transferred_player(
+        self: &Arc<Self>,
+        player: &Arc<Player>,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+    ) {
+        // The destination can tick this player as soon as it sees the list.
+        // Install the new coordinates before publishing the player or sending packets.
+        let entity = player.get_entity();
+        entity.set_world(self.clone());
+        entity.set_pos(position);
+        entity.set_rotation(yaw, pitch);
+        entity.last_pos.store(position);
+        self.insert_player(player);
+    }
+
+    pub(crate) fn insert_player(&self, player: &Arc<Player>) {
+        let registration = self
+            .entity_registrations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if player.is_disconnecting() {
+            return;
+        }
+        self.players.rcu(|current_list| {
+            let mut new_list = (**current_list).clone();
+            new_list.push(player.clone());
+            new_list
+        });
+        self.regions()
+            .add_member(RegionMember::Player(player.entity_id()), || {
+                player.get_entity().chunk_pos.load()
+            });
+        drop(registration);
+        self.update_sleeping_player_list();
+    }
+
+    pub(crate) fn detach_region_member(&self, member: RegionMember) {
+        let _registration = self
+            .entity_registrations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.regions().remove_member(member);
     }
 
     fn broadcast_new_player(&self, player: &Player, except: Option<Uuid>) {
@@ -4951,12 +5015,24 @@ impl World {
         player: &Arc<Player>,
         fire_event: bool,
     ) -> Option<Arc<Player>> {
-        let mut removed_player = Self::take_from_list(&self.players, player);
-        // Out of the level already, so only the tab list entry goes.
-        let left_credits = removed_player.is_none() && self.leave_credits(player);
-        if left_credits {
-            removed_player = Some(player.clone());
-        } else if let Some(ref player) = removed_player {
+        let (removed_player, left_credits) = {
+            let _registration = self
+                .entity_registrations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut removed = Self::take_from_list(&self.players, player);
+            let left_credits = removed.is_none() && self.leave_credits(player);
+            if left_credits {
+                removed = Some(player.clone());
+            }
+            if let Some(player) = &removed {
+                self.regions()
+                    .remove_member(RegionMember::Player(player.entity_id()));
+            }
+            (removed, left_credits)
+        };
+        // Players watching the credits have already left the entity tracker.
+        if !left_credits && let Some(ref player) = removed_player {
             self.entity_tracker
                 .remove_entity(player.as_ref() as &dyn EntityBase, self);
             self.broadcast_editioned(
@@ -5165,8 +5241,21 @@ impl World {
     /// leaves the level for the credits, but keeps its tab list entry. Returns false if
     /// it was not in this world.
     pub fn take_player_out_for_credits(&self, player: &Arc<Player>) -> bool {
-        let Some(player) = Self::take_from_list(&self.players, player) else {
-            return false;
+        // Keep the region membership until the client ends the credits or disconnects.
+        let player = {
+            let _registration = self
+                .entity_registrations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(player) = Self::take_from_list(&self.players, player) else {
+                return false;
+            };
+            self.players_in_credits.rcu(|current_list| {
+                let mut new_list = (**current_list).clone();
+                new_list.push(player.clone());
+                new_list
+            });
+            player
         };
         self.entity_tracker
             .remove_entity(player.as_ref() as &dyn EntityBase, self);
@@ -5174,25 +5263,26 @@ impl World {
             &CRemoveEntities::new(&[player.entity_id().into()]),
             &CRemoveActor::new(VarLong(i64::from(player.entity_id()))),
         );
-        self.players_in_credits.rcu(|current_list| {
-            let mut new_list = (**current_list).clone();
-            new_list.push(player.clone());
-            new_list
-        });
         true
     }
 
     /// Puts a player watching the credits back into this world where it stands, when
     /// the credits did not take it elsewhere. Returns false if it was not watching them.
     pub fn bring_back_from_credits(&self, player: &Arc<Player>) -> bool {
-        if !self.leave_credits(player) {
-            return false;
-        }
-        self.players.rcu(|current_list| {
-            let mut new_list = (**current_list).clone();
-            new_list.push(player.clone());
-            new_list
-        });
+        {
+            let _registration = self
+                .entity_registrations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !self.leave_credits(player) {
+                return false;
+            }
+            self.players.rcu(|current_list| {
+                let mut new_list = (**current_list).clone();
+                new_list.push(player.clone());
+                new_list
+            })
+        };
         self.add_arriving_player(player);
         // Leaving the level dropped every entity from its client.
         self.pair_new_player_with_tracked_entities(player);
@@ -5776,6 +5866,7 @@ impl World {
         });
         for node in nodes {
             let base = node.get_entity();
+            self.register_region_member(base);
             registered.insert(base.entity_uuid, base.entity_id);
             self.spawn_state.load().add_entity(self, node.as_ref());
         }
@@ -5834,29 +5925,37 @@ impl World {
     }
 
     fn publish_reserved_entity(&self, entity: &Arc<dyn EntityBase>) -> bool {
+        if !self.register_entity(entity) {
+            return false;
+        }
+        self.entity_tracker.add_entity(entity, self);
+        if !entity.get_entity().is_removed() {
+            self.add_pending_riders(entity);
+        }
+        true
+    }
+
+    fn register_entity(&self, entity: &Arc<dyn EntityBase>) -> bool {
         let base = entity.get_entity();
-        loop {
-            let current = self.entities.load_full();
-            let mut next = (*current).clone();
-            next.push(entity.clone());
+        let state = self.spawn_state.load_full();
+        state.add_entity(self, entity.as_ref());
+        {
             let mut registrations = self
                 .entity_registrations
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if base.is_removed() || registrations.contains_key(&base.entity_uuid) {
+                drop(registrations);
+                state.remove_entity(self, entity.as_ref());
                 return false;
             }
-            let previous = self.entities.compare_and_swap(&current, Arc::new(next));
-            if Arc::ptr_eq(&previous, &current) {
-                registrations.insert(base.entity_uuid, base.entity_id);
-                self.spawn_state.load().add_entity(self, entity.as_ref());
-                break;
+            // A recount can replace the state during the first count.
+            let registered = self.spawn_state.load_full();
+            if !Arc::ptr_eq(&state, &registered) {
+                registered.add_entity(self, entity.as_ref());
             }
-        }
-        self.entity_tracker.add_entity(entity, self);
-        self.record_tick_spawn(base.entity_id);
-        if !base.is_removed() {
-            self.add_pending_riders(entity);
+            registrations.insert(base.entity_uuid, base.entity_id);
+            self.publish_live_entity(entity);
         }
         true
     }
@@ -5880,7 +5979,13 @@ impl World {
             new_entities.push(entity.clone());
             new_entities
         });
+        self.register_region_member(entity.get_entity());
         self.record_tick_spawn(entity.get_entity().entity_id);
+    }
+
+    fn register_region_member(&self, base: &Entity) {
+        self.regions()
+            .add_member(base.region_member(), || base.chunk_pos.load());
     }
 
     pub fn remove_entity(&self, entity: &dyn EntityBase) {
@@ -5977,37 +6082,19 @@ impl World {
                 .removal_reason
                 .store(Some(RemovalReason::UnloadedWithPlayer));
         }
-        // Spawn counts are rebuilt under the same registration lock.
-        let spawn_state = self.spawn_state.load();
-        for node in nodes {
-            spawn_state.remove_entity(self, node.as_ref());
-        }
         true
     }
 
     pub(crate) fn claim_removal(&self, entity: &dyn EntityBase, reason: RemovalReason) -> bool {
-        let base = entity.get_entity();
-        {
-            let registrations = self
-                .entity_registrations
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // Entity::remove passes its base projection; retain the registered living owner.
-            let registered = self.get_entity_by_id(base.entity_id);
-            if base
-                .removal_reason
-                .compare_exchange(None, Some(reason))
-                .is_err()
-            {
-                return false;
-            }
-            if registrations.get(&base.entity_uuid) == Some(&base.entity_id) {
-                self.spawn_state
-                    .load()
-                    .remove_entity(self, registered.as_deref().unwrap_or(entity));
-            }
-        }
-        true
+        let _registrations = self
+            .entity_registrations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entity
+            .get_entity()
+            .removal_reason
+            .compare_exchange(None, Some(reason))
+            .is_ok()
     }
 
     pub(crate) fn finish_removal(&self, entity: &dyn EntityBase, reason: RemovalReason) {
@@ -6058,7 +6145,7 @@ impl World {
     pub(crate) fn unregister_entity(&self, entity: &dyn EntityBase) {
         let base_entity = entity.get_entity();
         self.entity_tracker.remove_entity(entity, self);
-        {
+        let state = {
             let mut registrations = self
                 .entity_registrations
                 .lock()
@@ -6068,9 +6155,17 @@ impl World {
                 new_entities.retain(|e| e.get_entity().entity_id != base_entity.entity_id);
                 new_entities
             });
+            self.regions().remove_member(base_entity.region_member());
             if registrations.get(&base_entity.entity_uuid) == Some(&base_entity.entity_id) {
                 registrations.remove(&base_entity.entity_uuid);
+                Some(self.spawn_state.load_full())
+            } else {
+                None
             }
+        };
+        // Debit the same roster the recount saw, even if a callback delayed removal.
+        if let Some(state) = state {
+            state.remove_entity(self, entity);
         }
         if let Some(mob) = entity.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
@@ -6225,6 +6320,8 @@ impl World {
                 remaining
             });
             for entity in &entities_to_remove {
+                self.regions()
+                    .remove_member(entity.get_entity().region_member());
                 if registrations
                     .remove(&entity.get_entity().entity_uuid)
                     .is_some()
