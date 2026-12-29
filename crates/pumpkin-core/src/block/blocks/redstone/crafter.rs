@@ -438,7 +438,7 @@ impl BlockBehaviour for CrafterBlock {
     }
 
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {
-        if let Some(block_entity) = args.world.get_block_entity(args.position) {
+        if let Some(block_entity) = args.world.get_existing_block_entity(args.position) {
             let crafter = block_entity.as_any().downcast_ref::<CrafterBlockEntity>()?;
             Some(crafter.get_redstone_signal())
         } else {

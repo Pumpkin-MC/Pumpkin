@@ -270,7 +270,7 @@ impl PistonBlock {
             .unwrap_or(BlockDirection::North)
             .to_facing();
 
-        world.add_block_entity(Arc::new(PistonBlockEntity::new(
+        world.add_block_entity_if_vacant(Arc::new(PistonBlockEntity::new(
             *pos,
             BlockState::from_id(props.to_state_id(block)),
             dir,
@@ -464,7 +464,7 @@ fn move_piston(
         );
 
         if let Some(moved_state) = moved_block_states.get(moved_blocks.len() - 1 - index) {
-            world.add_block_entity(Arc::new(PistonBlockEntity::new(
+            world.add_block_entity_if_vacant(Arc::new(PistonBlockEntity::new(
                 target_pos,
                 moved_state,
                 dir.to_facing().to_block_direction(),
@@ -493,7 +493,7 @@ fn move_piston(
         let mut props = PistonHeadLikeProperties::default(&Block::PISTON_HEAD);
         props.facing = dir.to_facing();
         props.r#type = pistion_type;
-        world.add_block_entity(Arc::new(PistonBlockEntity::new(
+        world.add_block_entity_if_vacant(Arc::new(PistonBlockEntity::new(
             extended_pos,
             BlockState::from_id(props.to_state_id(&Block::PISTON_HEAD)),
             dir.to_facing().to_block_direction(),

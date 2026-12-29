@@ -24,7 +24,9 @@ impl JavaClient {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        if packet.container_id.0 != i32::from(screen_handler.sync_id()) {
+        if packet.container_id.0 != i32::from(screen_handler.sync_id())
+            || player.detached_container(&*screen_handler)
+        {
             return;
         }
 

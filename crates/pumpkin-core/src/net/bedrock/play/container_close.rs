@@ -15,15 +15,7 @@ impl BedrockClient {
         });
 
         // Sync the cursor (make it empty) to Bedrock client
-        self.try_enqueue_client_packet(&CInventoryContent {
-            container_id: VarUInt(59), // Cursor container ID
-            slots: vec![NetworkItemStackDescriptor::default()],
-            full_container_name: FullContainerName {
-                container_name: ContainerName::Cursor,
-                dynamic_id: None,
-            },
-            storage_item: NetworkItemStackDescriptor::default(),
-        });
+        self.send_cursor_content(NetworkItemStackDescriptor::default());
 
         // Sync the inventory content to Bedrock client
         let slots = player
@@ -39,6 +31,17 @@ impl BedrockClient {
             slots,
             full_container_name: FullContainerName {
                 container_name: ContainerName::Inventory,
+                dynamic_id: None,
+            },
+            storage_item: NetworkItemStackDescriptor::default(),
+        });
+    }
+    pub(super) fn send_cursor_content(&self, stack: NetworkItemStackDescriptor) {
+        self.try_enqueue_client_packet(&CInventoryContent {
+            container_id: VarUInt(59), // Cursor container ID
+            slots: vec![stack],
+            full_container_name: FullContainerName {
+                container_name: ContainerName::Cursor,
                 dynamic_id: None,
             },
             storage_item: NetworkItemStackDescriptor::default(),

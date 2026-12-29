@@ -1824,7 +1824,7 @@ impl WorldHandle {
     #[must_use]
     pub fn get_block_entity(&self, pos: BlockPos) -> Option<BlockEntityType> {
         self.0
-            .get_block_entity(&pos.into())
+            .get_existing_block_entity(&pos.into())
             .and_then(BlockEntityType::from_entity)
     }
 
@@ -1833,7 +1833,7 @@ impl WorldHandle {
     pub fn get_block_entity_nbt(&self, pos: BlockPos) -> Option<Vec<u8>> {
         let internal_pos = InternalBlockPos::from(pos);
 
-        let mut nbt = if let Some(entity) = self.0.get_block_entity(&internal_pos) {
+        let mut nbt = if let Some(entity) = self.0.get_existing_block_entity(&internal_pos) {
             let mut nbt = pumpkin_nbt::NbtCompound::new();
             entity.write_internal(&mut nbt);
             nbt
@@ -1900,7 +1900,7 @@ impl WorldHandle {
             return Ok(Err("Unsupported or invalid block entity NBT".to_string()));
         };
 
-        let current = self.0.get_block_entity(&internal_pos);
+        let current = self.0.get_live_block_entity(&internal_pos);
         // The block decides the block entity type, as in vanilla.
         if let Some(current) = &current
             && block_entity.resource_location() != current.resource_location()
@@ -1912,36 +1912,14 @@ impl WorldHandle {
             )));
         }
 
-        // Preserve custom persistent data (e.g. Bukkit PDC) on both live and pending paths.
-        if let Some(custom_data) = nbt
-            .get_compound("PumpkinCustomData")
-            .or_else(|| nbt.get_compound("BukkitValues"))
+        if !self
+            .0
+            .restore_block_entity(current.as_ref(), &block_entity, &nbt)
         {
-            self.0
-                .custom_block_entity_data
-                .insert(internal_pos, custom_data.clone());
-        } else {
-            self.0.custom_block_entity_data.remove(&internal_pos);
+            return Ok(Err(
+                "Block entity NBT could not be installed at this position".to_string(),
+            ));
         }
-
-        // A loaded block entity never reads the pending NBT again, so swap in
-        // a new one like `/clone` does, which also sends it to clients.
-        if current.is_some() {
-            // Open screens hold the old block entity's inventory, and clicks
-            // there would no longer reach the block.
-            self.0.close_container_screens_at(&internal_pos);
-            self.0.add_block_entity(block_entity);
-            // Like vanilla `BlockEntity.setChanged`, so comparators see the change.
-            self.0
-                .update_neighbour_for_output_signal(&internal_pos, self.0.get_block(&internal_pos));
-            return Ok(Ok(()));
-        }
-
-        self.0.add_block_entity(block_entity);
-        // Always persist raw caller NBT too: `add_block_entity` skips pending NBT when
-        // `chunk_data_nbt()` is `None` (e.g. chests) and otherwise drops save-only fields.
-        self.0.add_block_entity_nbt(internal_pos, &nbt);
-        self.0.close_container_screens_at(&internal_pos);
         Ok(Ok(()))
     }
 

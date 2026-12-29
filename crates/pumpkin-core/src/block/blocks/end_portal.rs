@@ -1,8 +1,6 @@
 use crate::block::BlockBehaviour;
 use crate::block::GetInsideCollisionShapeArgs;
 use crate::block::OnEntityCollisionArgs;
-use crate::block::PlacedArgs;
-use crate::block::entities::end_portal::EndPortalBlockEntity;
 use pumpkin_data::block_properties::COLLISION_SHAPES;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_macros::pumpkin_block;
@@ -34,10 +32,5 @@ impl BlockBehaviour for EndPortalBlock {
             *args.position,
             crate::world::portal::PortalType::End,
         );
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let nbt = EndPortalBlockEntity::create_nbt(*args.position);
-        args.world.add_block_entity_nbt(*args.position, &nbt);
     }
 }

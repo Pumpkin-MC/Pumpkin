@@ -1,14 +1,16 @@
 use crate::block::blocks::beehive::BeehiveBlock;
 use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::beacon::BeaconBlockEntity;
+use crate::block::entities::beehive::HiveReservation;
 use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::decorated_pot::DecoratedPotBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
-use crate::block::entities::potent_sulfur::PotentSulfurBlockEntity;
-use crate::block::entities::{BlockEntity, block_entity_from_nbt};
+use crate::block::entities::{
+    BlockEntity, block_entity_from_nbt, block_entity_path, potent_sulfur::PotentSulfurBlockEntity,
+};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
-use dashmap::DashMap;
+use dashmap::{DashMap, mapref::entry::Entry};
 use pumpkin_data::chunk::Biome;
 use pumpkin_data::item::{BedrockItem, BedrockItemVersion};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
@@ -166,7 +168,7 @@ use pumpkin_world::tick::ActiveChunks;
 use pumpkin_world::world::{GetBlockError, WorldPortalExt};
 use pumpkin_world::{
     CURRENT_BEDROCK_MC_VERSION, biome,
-    chunk::{io::Dirtiable, palette::bedrock_water_state},
+    chunk::{block_entity_type_name, io::Dirtiable, palette::bedrock_water_state},
 };
 use pumpkin_world::{chunk::ChunkData, chunk_system::ChunkPos, world::BlockAccessor};
 use pumpkin_world::{
@@ -399,6 +401,174 @@ impl PumpkinError for GetBlockError {
     }
 }
 
+pub(crate) enum BlockEntityLookup {
+    Unloaded,
+    Loaded(Option<Arc<dyn BlockEntity>>),
+}
+
+struct SkullRecord {
+    raw: NbtCompound,
+    custom: Option<NbtCompound>,
+}
+
+impl SkullRecord {
+    fn matches(nbt: &NbtCompound, pos: BlockPos) -> bool {
+        nbt.get_string("id").and_then(block_entity_path) == Some("skull")
+            && nbt.get_int("x") == Some(pos.0.x)
+            && nbt.get_int("y") == Some(pos.0.y)
+            && nbt.get_int("z") == Some(pos.0.z)
+    }
+
+    fn restore(mut self, entity: &dyn BlockEntity) -> (NbtCompound, Option<NbtCompound>) {
+        // Preserve foreign fields without reviving optional fields cleared since the last save.
+        for key in crate::block::entities::skull::SkullBlockEntity::MODELED_FIELDS
+            .into_iter()
+            .chain(["PumpkinCustomData", "BukkitValues"])
+        {
+            self.raw.child_tags.remove(key);
+        }
+        entity.write_internal(&mut self.raw);
+        if let Some(data) = &self.custom {
+            self.raw.put_compound("PumpkinCustomData", data.clone());
+        }
+        (self.raw, self.custom)
+    }
+}
+
+enum BlockEntityWrite {
+    IfChanged,
+    Ensure,
+    Template(Option<NbtCompound>),
+}
+
+pub(crate) enum RebuiltInput {
+    PairedChest,
+    PendingRemoval,
+}
+
+enum BlockEntityMode<'a> {
+    Existing,
+    Immediate {
+        rebuilt_input: &'a mut Option<RebuiltInput>,
+    },
+    Activate {
+        from_template: bool,
+        rebuilt_input: &'a mut Option<RebuiltInput>,
+    },
+}
+
+impl BlockEntityMode<'_> {
+    const fn is_template(&self) -> bool {
+        matches!(
+            self,
+            Self::Activate {
+                from_template: true,
+                ..
+            }
+        )
+    }
+
+    fn record_rebuilt_input(
+        self,
+        state: BlockStateId,
+        update: Option<&block_update::updater::ComparatorUpdate>,
+        entity: &Arc<dyn BlockEntity>,
+    ) {
+        use pumpkin_data::block_properties::{ChestLikeProperties, ChestType};
+        let replacing_removal = update.is_some_and(|update| update.record_rebuild(entity));
+        // Both halves expose the combined inventory even when only one was rebuilt.
+        let paired = matches!(
+            block_entity_type_name(state),
+            Some("chest" | "trapped_chest")
+        ) && ChestLikeProperties::from_state_id(state).r#type != ChestType::Single;
+        if let Self::Immediate { rebuilt_input } | Self::Activate { rebuilt_input, .. } = self
+            && (paired || replacing_removal)
+        {
+            *rebuilt_input = Some(if replacing_removal {
+                RebuiltInput::PendingRemoval
+            } else {
+                RebuiltInput::PairedChest
+            });
+        }
+    }
+}
+
+pub(crate) struct BlockPlacement {
+    previous: BlockStateId,
+    pub(crate) entity: Option<Arc<dyn BlockEntity>>,
+}
+
+struct BlockStateChange {
+    rebuilt_input: bool,
+    previous: BlockStateId,
+    outgoing_entity: Option<Arc<dyn BlockEntity>>,
+    placed_entity: Option<Arc<dyn BlockEntity>>,
+}
+
+#[derive(Clone, Copy)]
+enum BlockEntityRegistration<'a> {
+    Add,
+    Vacant,
+    Replace(&'a Arc<dyn BlockEntity>),
+    Reload(&'a Arc<dyn BlockEntity>),
+    Restore {
+        previous: Option<&'a Arc<dyn BlockEntity>>,
+        nbt: &'a NbtCompound,
+    },
+}
+
+impl<'a> BlockEntityRegistration<'a> {
+    const fn restore_data(self) -> Option<&'a NbtCompound> {
+        match self {
+            Self::Restore { nbt, .. } => Some(nbt),
+            _ => None,
+        }
+    }
+
+    fn matches_owner(self, current: Option<&Arc<dyn BlockEntity>>) -> bool {
+        match self {
+            Self::Add => true,
+            Self::Replace(previous)
+            | Self::Reload(previous)
+            | Self::Restore {
+                previous: Some(previous),
+                ..
+            } => current.is_some_and(|live| Arc::ptr_eq(live, previous)),
+            Self::Vacant | Self::Restore { previous: None, .. } => current.is_none(),
+        }
+    }
+
+    // Reload and restore finish their own updates. Re-registering the same
+    // owner from a physics listener must not restart the cascade.
+    fn notifies_comparators(
+        self,
+        current: Option<&Arc<dyn BlockEntity>>,
+        entity: &Arc<dyn BlockEntity>,
+    ) -> bool {
+        matches!(self, Self::Add | Self::Replace(_))
+            && current.is_none_or(|old| !Arc::ptr_eq(old, entity))
+    }
+
+    const fn replaces_restored_owner(self) -> bool {
+        matches!(
+            self,
+            Self::Restore {
+                previous: Some(_),
+                ..
+            }
+        )
+    }
+}
+
+struct PreparedBlockBreak {
+    state_id: BlockStateId,
+    state: &'static BlockState,
+    owner: Option<Arc<dyn BlockEntity>>,
+    experience: u32,
+    initial_creative: bool,
+    initial_hive_drop: bool,
+}
+
 /// Represents a Minecraft world, containing entities, players, and the underlying level data.
 ///
 /// Each dimension (Overworld, Nether, End) typically has its own `World`.
@@ -532,6 +702,10 @@ pub struct World {
     /// active chunks instead of scanning every loaded block entity each tick.
     pub block_entities:
         DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
+    deferred_chests: std::sync::Mutex<block_update::updater::DeferredChests>,
+    /// Only inputs with outstanding comparator callbacks have an entry.
+    comparator_updates:
+        DashMap<BlockPos, Weak<block_update::updater::ComparatorUpdate>, FxBuildHasher>,
     /// Subset of `block_entities` where `BlockEntity::is_ticking()` is true.
     ticking_block_entities:
         DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
@@ -565,25 +739,6 @@ impl PartialEq for World {
 }
 
 impl Eq for World {}
-
-struct BlockChange {
-    previous: BlockStateId,
-    outgoing_entity: Option<Arc<dyn BlockEntity>>,
-}
-
-fn detach_before_callbacks(old: &Block, new: &Block) -> bool {
-    old == &Block::CREAKING_HEART
-        || old == &Block::SCULK_SHRIEKER
-        || old == &Block::DECORATED_POT
-        // A moving block must not be saved without its entity.
-        || old == &Block::MOVING_PISTON
-        || (old.has_block_entity() && old.block_entity_type == new.block_entity_type)
-}
-
-pub(crate) enum BlockEntityLookup {
-    Unloaded,
-    Loaded(Option<Arc<dyn BlockEntity>>),
-}
 
 impl World {
     /// Returns a handle for scheduling work at a block position.
@@ -763,6 +918,8 @@ impl World {
             server,
             command_block_edit_lock: std::sync::Mutex::new(()),
             block_entities: DashMap::default(),
+            deferred_chests: std::sync::Mutex::default(),
+            comparator_updates: DashMap::default(),
             ticking_block_entities: DashMap::default(),
             pending_activation: crossbeam::queue::SegQueue::new(),
             waiting_for_terrain: DashMap::new(),
@@ -1238,9 +1395,7 @@ impl World {
             forced_chunks,
             spawnable_chunks,
         } = changes;
-        for pos in loaded_for_poi {
-            self.index_test_instance_pois(pos);
-            self.restore_moving_blocks(pos);
+        for &pos in &loaded_for_poi {
             self.activate_generated_entities(pos);
         }
         for &pos in migrations.iter().take(activated) {
@@ -1250,6 +1405,11 @@ impl World {
             self.migrate_pending_block_entities(pos);
         }
 
+        // Legacy recovery can create missing test instance records.
+        for pos in loaded_for_poi {
+            self.index_test_instance_pois(pos);
+            self.restore_moving_blocks(pos);
+        }
         self.finish_generated_blocks(pending_generation);
         for pos in forced_chunks {
             if !self.level.is_chunk_loaded(&pos)
@@ -1626,7 +1786,30 @@ impl World {
             if serialized.is_empty() {
                 return;
             }
-            pending.extend(serialized.into_iter().map(|(pos, _, nbt)| (pos, nbt)));
+            for (pos, entity, mut nbt) in serialized {
+                // A failed summon can put the same live skull back with unmodeled plugin fields.
+                if entity
+                    .as_any()
+                    .is::<crate::block::entities::skull::SkullBlockEntity>()
+                    && let Some(previous) = pending.get(&pos)
+                    && SkullRecord::matches(previous, pos)
+                {
+                    for (key, value) in &previous.child_tags {
+                        if !crate::block::entities::skull::SkullBlockEntity::MODELED_FIELDS
+                            .contains(&key.as_ref())
+                            && !matches!(
+                                key.as_ref(),
+                                "id" | "x" | "y" | "z" | "PumpkinCustomData" | "BukkitValues"
+                            )
+                        {
+                            nbt.child_tags
+                                .entry(key.clone())
+                                .or_insert_with(|| value.clone());
+                        }
+                    }
+                }
+                pending.insert(pos, nbt);
+            }
             chunk
                 .block_entity_snapshot_revision
                 .fetch_add(1, Ordering::Release);
@@ -1637,7 +1820,7 @@ impl World {
 
     fn sync_block_entities_to_chunk(&self, chunk: &ChunkData, remove_from_world: bool) {
         let chunk_pos = Vector2::new(chunk.x, chunk.z);
-        let mut block_entities: Vec<Arc<dyn BlockEntity>> = {
+        let block_entities: Vec<Arc<dyn BlockEntity>> = {
             let Some(chunk_block_entities) = self.block_entities.get(&chunk_pos) else {
                 return;
             };
@@ -1647,6 +1830,14 @@ impl World {
             return;
         }
 
+        // Entity cleanup can snapshot a still-published chunk. Freeze hive
+        // mutations before even the clean check and through live-map removal.
+        let _hives = remove_from_world.then(|| {
+            block_entities
+                .iter()
+                .filter_map(|owner| HiveReservation::freeze_for_unload(owner.as_ref()))
+                .collect::<Vec<_>>()
+        });
         let needs_sync = chunk.is_dirty() || {
             let pending = chunk
                 .pending_block_entities
@@ -1671,26 +1862,31 @@ impl World {
         }
         if remove_from_world {
             if let Some(mut live) = self.block_entities.get_mut(&chunk_pos) {
+                if self.deferred_chests().defer_cleanup(chunk_pos) {
+                    return;
+                }
                 // A clean unload also makes saved listeners eligible for promotion again.
                 chunk
                     .block_entity_snapshot_revision
                     .fetch_add(1, Ordering::Release);
-                block_entities.retain(|entity| {
+                let mut detached = Vec::new();
+                for entity in &block_entities {
                     let pos = entity.get_position();
                     if !live
                         .get(&pos)
                         .is_some_and(|current| Arc::ptr_eq(current, entity))
                     {
-                        return false;
+                        continue;
                     }
                     live.remove(&pos);
                     if entity.is_ticking() {
                         self.untrack_ticking_block_entity(chunk_pos, &pos);
                     }
-                    true
-                });
+                    detached.push((pos, entity));
+                }
+                self.deferred_chests().unloading(&detached);
                 drop(live);
-                for entity in block_entities {
+                for (_, entity) in detached {
                     entity.set_removed(self);
                 }
             }
@@ -1699,11 +1895,7 @@ impl World {
         }
     }
 
-    /// Serializes the live block entities of a chunk back into that chunk's block
-    /// entity data. The live map is the source of truth while a chunk is loaded -
-    /// `get_block_entity` takes the saved NBT out of the chunk when it wakes an
-    /// entity up - so this has to run before the chunk is dropped, or everything
-    /// the entity did since it was loaded is lost.
+    /// Refreshes the saved records from the live entities before saving the chunk.
     fn save_block_entities(&self, chunk_pos: Vector2<i32>) {
         self.level.read_chunk_sync(&chunk_pos, |chunk| {
             self.sync_block_entities_to_chunk(chunk, false);
@@ -2315,6 +2507,19 @@ impl World {
         }
     }
 
+    // A listener can silently replace a block or revert an intermediate update.
+    // Read under the queue lock so we cannot overwrite a newer notification.
+    // Release chunk and section guards before locking this queue.
+    fn queue_current_block(&self, position: &BlockPos) {
+        let mut changes = self
+            .unsent_block_changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(current) = self.get_block_state_id_if_loaded(position) {
+            changes.insert(*position, current);
+        }
+    }
+
     pub fn register_block_change(&self, position: BlockPos, block_state_id: BlockStateId) {
         self.unsent_block_changes
             .lock()
@@ -2330,8 +2535,10 @@ impl World {
             .unsent_block_changes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (pos, state_id) in changes {
-            guard.insert(*pos, *state_id);
+        for (pos, _) in changes {
+            if let Some(current) = self.get_block_state_id_if_loaded(pos) {
+                guard.insert(*pos, current);
+            }
         }
     }
 
@@ -2416,15 +2623,20 @@ impl World {
 
             // Vanilla `broadcastBlockEntityIfNeeded`: only states with a block entity.
             for (block_pos, block_state_id) in updates {
-                if !block_state_id.to_block().has_block_entity() {
+                if block_entity_type_name(*block_state_id).is_none() {
                     continue;
                 }
-                let Some(block_entity) = self.get_block_entity(block_pos) else {
-                    continue;
-                };
-                self.broadcast_block_entity_update(chunk_pos, *block_pos, block_entity.as_ref());
+                if block_state_id.to_block().has_block_entity()
+                    && let Some(block_entity) = self.get_existing_block_entity(block_pos)
+                {
+                    self.broadcast_block_entity_update(
+                        chunk_pos,
+                        *block_pos,
+                        block_entity.as_ref(),
+                    );
+                }
                 if has_bedrock
-                    && let Some(data) = block_entity.bedrock_block_actor_data(*block_state_id)
+                    && let Some(data) = self.bedrock_block_entity_data(*block_state_id, *block_pos)
                 {
                     self.broadcast_to_chunk_bedrock(
                         chunk_pos,
@@ -5645,14 +5857,44 @@ impl World {
         // Entity::remove passes its base projection; retain the registered living owner.
         let registered = self.get_entity_by_id(entity.get_entity().entity_id);
         let entity = registered.as_deref().unwrap_or(entity);
-        let base_entity = entity.get_entity();
-        if base_entity
+        let Some(finish) = self.claim_entity_removal(entity, reason) else {
+            return false;
+        };
+        finish();
+        true
+    }
+
+    /// Entity unload removes the live owner before saving it and setting the
+    /// removal reason. Check ownership and claim it in the same save interval.
+    pub(crate) fn claim_hive_admission<'a>(
+        &'a self,
+        bee: &'a crate::entity::passive::bee::BeeEntity,
+    ) -> Option<impl FnOnce() + 'a> {
+        let _save = self.dimension_data_save_lock.try_lock().ok()?;
+        let current = self.get_entity_by_id(bee.get_entity().entity_id)?;
+        if !std::ptr::addr_eq(current.as_ref(), bee) {
+            return None;
+        }
+        self.claim_entity_removal(bee, RemovalReason::Discarded)
+    }
+
+    /// Claim removal of the concrete entity before publishing its replacement.
+    /// Run the returned cleanup once world and inventory locks have been released.
+    fn claim_entity_removal<'a>(
+        &'a self,
+        entity: &'a dyn EntityBase,
+        reason: RemovalReason,
+    ) -> Option<impl FnOnce() + 'a> {
+        entity
+            .get_entity()
             .removal_reason
             .compare_exchange(None, Some(reason))
-            .is_err()
-        {
-            return false;
-        }
+            .ok()?;
+        Some(move || self.finish_entity_removal(entity, reason))
+    }
+
+    fn finish_entity_removal(&self, entity: &dyn EntityBase, reason: RemovalReason) {
+        let base_entity = entity.get_entity();
         entity.on_remove(reason);
         base_entity.removed.store(true, Ordering::Release);
 
@@ -5689,7 +5931,6 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .entity_removed(self, &name);
         }
-        true
     }
 
     fn retain_ticking_entities(&self, pos: Vector2<i32>, active: &ActiveChunks) -> bool {
@@ -5727,11 +5968,17 @@ impl World {
             .entity_registration
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut removed = false;
         self.entities.rcu(|current| {
             let mut entities = (**current).clone();
             entities.retain(|registered| registered.get_entity().entity_id != entity_id);
+            removed = entities.len() != current.len();
             entities
         });
+        if !removed {
+            // Chunk unload already detached the entity and captured its spawn state.
+            return;
+        }
         self.regions()
             .remove_member(entity.get_entity().region_member());
         let state = self.spawn_state.load_full();
@@ -5912,16 +6159,19 @@ impl World {
         chunks: &FxHashSet<ChunkPos>,
     ) {
         for (_, entity) in entities_to_remove {
+            // Debit the roster that lost the entity, even if a hive claimed its removal.
+            spawn_state.remove_entity(self, entity.as_ref());
             let base = entity.get_entity();
             if base
                 .removal_reason
                 .compare_exchange(None, Some(RemovalReason::UnloadedToChunk))
-                .is_ok()
+                .is_err()
             {
-                base.removed.store(true, Ordering::Release);
+                // The removal claimant owns tracker and mob cleanup.
+                continue;
             }
+            base.removed.store(true, Ordering::Release);
             self.entity_tracker.remove_entity(entity.as_ref(), self);
-            spawn_state.remove_entity(self, entity.as_ref());
             if let Some(mob) = entity.get_mob() {
                 mob.get_mob_entity().finish_removal(mob);
             }
@@ -6007,16 +6257,18 @@ impl World {
         if !self.is_in_build_limit(*position) {
             return Block::AIR.default_state.id;
         }
-        let replaced_block_state_id = self
-            .write_block_state_if(position, block_state_id, |_| true)
-            .unwrap_or(BlockChange {
+        let change = self
+            .write_block_state_if(position, block_state_id, flags, |_| true)
+            .unwrap_or(BlockStateChange {
+                rebuilt_input: false,
                 previous: Block::AIR.default_state.id,
                 outgoing_entity: None,
+                placed_entity: None,
             });
-        self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags)
+        self.on_block_state_set(position, change, block_state_id, flags)
     }
 
-    /// Defers block entity removal and shape updates until every summon cell is cleared.
+    /// Defers removal callbacks and shape updates until every summon cell is cleared.
     pub(crate) fn clear_summon_blocks(
         self: &Arc<Self>,
         cells: &[(BlockPos, BlockStateId)],
@@ -6025,26 +6277,91 @@ impl World {
         let mut ordered = cells.to_vec();
         ordered.sort_unstable_by_key(|(pos, _)| (pos.0.x, pos.0.y, pos.0.z));
         let air = BlockStateId::AIR;
-        let mut changes: Vec<(BlockPos, BlockChange)> = Vec::with_capacity(ordered.len());
+        let flags = BlockFlags::NOTIFY_LISTENERS;
+        let mut changes: Vec<(BlockPos, BlockStateChange, Option<SkullRecord>)> =
+            Vec::with_capacity(ordered.len());
         for (pos, expected) in ordered {
-            let Some(change) = self.write_block_state_if(&pos, air, |state| state == expected)
-            else {
+            let mut record = None;
+            let Some(change) = self.write_block_state(
+                &pos,
+                air,
+                flags,
+                BlockEntityWrite::IfChanged,
+                |state, chunk| {
+                    if state != expected {
+                        return false;
+                    }
+                    // Promote saved skulls before capturing their plugin data.
+                    if state.to_block().has_block_entity() {
+                        self.resolve_block_entity(chunk, &pos, state, BlockEntityMode::Existing);
+                        let raw = chunk
+                            .pending_block_entities
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .get(&pos)
+                            .filter(|nbt| SkullRecord::matches(nbt, pos))
+                            .cloned()
+                            .unwrap_or_default();
+                        let custom = self
+                            .custom_block_entity_data
+                            .get(&pos)
+                            .map(|data| data.clone());
+                        record = Some(SkullRecord { raw, custom });
+                    }
+                    true
+                },
+            ) else {
                 // No callbacks have run. Leave any intervening placement alone.
-                for (pos, change) in changes {
-                    self.write_block_state_if(&pos, change.previous, |state| state == air);
+                for (pos, change, record) in changes {
+                    let saved = change.outgoing_entity.zip(record).map(|(entity, record)| {
+                        let (nbt, custom) = record.restore(entity.as_ref());
+                        (entity, nbt, custom)
+                    });
+                    self.write_block_state(
+                        &pos,
+                        change.previous,
+                        flags,
+                        BlockEntityWrite::IfChanged,
+                        |state, chunk| {
+                            if state != air {
+                                return false;
+                            }
+                            // Reinstall the same skull under the section lock so no temporary
+                            // owner or placement notification escapes a failed summon.
+                            if let Some((entity, nbt, custom)) = saved {
+                                let mut pending = chunk
+                                    .pending_block_entities
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                pending.insert(pos, nbt);
+                                // The same Arc becomes live again. Identity alone cannot
+                                // invalidate a snapshot captured before the rollback.
+                                chunk
+                                    .block_entity_snapshot_revision
+                                    .fetch_add(1, Ordering::Release);
+                                if let Some(data) = custom {
+                                    self.custom_block_entity_data.insert(pos, data);
+                                }
+                                self.block_entities
+                                    .entry(pos.chunk_position())
+                                    .or_default()
+                                    .insert(pos, entity);
+                            }
+                            true
+                        },
+                    );
                 }
                 return false;
             };
-            changes.push((pos, change));
+            changes.push((pos, change, record));
         }
         // A shape update can run plugins that place a new block entity in a cleared cell.
-        let flags = BlockFlags::NOTIFY_LISTENERS;
-        for (pos, change) in changes {
+        for (pos, change, _) in changes {
             self.on_block_state_set(&pos, change, air, flags | BlockFlags::UPDATE_KNOWN_SHAPE);
         }
         for &(pos, previous) in cells {
             if previous != air && self.get_block_state_id_if_loaded(&pos) == Some(air) {
-                self.update_block_neighbors(&pos, previous, air, flags);
+                self.update_block_neighbors(&pos, previous, air, flags, None);
             }
         }
         true
@@ -6052,6 +6369,8 @@ impl World {
 
     /// `set_block_state`, but only when `condition` accepts the current state. The check and
     /// the write are atomic, so a block another task placed in between is never overwritten.
+    /// The condition runs under the section lock and, for incoming POIs, the POI
+    /// lock. It must not re-enter either one.
     /// Returns the replaced state, or `None` when nothing was written.
     pub fn set_block_state_if(
         self: &Arc<Self>,
@@ -6063,108 +6382,124 @@ impl World {
         if !self.is_in_build_limit(*position) {
             return None;
         }
-        let replaced_block_state_id =
-            self.write_block_state_if(position, block_state_id, condition)?;
-        Some(self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags))
+        let change = self.write_block_state_if(position, block_state_id, flags, condition)?;
+        Some(self.on_block_state_set(position, change, block_state_id, flags))
     }
 
-    /// Replaces the moving block at `position` with the state from `final_state` and removes its
-    /// block entity in the same chunk access. If the chunk unloads first, both stay saved and
-    /// the move finishes after the reload. Returns whether the block was replaced.
-    pub(crate) fn finish_moving_block(
+    /// Captures the owner before callbacks so delayed placement data cannot reach a successor.
+    pub(crate) fn place_block_state_if(
         self: &Arc<Self>,
         position: &BlockPos,
+        block_state_id: BlockStateId,
         flags: BlockFlags,
-        final_state: impl FnOnce() -> BlockStateId,
-    ) -> bool {
-        let is_moving = |id: BlockStateId| id.to_block() == &Block::MOVING_PISTON;
-        let Some(current) = self.get_block_state_id_if_loaded(position) else {
-            return false;
-        };
-        let state = is_moving(current).then(final_state);
-        // Only a broken save moves a moving block. Without a block change the write below
-        // would keep its entity.
-        if state.is_none_or(is_moving) {
-            self.remove_block_entity(position);
+        condition: impl FnOnce(BlockStateId) -> bool,
+    ) -> Option<BlockPlacement> {
+        if !self.is_in_build_limit(*position) {
+            return None;
         }
-        let Some(state) = state else {
-            return false;
-        };
-        self.set_block_state_if(position, state, flags, is_moving)
-            .is_some()
+        let change = self.write_block_state(
+            position,
+            block_state_id,
+            flags,
+            BlockEntityWrite::Ensure,
+            |state, _| condition(state),
+        )?;
+        let entity = change.placed_entity.clone();
+        let previous = self.on_block_state_set(position, change, block_state_id, flags);
+        Some(BlockPlacement { previous, entity })
     }
 
-    /// Writes the state into the loaded chunk
     fn write_block_state_if(
         &self,
         position: &BlockPos,
         block_state_id: BlockStateId,
+        flags: BlockFlags,
         condition: impl FnOnce(BlockStateId) -> bool,
-    ) -> Option<BlockChange> {
-        self.write_block_state_checked(position, block_state_id, condition, |_| true)
+    ) -> Option<BlockStateChange> {
+        self.write_block_state(
+            position,
+            block_state_id,
+            flags,
+            BlockEntityWrite::IfChanged,
+            |state, _| condition(state),
+        )
     }
 
-    fn write_block_state_checked(
+    /// Captures the entity for a new block before callbacks can replace it.
+    fn write_block_state(
         &self,
         position: &BlockPos,
         block_state_id: BlockStateId,
-        condition: impl FnOnce(BlockStateId) -> bool,
-        matches_heart: impl Fn(Option<&Arc<dyn BlockEntity>>) -> bool,
-    ) -> Option<BlockChange> {
+        flags: BlockFlags,
+        write: BlockEntityWrite,
+        condition: impl FnOnce(BlockStateId, &ChunkData) -> bool,
+    ) -> Option<BlockStateChange> {
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
-        self.level
+        // A new POI must not inherit a previous occupant's claims, even if its removal
+        // is still waiting to update the index. Take the POI lock before the chunk lock.
+        let lock_poi = || {
+            self.portal_poi
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let mut rebuilt_input = None;
+        let from_template = matches!(write, BlockEntityWrite::Template(_));
+        // Conditions and activation must not dispatch callbacks while the POI lock is held.
+        let incoming =
+            PoiType::from_state_id(block_state_id.as_u16()).map(|kind| (kind, lock_poi()));
+        let change = self
+            .level
             .read_chunk_sync(&chunk_coordinate, |chunk| {
                 let mut outgoing_entity = None;
+                let mut placed_entity = None;
                 let replaced_block_state_id = chunk.set_block_absolute_y_if(
                     relative.x as usize,
                     relative.y,
                     relative.z as usize,
                     block_state_id,
-                    |old| {
-                        if !condition(old) {
+                    |previous| {
+                        if !condition(previous, chunk) {
                             return false;
                         }
-                        let old_block = old.to_block();
-                        let new_block = block_state_id.to_block();
-                        // A later placement can install another entity of the same type
-                        // before the callbacks run. Claim the outgoing one with the write.
-                        if old_block != new_block
-                            && detach_before_callbacks(old_block, new_block)
-                            && !self
-                                .block_registry
-                                .get_pumpkin_block(new_block.id)
-                                .is_some_and(|block| {
-                                    block.should_changed_state_keep_block_entity(old_block)
-                                })
+                        let activate = !matches!(write, BlockEntityWrite::IfChanged);
+                        if let BlockEntityWrite::Template(nbt) = write {
+                            // Even an identical state may replace the inventory. Install the
+                            // record before activation and before any close listener can run.
+                            self.detach_block_entity(chunk, position);
+                            if let Some(nbt) = nbt {
+                                chunk
+                                    .pending_block_entities
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .insert(*position, nbt);
+                                chunk.mark_dirty(true);
+                            }
+                        } else if previous.to_block_id() != block_state_id.to_block_id()
+                            && block_entity_type_name(previous).is_some()
+                            && !should_changed_state_keep_block_entity(previous, block_state_id)
                         {
-                            let mut pending = chunk
-                                .pending_block_entities
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            let mut live = self.block_entities.get_mut(&chunk_coordinate);
-                            if !matches_heart(
-                                live.as_ref().and_then(|entities| entities.get(position)),
-                            ) {
-                                return false;
-                            }
-                            let saved = pending.remove(position);
-                            let removed =
-                                live.as_mut().and_then(|entities| entities.remove(position));
-                            if let Some(ref entity) = removed
-                                && entity.is_ticking()
+                            if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK)
+                                || previous.to_block() == &Block::BEACON
                             {
-                                self.untrack_ticking_block_entity(chunk_coordinate, position);
+                                outgoing_entity = self.resolve_block_entity(
+                                    chunk,
+                                    position,
+                                    previous,
+                                    BlockEntityMode::Existing,
+                                );
                             }
-                            drop(live);
-                            if removed.is_some() {
-                                self.block_entities
-                                    .remove_if(&chunk_coordinate, |_, entities| {
-                                        entities.is_empty()
-                                    });
-                            }
-                            outgoing_entity =
-                                removed.or_else(|| saved.as_ref().and_then(block_entity_from_nbt));
-                            self.custom_block_entity_data.remove(position);
+                            self.detach_block_entity(chunk, position);
+                        }
+                        if activate || previous != block_state_id {
+                            placed_entity = self.resolve_block_entity(
+                                chunk,
+                                position,
+                                block_state_id,
+                                BlockEntityMode::Activate {
+                                    from_template,
+                                    rebuilt_input: &mut rebuilt_input,
+                                },
+                            );
                         }
                         true
                     },
@@ -6173,55 +6508,53 @@ impl World {
                 if replaced_block_state_id != block_state_id && !chunk.is_dirty() {
                     chunk.mark_dirty(true);
                 }
-                Some(BlockChange {
+                Some(BlockStateChange {
+                    // A silent state write still owes readers the earlier removal.
+                    // Strict templates finalize their own comparator updates separately.
+                    rebuilt_input: match rebuilt_input {
+                        Some(RebuiltInput::PendingRemoval) => !from_template,
+                        Some(RebuiltInput::PairedChest) => flags.intersects(BlockFlags::NOTIFY_ALL),
+                        None => false,
+                    },
                     previous: replaced_block_state_id,
                     outgoing_entity,
+                    placed_entity,
                 })
             })
-            .flatten()
-    }
-
-    /// Everything `set_block_state` does after the chunk write: callbacks, neighbour updates,
-    /// client sync, POI and lighting.
-    fn update_poi(
-        &self,
-        position: &BlockPos,
-        old_state_id: BlockStateId,
-        new_state_id: BlockStateId,
-    ) {
-        let old = PoiType::from_state_id(old_state_id.as_u16());
-        let new = PoiType::from_state_id(new_state_id.as_u16());
-        if old == new {
-            return;
+            .flatten()?;
+        let old = PoiType::from_state_id(change.previous.as_u16());
+        if let Some((kind, mut poi)) = incoming {
+            if old != Some(kind) {
+                poi.remove(position);
+                poi.add_poi(*position, kind);
+            }
+        } else if old.is_some() {
+            let mut poi = lock_poi();
+            // A later placement can win the index lock before this removal.
+            if self
+                .get_block_state_id_if_loaded(position)
+                .is_some_and(|id| PoiType::from_state_id(id.as_u16()).is_none())
+            {
+                poi.remove(position);
+            }
         }
-        let mut poi = self
-            .portal_poi
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if old.is_some() {
-            poi.remove(position);
-        }
-        if let Some(poi_type) = new {
-            poi.add_poi(*position, poi_type);
-        }
+        Some(change)
     }
 
     fn on_block_state_set(
         self: &Arc<Self>,
         position: &BlockPos,
-        change: BlockChange,
+        change: BlockStateChange,
         mut block_state_id: BlockStateId,
         flags: BlockFlags,
     ) -> BlockStateId {
         let replaced_block_state_id = change.previous;
-        if change
-            .outgoing_entity
-            .as_deref()
-            .is_some_and(MovingBlocks::is_moving_block)
-        {
-            self.moving_blocks.untrack(position);
-        }
         if !flags.contains(BlockFlags::FORCE_STATE) && replaced_block_state_id == block_state_id {
+            if change.rebuilt_input
+                && let Some(entity) = &change.placed_entity
+            {
+                self.refresh_rebuilt_input(entity);
+            }
             return block_state_id;
         }
 
@@ -6240,13 +6573,24 @@ impl World {
                 return replaced_block_state_id;
             };
             if current.to_block() != new_block
-                || (new_block.has_block_entity() && self.get_block_entity(position).is_some())
+                || (block_entity_type_name(current).is_some()
+                    && !self.matches_block_entity_owner(
+                        position,
+                        current,
+                        change.placed_entity.as_ref(),
+                    ))
             {
                 // The nested write only saw the intermediate state, not the departing block entity.
                 if flags.contains(BlockFlags::NOTIFY_LISTENERS) {
                     self.send_block_updated(position, replaced_block_state_id, current);
                 }
-                self.update_block_neighbors(position, replaced_block_state_id, current, flags);
+                self.update_block_neighbors(
+                    position,
+                    replaced_block_state_id,
+                    current,
+                    flags,
+                    None,
+                );
                 self.update_block_lighting(position, replaced_block_state_id, current);
                 if flags.contains(BlockFlags::NOTIFY_NEIGHBORS) || block_moved {
                     self.update_neighbour_for_output_signal(position, old_block);
@@ -6255,17 +6599,6 @@ impl World {
             }
             // A same-block update skips placement, so finish it with the latest state.
             block_state_id = current;
-        }
-        if is_new_block
-            && old_block.has_block_entity()
-            && !detach_before_callbacks(old_block, new_block)
-            && let Some(entity) = self.get_block_entity(position)
-        {
-            if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
-                entity.pre_remove_side_effects(self, replaced_block_state_id);
-                entity.on_block_replaced(self, position);
-            }
-            self.remove_block_entity(position);
         }
 
         if is_new_block && (flags.contains(BlockFlags::NOTIFY_NEIGHBORS) || block_moved) {
@@ -6279,23 +6612,16 @@ impl World {
             );
         }
 
-        if !flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK)
-            && replaced_block_state_id != block_state_id
+        if replaced_block_state_id != block_state_id
+            && !flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK)
         {
             self.on_block_placed(
                 position,
                 new_block,
-                block_state_id,
+                change.placed_entity.as_ref(),
                 replaced_block_state_id,
                 block_moved,
             );
-        } else if is_new_block
-            && new_block.has_block_entity()
-            && self.get_block_entity(position).is_none()
-            && let Some(entity) =
-                crate::block::entities::create_block_entity_for_state(block_state_id, *position)
-        {
-            self.add_block_entity(entity);
         }
 
         if !is_new_block && new_block == &Block::CREAKING_HEART {
@@ -6311,8 +6637,20 @@ impl World {
                 self.send_block_updated(position, replaced_block_state_id, block_state_id);
             }
 
-            self.update_block_neighbors(position, replaced_block_state_id, block_state_id, flags);
-            self.update_poi(position, replaced_block_state_id, block_state_id);
+            self.update_block_neighbors(
+                position,
+                replaced_block_state_id,
+                block_state_id,
+                flags,
+                change.placed_entity.as_ref().filter(|_| {
+                    change.rebuilt_input
+                        && (!is_new_block
+                            || should_changed_state_keep_block_entity(
+                                replaced_block_state_id,
+                                block_state_id,
+                            ))
+                }),
+            );
         }
 
         self.update_block_lighting(position, replaced_block_state_id, block_state_id);
@@ -6337,22 +6675,24 @@ impl World {
     }
 
     /// Runs the placed callbacks for a block and its fluid, like vanilla `BlockState.onPlace`.
-    pub(crate) fn on_block_placed(
+    fn on_block_placed(
         self: &Arc<Self>,
         position: &BlockPos,
         new_block: &Block,
-        block_state_id: BlockStateId,
+        placed_entity: Option<&Arc<dyn BlockEntity>>,
         replaced_block_state_id: BlockStateId,
         moved: bool,
     ) {
-        self.block_registry.on_placed(
+        let Some(block_state_id) = self.block_registry.on_placed(
             self,
             new_block,
-            block_state_id,
+            placed_entity,
             position,
             replaced_block_state_id,
             moved,
-        );
+        ) else {
+            return;
+        };
         if new_block == replaced_block_state_id.to_block() {
             return;
         }
@@ -6431,6 +6771,7 @@ impl World {
         cause: Option<&Arc<Player>>,
         breaker: Option<&dyn EntityBase>,
         mining: bool,
+        owner: &mut Option<Arc<dyn BlockEntity>>,
     ) -> Option<&'static BlockState> {
         // Both tool and projectile shattering must wait for the break veto.
         let broken_block_state =
@@ -6440,7 +6781,9 @@ impl World {
                 broken_block_state,
                 cause,
                 breaker,
+                owner,
             )?;
+
         // Block.playerWillDestroy runs after the break veto and before removal.
         if let Some(player) = cause.filter(|_| mining) {
             self.emit_game_event_with_context(
@@ -6457,15 +6800,15 @@ impl World {
         Some(broken_block_state)
     }
 
-    fn break_block_inner(
+    fn prepare_block_break(
         self: &Arc<Self>,
         position: &BlockPos,
-        cause: Option<&Arc<Player>>,
-        flags: BlockFlags,
         expected: Option<BlockStateId>,
+        cause: Option<&Arc<Player>>,
+        flags: &mut BlockFlags,
         breaker: Option<&dyn EntityBase>,
-        mining_tool: Option<&ItemStack>,
-    ) -> Option<BlockStateId> {
+        mining: bool,
+    ) -> Option<PreparedBlockBreak> {
         if self.reject_protected_break(cause, position) {
             return None;
         }
@@ -6475,160 +6818,172 @@ impl World {
             return None;
         }
 
-        let mut flags = flags;
+        let mut owner = if broken_block == &Block::CREAKING_HEART {
+            self.get_block_entity(position)
+        } else {
+            self.get_existing_block_entity(position)
+        };
         let state_id = broken_block_state.id;
-        let (experience, heart) =
-            self.fire_block_break_event(position, broken_block, state_id, cause, &mut flags)?;
-        let state = self.will_destroy(
+        let initial_creative = cause.is_some_and(|player| player.is_creative());
+        let initial_hive_drop = initial_creative
+            && BeehiveBlock::creative_drop_from_owner(
+                self,
+                broken_block,
+                state_id,
+                owner.as_deref(),
+            )
+            .is_some();
+        if flags.contains(BlockFlags::SKIP_DROPS)
+            && initial_creative
+            && (owner
+                .as_deref()
+                .is_some_and(BlockEntity::drops_for_creative_player)
+                || initial_hive_drop)
+        {
+            flags.remove(BlockFlags::SKIP_DROPS);
+        }
+
+        let experience = self.fire_block_break_event(
+            position,
+            broken_block,
+            state_id,
+            cause,
+            owner.as_deref(),
+            flags,
+        )?;
+        let broken_block_state = self.will_destroy(
             position,
             broken_block_state,
             cause,
             breaker,
+            mining,
+            &mut owner,
+        )?;
+        if BeehiveBlock::is_hive(broken_block)
+            && cause.is_some_and(|player| player.is_creative() != initial_creative)
+        {
+            return None;
+        }
+        Some(PreparedBlockBreak {
+            state_id,
+            state: broken_block_state,
+            owner,
+            experience,
+            initial_creative,
+            initial_hive_drop,
+        })
+    }
+
+    fn break_block_inner(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        cause: Option<&Arc<Player>>,
+        mut flags: BlockFlags,
+        expected: Option<BlockStateId>,
+        breaker: Option<&dyn EntityBase>,
+        mining_tool: Option<&ItemStack>,
+    ) -> Option<BlockStateId> {
+        let PreparedBlockBreak {
+            state_id,
+            state: broken_block_state,
+            owner,
+            experience,
+            initial_creative,
+            initial_hive_drop,
+        } = self.prepare_block_break(
+            position,
+            expected,
+            cause,
+            &mut flags,
+            breaker,
             mining_tool.is_some(),
         )?;
-        let infested = broken_block.id.host_by_infested().is_some();
+        let broken_block = state_id.to_block();
         let tool = mining_tool
             .cloned()
             .or_else(|| cause.map(|player| player.inventory().held_item()));
         let drops = !flags.contains(BlockFlags::SKIP_DROPS);
-        let release = infested && drops && !cause.is_some_and(|player| player.is_creative());
-        let params =
-            self.break_loot_params(position, state, tool.clone(), breaker, cause.is_some());
-        let player = cause.filter(|player| !player.is_creative());
-        let evacuating_player = player.filter(|_| {
-            tool.as_ref()
-                .is_some_and(|tool| BeehiveBlock::releases_bees_when_mined(broken_block, tool))
-        });
-        let source = breaker.filter(|_| drops);
-        if !BeehiveBlock::evacuate_for_drop(self, position, state_id, source, evacuating_player) {
-            return None;
-        }
-        // Level.destroyBlock rolls against the live block. Player mining rolls after removal.
-        let guarded_pot = broken_block == &Block::DECORATED_POT && expected.is_some();
-        let rolled = ((infested || guarded_pot) && cause.is_none() && drops)
-            .then(|| crate::block::roll_loot(self, broken_block, &params));
-        let block_entity = player
-            .filter(|_| broken_block != &Block::CREAKING_HEART && broken_block.has_block_entity())
-            .and_then(|player| {
-                self.get_block_entity(position)
-                    .map(|entity| (player, entity))
-            });
-        // Publish the removal before a drop listener can refill a hive or replace the air.
-        let removed = if broken_block == &Block::CREAKING_HEART {
-            Some(self.remove_creaking_heart(position, state_id, flags, heart.as_ref(), |entity| {
-                if let Some(player) = cause {
-                    crate::block::blocks::creaking_heart::CreakingHeartBlock::player_will_destroy(
-                        self, position, entity, player, experience,
-                    );
-                }
-            })?)
-        } else if infested || evacuating_player.is_some() {
-            Some(self.remove_block_before_loot(position, state.id, flags)?)
+        let hive_removal = BeehiveBlock::prepare_removal(
+            self,
+            position,
+            state_id,
+            owner.as_ref(),
+            breaker.filter(|_| drops),
+            cause.filter(|_| !initial_creative).zip(tool.as_ref()),
+        )?;
+        let creative = cause.is_some_and(|player| player.is_creative());
+        let creative_beehive_drop = if creative {
+            BeehiveBlock::creative_drop_from_owner(self, broken_block, state_id, owner.as_deref())
         } else {
             None
         };
-        let committed = if expected.is_some() && removed.is_none() {
-            let replacement = Fluid::fluid_state_of(state.id).1.block_state_id;
-            let previous = self.write_block_state_if(position, replacement, |id| id == state.id)?;
-            Some((previous, replacement))
-        } else {
-            None
-        };
-
-        let creative_beehive_drop = if drops && cause.is_some_and(|player| player.is_creative()) {
-            BeehiveBlock::creative_drop_stack(self, position, broken_block, state.id)
-        } else {
-            None
-        };
-        let pending = (removed.is_none() && committed.is_none()).then_some(state.id);
-        let outgoing = committed
-            .as_ref()
-            .and_then(|(change, _)| change.outgoing_entity.as_deref());
-        if drops
-            && creative_beehive_drop.is_none()
-            && !self.drop_break_loot(position, broken_block, &params, rolled, pending, outgoing)
+        // A listener can admit or release bees without replacing the hive. Recheck
+        // the original eligibility under the reservation before applying its drop decision.
+        if (creative != initial_creative && BeehiveBlock::is_hive(broken_block))
+            || (creative && creative_beehive_drop.is_some() != initial_hive_drop)
         {
             return None;
         }
-
-        let (broken_state_id, new_state_id) =
-            removed.unwrap_or_else(|| self.replace_broken_block_state(position, flags, committed));
-        if let Some(stack) = creative_beehive_drop {
-            self.drop_creative_hive(position, stack);
-        }
-        if release {
-            let spawn_tool = tool.as_ref().unwrap_or(ItemStack::EMPTY);
-            InfestedBlock::spawn_after_break(self, position, spawn_tool);
-        }
-        if let Some((player, entity)) = block_entity
-            && let Some(tool) = tool
-        {
-            entity.on_player_destroyed(self, broken_state_id, player, &tool);
-        }
-        self.notify_block_broken(position, broken_state_id, new_state_id, cause);
-        Some(broken_state_id)
-    }
-
-    fn drop_creative_hive(self: &Arc<Self>, position: &BlockPos, stack: ItemStack) {
-        // The stack already owns the outgoing hive's components.
-        for item in crate::block::fire_block_drop_event(self, position, vec![stack]) {
-            self.spawn_item_at(position.to_f64(), item);
-        }
-    }
-
-    fn break_loot_params<'a>(
-        &'a self,
-        position: &BlockPos,
-        broken_block_state: &'static BlockState,
-        tool: Option<ItemStack>,
-        breaker: Option<&'a dyn EntityBase>,
-        player_break: bool,
-    ) -> loot::LootContextParameters<'a> {
-        loot::LootContextParameters {
+        let creative_beehive_drop = creative_beehive_drop.filter(|_| drops);
+        let release = broken_block.id.host_by_infested().is_some() && drops && !creative;
+        let params = loot::LootContextParameters {
             world: Some(self),
-            tool: tool.filter(|item| !item.is_empty()),
+            tool: tool.clone().filter(|item| !item.is_empty()),
             block_state: Some(broken_block_state),
             position: Some(if breaker.is_some() {
                 position.to_centered_f64()
             } else {
                 position.to_f64()
             }),
+            broken_block: Some(loot::BrokenBlock {
+                position: *position,
+                entity: owner.clone(),
+            }),
             this_entity: breaker,
-            killed_by_player: Some(player_break),
+            killed_by_player: Some(cause.is_some()),
             ..Default::default()
-        }
-    }
-
-    /// Drops the broken block's loot. Returns `false` when a drop listener replaced the block
-    /// still `pending` removal, which stops the break; a moved player still loses the block,
-    /// or it could be mined again.
-    // TODO: vanilla removes the block before `playerDestroy` drops its loot.
-    fn drop_break_loot(
-        self: &Arc<Self>,
-        position: &BlockPos,
-        broken_block: &'static Block,
-        params: &loot::LootContextParameters,
-        rolled: Option<Vec<ItemStack>>,
-        pending: Option<BlockStateId>,
-        outgoing: Option<&dyn BlockEntity>,
-    ) -> bool {
-        let items = rolled.unwrap_or_else(|| crate::block::roll_loot(self, broken_block, params));
-        if broken_block == &Block::DECORATED_POT && outgoing.is_some() {
-            // The committed write already detached the pot that owns the decorations.
-            for stack in crate::block::finish_loot_with_entity(
-                self,
-                broken_block,
-                position,
-                params.tool.as_ref(),
-                items,
-                outgoing,
-            ) {
-                self.drop_stack(position, stack);
+        };
+        let (broken_state_id, new_state_id) = if broken_block == &Block::CREAKING_HEART {
+            let removed = self.remove_creaking_heart(position, state_id, flags, owner.as_ref(), |entity| {
+                if let Some(player) = cause {
+                    crate::block::blocks::creaking_heart::CreakingHeartBlock::player_will_destroy(
+                        self, position, entity, player, experience,
+                    );
+                }
+            })?;
+            if drops {
+                let items = crate::block::roll_loot(self, broken_block, position, &params);
+                crate::block::drop_rolled_loot(self, broken_block, position, true, &params, items);
             }
+            removed
         } else {
-            crate::block::drop_rolled_loot(self, broken_block, position, true, params, items);
+            self.replace_broken_block_state(
+                position,
+                broken_block_state.id,
+                flags,
+                drops && creative_beehive_drop.is_none(),
+                cause.is_some(),
+                &params,
+            )?
+        };
+        drop(hive_removal);
+        if let Some(stack) = creative_beehive_drop {
+            for item in crate::block::fire_block_drop_event(self, position, vec![stack]) {
+                self.spawn_item_at(position.to_f64(), item);
+            }
         }
-        pending.is_none_or(|state| self.get_block_state_id(position) == state)
+        if release {
+            let spawn_tool = tool.as_ref().unwrap_or(ItemStack::EMPTY);
+            InfestedBlock::spawn_after_break(self, position, spawn_tool);
+        }
+        if let Some(player) = cause.filter(|player| !player.is_creative())
+            && let Some(entity) = owner
+            && let Some(tool) = tool
+        {
+            entity.on_player_destroyed(self, broken_state_id, player, &tool);
+        }
+        self.notify_block_broken(position, broken_state_id, new_state_id, cause);
+        Some(broken_state_id)
     }
 
     pub(crate) fn remove_creaking_heart(
@@ -6640,16 +6995,9 @@ impl World {
         on_removed: impl FnOnce(&dyn BlockEntity),
     ) -> Option<(BlockStateId, BlockStateId)> {
         let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
-        let change = self.write_block_state_checked(
-            position,
-            replacement,
-            |id| id == expected,
-            |live| match (heart, live) {
-                (Some(expected), Some(current)) => Arc::ptr_eq(expected, current),
-                (None, None) => true,
-                _ => false,
-            },
-        )?;
+        let change = self.write_block_state_if(position, replacement, flags, |id| {
+            id == expected && self.matches_block_entity_owner(position, id, heart)
+        })?;
         // A death or drop listener can place a new heart, even with the same state.
         if let Some(entity) = change.outgoing_entity.as_deref() {
             on_removed(entity);
@@ -6660,38 +7008,49 @@ impl World {
         ))
     }
 
-    fn remove_block_before_loot(
+    fn replace_broken_block_state(
         self: &Arc<Self>,
         position: &BlockPos,
         expected: BlockStateId,
         flags: BlockFlags,
+        drops: bool,
+        player_break: bool,
+        params: &loot::LootContextParameters,
     ) -> Option<(BlockStateId, BlockStateId)> {
+        let block = Block::from_state_id(expected);
+        let owner = params.block_entity();
+        // Level.destroyBlock rolls against the live block. Player mining rolls after removal.
+        let rolled = (drops && !player_break)
+            .then(|| crate::block::roll_loot(self, block, position, params));
         let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
-        let previous =
-            self.set_block_state_if(position, replacement, flags, |id| id == expected)?;
-        Some((previous, replacement))
-    }
-
-    fn replace_broken_block_state(
-        self: &Arc<Self>,
-        position: &BlockPos,
-        flags: BlockFlags,
-        committed: Option<(BlockChange, BlockStateId)>,
-    ) -> (BlockStateId, BlockStateId) {
-        if let Some((previous, replacement)) = committed {
-            return (
-                self.on_block_state_set(position, previous, replacement, flags),
-                replacement,
-            );
+        let change = self.write_block_state_if(position, replacement, flags, |state| {
+            state == expected && self.matches_block_entity_owner(position, state, owner.as_ref())
+        })?;
+        // Infested blocks must publish removal before drop listeners can replace the air.
+        let effects_first = player_break || block.id.host_by_infested().is_some();
+        let drop_loot = || {
+            if drops {
+                let items = rolled
+                    .unwrap_or_else(|| crate::block::roll_loot(self, block, position, params));
+                crate::block::drop_rolled_loot(self, block, position, true, params, items);
+            }
+        };
+        let notify = drops && flags.contains(BlockFlags::NOTIFY_LISTENERS);
+        let previous = if effects_first {
+            let previous = self.on_block_state_set(position, change, replacement, flags);
+            drop_loot();
+            previous
+        } else {
+            if notify {
+                self.queue_current_block(position);
+            }
+            drop_loot();
+            self.on_block_state_set(position, change, replacement, flags)
+        };
+        if notify {
+            self.queue_current_block(position);
         }
-        // Level.destroyBlock: the fluid's legacy block, air when empty.
-        let replacement = Fluid::fluid_state_of(self.get_block_state_id(position))
-            .1
-            .block_state_id;
-        (
-            self.set_block_state(position, replacement, flags),
-            replacement,
-        )
+        Some((previous, replacement))
     }
 
     fn fire_block_break_event(
@@ -6700,29 +7059,9 @@ impl World {
         broken_block: &'static Block,
         state: BlockStateId,
         cause: Option<&Arc<Player>>,
+        owner: Option<&dyn BlockEntity>,
         flags: &mut BlockFlags,
-    ) -> Option<(u32, Option<Arc<dyn BlockEntity>>)> {
-        let heart = if broken_block == &Block::CREAKING_HEART {
-            match self.get_block_entity_if_chunk_loaded(position) {
-                BlockEntityLookup::Loaded(heart) => heart,
-                BlockEntityLookup::Unloaded => return None,
-            }
-        } else {
-            None
-        };
-        let original_pot = (broken_block == &Block::DECORATED_POT && cause.is_none())
-            .then(|| self.get_block_entity(position))
-            .flatten();
-        if flags.contains(BlockFlags::SKIP_DROPS)
-            && cause.is_some_and(|p| p.gamemode.load() == pumpkin_util::GameMode::Creative)
-            && (self
-                .get_block_entity(position)
-                .is_some_and(|entity| entity.drops_for_creative_player())
-                || BeehiveBlock::creative_drop_stack(self, position, broken_block, state).is_some())
-        {
-            flags.remove(BlockFlags::SKIP_DROPS);
-        }
-
+    ) -> Option<u32> {
         let mut event = BlockBreakEvent::new(
             self.clone(),
             cause.cloned(),
@@ -6743,10 +7082,10 @@ impl World {
         // handlers may also replace the block or move the player
         if event.cancelled
             || self.get_block_state_id(position) != state
-            || original_pot.is_some_and(|original| {
+            || owner.is_some_and(|original| {
                 !self
                     .get_live_block_entity(position)
-                    .is_some_and(|live| Arc::ptr_eq(&original, &live))
+                    .is_some_and(|live| std::ptr::addr_eq(original, live.as_ref()))
             })
             || cause.is_some_and(|player| !Arc::ptr_eq(&player.world(), self))
         {
@@ -6757,7 +7096,7 @@ impl World {
         } else {
             flags.insert(BlockFlags::SKIP_DROPS);
         }
-        Some((event.exp, heart))
+        Some(event.exp)
     }
 
     fn destroy_particles_event(block: &Block) -> WorldEvent {
@@ -6838,7 +7177,7 @@ impl World {
         let mut items = crate::world::loot::generate_loot_from_handle(&loot_table, seed, &params);
         let tool_for_components = params.tool.as_ref();
         if !items.is_empty()
-            && let Some(block_entity) = self.get_block_entity(position)
+            && let Some(block_entity) = params.block_entity()
         {
             for stack in &mut items {
                 if block_entity.is_loot_item(block, stack) {
@@ -6871,32 +7210,32 @@ impl World {
         let spawn_tool = (infested && claims_drops)
             .then(|| tool.clone().unwrap_or_else(|| ItemStack::EMPTY.clone()));
 
+        let owner = self.get_existing_block_entity(position);
+        let Some(_hive_removal) = HiveReservation::reserve(owner.as_deref()) else {
+            return false;
+        };
         let params = loot::LootContextParameters {
             world: Some(self),
             tool: tool.filter(|item| !item.is_empty()),
+            broken_block: Some(loot::BrokenBlock {
+                position: *position,
+                entity: owner.clone(),
+            }),
             block_state: Some(broken_block_state),
             position: Some(position.to_f64()),
             ..Default::default()
         };
-        let items = claims_drops.then(|| crate::block::roll_loot(self, broken_block, &params));
         flags.insert(BlockFlags::SKIP_DROPS);
-        let removed = if infested {
-            let Some(change) =
-                self.remove_block_before_loot(position, broken_block_state.id, flags)
-            else {
-                return false;
-            };
-            Some(change)
-        } else {
-            None
+        let Some((broken_state_id, new_state_id)) = self.replace_broken_block_state(
+            position,
+            broken_block_state.id,
+            flags,
+            claims_drops,
+            false,
+            &params,
+        ) else {
+            return false;
         };
-
-        if let Some(items) = items {
-            crate::block::drop_rolled_loot(self, broken_block, position, true, &params, items);
-        }
-
-        let (broken_state_id, new_state_id) =
-            removed.unwrap_or_else(|| self.replace_broken_block_state(position, flags, None));
         if let Some(spawn_tool) = spawn_tool {
             InfestedBlock::spawn_after_break(self, position, &spawn_tool);
         }
@@ -6963,8 +7302,12 @@ impl World {
     pub fn close_container_screens_at(&self, position: &BlockPos) {
         let players = self.players.load();
         for player in players.iter() {
-            if player.open_container_pos.load() == Some(*position) {
-                player.close_handled_screen();
+            if player
+                .open_container_pos
+                .load()
+                .is_some_and(|open| open.manhattan_distance(*position) <= 1)
+            {
+                player.try_close_replaced_container(*position);
             }
         }
     }
@@ -7182,6 +7525,55 @@ impl World {
         snapshot
     }
 
+    fn for_each_comparator(&self, pos: &BlockPos, mut notify: impl FnMut(&BlockPos)) {
+        for direction in BlockDirection::horizontal() {
+            let mut relative_pos = pos.offset(direction.to_offset());
+            if self.is_loaded(&relative_pos) {
+                let state = self.get_block_state(&relative_pos);
+                if state.id.to_block() == &Block::COMPARATOR {
+                    notify(&relative_pos);
+                } else if state.is_solid_block() {
+                    relative_pos = relative_pos.offset(direction.to_offset());
+                    if self.is_loaded(&relative_pos) {
+                        let second_state = self.get_block_state(&relative_pos);
+                        if second_state.id.to_block() == &Block::COMPARATOR {
+                            notify(&relative_pos);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn connected_chest(&self, position: &BlockPos, state: BlockStateId) -> Option<BlockPos> {
+        if !matches!(
+            block_entity_type_name(state),
+            Some("chest" | "trapped_chest")
+        ) {
+            return None;
+        }
+        crate::block::blocks::chests::connected_half(
+            self,
+            state.to_block(),
+            position,
+            pumpkin_data::block_properties::ChestLikeProperties::from_state_id(state),
+        )
+    }
+
+    fn for_each_input_comparator(
+        &self,
+        position: &BlockPos,
+        state: BlockStateId,
+        notify: impl Fn(&BlockPos),
+    ) {
+        self.for_each_comparator(position, &notify);
+        // Both halves expose the combined inventory to comparators.
+        if let Some(other) = self.connected_chest(position, state) {
+            self.for_each_comparator(&other, notify);
+        }
+    }
+
+    /// Sends output-signal updates for block entities changed this tick, in list order.
     /// Sends output-signal updates and persists dirty block entities changed this tick.
     fn flush_block_entities(self: &Arc<Self>, mut entities: Vec<Arc<dyn BlockEntity>>) {
         // A comparator callback can dirty another entity during this pass.
@@ -7194,7 +7586,13 @@ impl World {
             let pos = be.get_position();
             // The chunk may have unloaded since the entity was collected.
             if let Some(state_id) = self.get_block_state_id_if_loaded(&pos) {
-                self.update_neighbour_for_output_signal(&pos, state_id.to_block());
+                block_update::updater::update_comparators(
+                    self,
+                    pos,
+                    None,
+                    state_id.to_block().id,
+                    || Some(be),
+                );
             }
         }
         entities.retain(|be| be.is_dirty());
@@ -7241,7 +7639,17 @@ impl World {
         pos: BlockPos,
         tag: &NbtCompound,
     ) -> Option<bool> {
-        let existing = self.get_block_entity(&pos)?;
+        self.load_nbt_into_block_entity(&self.get_block_entity(&pos)?, tag)
+    }
+
+    fn load_nbt_into_block_entity(
+        self: &Arc<Self>,
+        existing: &Arc<dyn BlockEntity>,
+        tag: &NbtCompound,
+    ) -> Option<bool> {
+        use crate::block::blocks::command::CommandBlock;
+
+        let pos = existing.get_position();
         let mut before = NbtCompound::new();
         existing.write_nbt(&mut before);
 
@@ -7250,6 +7658,7 @@ impl World {
         load_nbt.put_int("x", pos.0.x);
         load_nbt.put_int("y", pos.0.y);
         load_nbt.put_int("z", pos.0.z);
+        let mut auto_tick = None;
         // A beacon menu holds the live data delegate across /data edits.
         let reloaded = if let Some(beacon) = existing.as_any().downcast_ref::<BeaconBlockEntity>() {
             beacon.load_additional(&load_nbt);
@@ -7261,9 +7670,8 @@ impl World {
             // A running command can edit its own block and still has to report its result.
             let was_auto = command.auto.load(Ordering::Relaxed);
             command.load_additional(&load_nbt);
-            crate::block::blocks::command::CommandBlock::schedule_auto_if_needed(
-                self, command, &pos, was_auto,
-            );
+            // Capture the condition now, but only queue the tick for an accepted owner.
+            auto_tick = CommandBlock::prepare_auto_tick(self, command, &pos, was_auto);
             existing.clone()
         } else {
             if let Some(pot) = existing.as_any().downcast_ref::<DecoratedPotBlockEntity>() {
@@ -7277,11 +7685,16 @@ impl World {
         let changed = before != after;
 
         reloaded.set_world(Arc::downgrade(self));
-        self.add_block_entity(reloaded.clone());
-        let mut full_nbt = NbtCompound::new();
-        reloaded.write_internal(&mut full_nbt);
-        self.add_block_entity_nbt(pos, &full_nbt);
+        if !self.replace_block_entity_before_updates(existing, reloaded.clone()) {
+            return None;
+        }
+        if !self.is_registered_block_entity(&reloaded) {
+            return Some(changed);
+        }
 
+        if let Some(block) = auto_tick {
+            CommandBlock::enqueue_tick(self, block, pos);
+        }
         reloaded.on_nbt_loaded(self, Some(existing.as_ref()));
         if changed {
             reloaded.set_changed(self);
@@ -7289,7 +7702,7 @@ impl World {
         let current_state_id = self.get_block_state_id(&pos);
         self.send_block_updated(&pos, current_state_id, current_state_id);
         if current_state_id.has_analog_output_signal() {
-            self.update_neighbour_for_output_signal(&pos, Block::from_state_id(current_state_id));
+            self.notify_input_comparators(&pos, Some(&reloaded));
         }
 
         Some(changed)
@@ -7314,13 +7727,14 @@ impl World {
         };
         state_id = input.overwrite_defined_properties(state_id);
 
-        let replaced_state_id = self.set_block_state(pos, state_id, flags);
-        let nbt_affected = input
-            .nbt
-            .as_ref()
-            .is_some_and(|tag| self.load_block_entity_nbt(*pos, tag) == Some(true));
-
-        replaced_state_id != state_id || nbt_affected
+        let Some(placement) = self.place_block_state_if(pos, state_id, flags, |_| true) else {
+            return false;
+        };
+        let changed = placement
+            .entity
+            .zip(input.nbt.as_ref())
+            .and_then(|(owner, tag)| self.load_nbt_into_block_entity(&owner, tag));
+        placement.previous != state_id || changed == Some(true)
     }
 
     /// The saved NBT of the block entity at the position, if any.
@@ -7345,6 +7759,12 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(block_pos)
             .cloned()
+    }
+
+    fn registered_world(&self) -> Option<Arc<Self>> {
+        self.weak_self()?
+            .upgrade()
+            .filter(|world| std::ptr::eq(self, world.as_ref()))
     }
 
     fn weak_self(&self) -> Option<Weak<Self>> {
@@ -7402,113 +7822,218 @@ impl World {
         });
     }
 
-    pub(crate) fn get_block_entity_if_chunk_loaded(&self, pos: &BlockPos) -> BlockEntityLookup {
-        use pumpkin_data::block_properties::CreakingHeartLikeProperties;
+    pub fn get_block_entity(&self, block_pos: &BlockPos) -> Option<Arc<dyn BlockEntity>> {
+        match self.get_block_entity_if_chunk_loaded(block_pos) {
+            BlockEntityLookup::Unloaded => None,
+            BlockEntityLookup::Loaded(entity) => entity,
+        }
+    }
 
-        if !self.is_in_build_limit(*pos) {
-            // No chunk load can provide a block entity outside the world.
+    /// Distinguishes an unavailable chunk from a loaded position without a block entity.
+    pub(crate) fn get_block_entity_if_chunk_loaded(
+        &self,
+        block_pos: &BlockPos,
+    ) -> BlockEntityLookup {
+        let mut rebuilt_input = None;
+        let result = self.lookup_block_entity(
+            block_pos,
+            BlockEntityMode::Immediate {
+                rebuilt_input: &mut rebuilt_input,
+            },
+        );
+        // Dispatch only after releasing the chunk locks.
+        if rebuilt_input.is_some()
+            && let BlockEntityLookup::Loaded(Some(entity)) = &result
+        {
+            self.refresh_rebuilt_input(entity);
+            // Physics or loot callbacks can replace the rebuilt entity before lookup returns.
+            if !self.is_registered_block_entity(entity) {
+                return BlockEntityLookup::Loaded(
+                    self.get_existing_block_entity(block_pos).filter(|current| {
+                        current.resource_location() == entity.resource_location()
+                    }),
+                );
+            }
+        }
+        result
+    }
+
+    // The menu must finish the player's loot roll before refreshing a rebuilt pair.
+    pub(crate) fn chest_for_menu(
+        &self,
+        pos: &BlockPos,
+        rebuilt: &mut Option<RebuiltInput>,
+    ) -> Option<Arc<dyn BlockEntity>> {
+        match self.lookup_block_entity(
+            pos,
+            BlockEntityMode::Immediate {
+                rebuilt_input: rebuilt,
+            },
+        ) {
+            BlockEntityLookup::Loaded(entity) => entity,
+            BlockEntityLookup::Unloaded => None,
+        }
+    }
+
+    /// Gets the live or saved entity without creating a default for a missing record.
+    pub fn get_existing_block_entity(&self, block_pos: &BlockPos) -> Option<Arc<dyn BlockEntity>> {
+        match self.lookup_block_entity(block_pos, BlockEntityMode::Existing) {
+            BlockEntityLookup::Unloaded => None,
+            BlockEntityLookup::Loaded(entity) => entity,
+        }
+    }
+
+    fn lookup_block_entity(
+        &self,
+        block_pos: &BlockPos,
+        mode: BlockEntityMode<'_>,
+    ) -> BlockEntityLookup {
+        if !self.is_in_build_limit(*block_pos) {
             return BlockEntityLookup::Loaded(None);
         }
-        let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
+        let chunk_pos = block_pos.chunk_position();
         self.level
             .read_chunk_sync(&chunk_pos, |chunk| {
-                let state = chunk.section.get_block_absolute_y(
-                    relative.x as usize,
-                    relative.y,
-                    relative.z as usize,
-                )?;
-                if !state.to_block().has_block_entity() {
-                    return None;
-                }
-                self.promote_block_entity(chunk, pos).or_else(|| {
-                    // A legacy protector can load a generated heart before chunk activation.
-                    if state.to_block() != &Block::CREAKING_HEART
-                        || !CreakingHeartLikeProperties::from_state_id(state).natural
-                        || chunk
-                            .pending_block_entities
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .contains_key(pos)
-                    {
-                        return None;
-                    }
-                    crate::block::entities::creaking_heart::recover_generated_hearts(chunk);
-                    self.promote_block_entity(chunk, pos)
-                })
+                self.get_block_entity_in_chunk(chunk, block_pos, mode)
             })
             .map_or(BlockEntityLookup::Unloaded, BlockEntityLookup::Loaded)
     }
 
-    pub fn get_block_entity(&self, block_pos: &BlockPos) -> Option<Arc<dyn BlockEntity>> {
-        if let Some(entity) = self.get_live_block_entity(block_pos) {
-            return Some(entity);
-        }
-        let chunk_pos = block_pos.chunk_position();
-
-        self.level
-            .read_chunk_sync(&chunk_pos, |chunk| {
-                self.promote_block_entity(chunk, block_pos)
-            })
-            .flatten()
-    }
-
-    fn promote_block_entity(
+    fn get_block_entity_in_chunk(
         &self,
         chunk: &ChunkData,
         block_pos: &BlockPos,
+        mode: BlockEntityMode<'_>,
     ) -> Option<Arc<dyn BlockEntity>> {
+        let relative = block_pos.chunk_relative_position();
+        chunk
+            .section
+            .read_block_absolute_y(
+                relative.x as usize,
+                relative.y,
+                relative.z as usize,
+                |state| {
+                    if matches!(mode, BlockEntityMode::Activate { .. })
+                        && block_entity_type_name(state).is_none()
+                    {
+                        self.detach_block_entity(chunk, block_pos);
+                        return None;
+                    }
+                    self.resolve_block_entity(chunk, block_pos, state, mode)
+                },
+            )
+            .flatten()
+    }
+
+    fn resolve_block_entity(
+        &self,
+        chunk: &ChunkData,
+        block_pos: &BlockPos,
+        block_state: BlockStateId,
+        mode: BlockEntityMode<'_>,
+    ) -> Option<Arc<dyn BlockEntity>> {
+        let expected_name = block_entity_type_name(block_state)?;
+        let from_template = mode.is_template();
+        let create_if_missing = !matches!(mode, BlockEntityMode::Existing);
+        let matches_state = |entity: &Arc<dyn BlockEntity>| {
+            block_entity_path(entity.resource_location()) == Some(expected_name)
+        };
         let chunk_pos = block_pos.chunk_position();
-        // Keep the saved entry locked until the live entity is installed so removal
-        // cannot delete the NBT between reading and promoting it.
-        let pending = chunk
+        if let Some(entity) = self.get_live_block_entity(block_pos)
+            && matches_state(&entity)
+        {
+            return Some(entity);
+        }
+
+        let mut pending = chunk
             .pending_block_entities
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(live) = self
-            .block_entities
-            .get(&chunk_pos)
-            .and_then(|entities| entities.get(block_pos).cloned())
+        // A removal can finish as soon as the new owner becomes visible. Capture
+        // its notification before taking the live map lock or installing the owner.
+        let update = if create_if_missing && block_state.has_analog_output_signal() {
+            self.pending_comparator_update(block_pos)
+        } else {
+            None
+        };
+        let mut entries = self.block_entities.entry(chunk_pos);
+        if let Entry::Occupied(entries) = &mut entries
+            && let Some(entity) = entries.get().get(block_pos)
         {
-            return Some(live);
+            if matches_state(entity) {
+                return Some(entity.clone());
+            }
+            if !matches!(mode, BlockEntityMode::Activate { .. }) {
+                return None;
+            }
+            self.deferred_chests().invalidate(*block_pos);
+            entries.get_mut().remove(block_pos);
+            self.untrack_ticking_block_entity(chunk_pos, block_pos);
+            self.custom_block_entity_data.remove(block_pos);
+            chunk.mark_dirty(true);
         }
-        let nbt = pending.get(block_pos)?;
-        let entity = block_entity_from_nbt(nbt)?;
+        let promoted = pending.get(block_pos).and_then(|nbt| {
+            let entity = block_entity_from_nbt(nbt)?;
+            (entity.get_position() == *block_pos && matches_state(&entity)).then_some((entity, nbt))
+        });
+        let entity = match promoted {
+            Some((entity, nbt)) => {
+                if let Some(custom_data) = nbt
+                    .get_compound("PumpkinCustomData")
+                    .or_else(|| nbt.get_compound("BukkitValues"))
+                {
+                    self.custom_block_entity_data
+                        .insert(*block_pos, custom_data.clone());
+                }
+                entity
+            }
+            // An invalid saved heart must not adopt a protector before activation repairs it.
+            None if expected_name == "creaking_heart"
+                && matches!(mode, BlockEntityMode::Immediate { .. })
+                && pending.contains_key(block_pos) =>
+            {
+                return None;
+            }
+            None if create_if_missing => {
+                self.deferred_chests().invalidate(*block_pos);
+                if matches!(mode, BlockEntityMode::Activate { .. })
+                    && pending.remove(block_pos).is_some()
+                {
+                    chunk.mark_dirty(true);
+                }
+                if expected_name == "bed" {
+                    Arc::new(crate::block::entities::bed::BedBlockEntity::new(*block_pos))
+                        as Arc<dyn BlockEntity>
+                } else {
+                    let entity = crate::block::entities::create_block_entity_for_state(
+                        block_state,
+                        *block_pos,
+                    )?;
+                    mode.record_rebuilt_input(block_state, update.as_deref(), &entity);
+                    pending.insert(*block_pos, block_entity_nbt(entity.as_ref()));
+                    chunk.mark_dirty(true);
+                    entity
+                }
+            }
+            _ => return None,
+        };
         if let Some(weak) = self.weak_self() {
             entity.set_world(weak);
         }
-        let mut live = self.block_entities.entry(chunk_pos).or_default();
-        if let Some(entity) = live.get(block_pos) {
-            return Some(entity.clone());
-        }
-        if let Some(custom_data) = nbt
-            .get_compound("PumpkinCustomData")
-            .or_else(|| nbt.get_compound("BukkitValues"))
-        {
-            self.custom_block_entity_data
-                .insert(*block_pos, custom_data.clone());
-        }
+        let mut live = entries.or_default();
         live.insert(*block_pos, entity.clone());
-        let heart = entity
-            .as_any()
-            .is::<crate::block::entities::creaking_heart::CreakingHeartBlockEntity>();
-        if !heart {
-            self.track_ticking_block_entity(chunk_pos, *block_pos, &entity);
-        }
-        // MovingBlocks::tick holds the order lock while it reads block_entities.
+        self.track_ticking_block_entity(chunk_pos, *block_pos, &entity, block_state);
         drop(live);
-        drop(pending);
-        if heart {
-            self.refresh_heart_ticker(chunk, *block_pos);
-        }
         if MovingBlocks::is_moving_block(entity.as_ref()) {
-            self.moving_blocks.track_restored(*block_pos);
+            if from_template {
+                self.moving_blocks.track(*block_pos);
+            } else {
+                self.moving_blocks.track_restored(*block_pos);
+            }
         }
         Some(entity)
     }
 
-    /// Vanilla `MovingPistonBlock.getCollisionShape`, block-local: the moved block at its
-    /// current offset.
-    #[must_use]
     pub fn moving_piston_collision_shapes(&self, pos: &BlockPos) -> Vec<BoundingBox> {
         self.get_block_entity(pos)
             .as_deref()
@@ -7523,6 +8048,15 @@ impl World {
         self.block_entities
             .get(&block_pos.chunk_position())
             .and_then(|entities| entities.get(block_pos).cloned())
+    }
+
+    fn bedrock_block_entity_data(
+        &self,
+        state_id: BlockStateId,
+        position: BlockPos,
+    ) -> Option<NbtCompound> {
+        self.get_existing_block_entity(&position)?
+            .bedrock_block_actor_data(state_id)
     }
 
     /// Builds Bedrock block actor tags that are not represented by Java block states alone.
@@ -7574,41 +8108,7 @@ impl World {
             .collect()
     }
 
-    fn pending_block_entity_nbt(
-        block_entity: &dyn BlockEntity,
-        block_pos: BlockPos,
-        chunk_data_nbt: Option<&NbtCompound>,
-    ) -> Option<NbtCompound> {
-        let chunk_data_nbt = chunk_data_nbt?;
-        // Spawner and vault client tags omit persistent server data.
-        if matches!(
-            block_entity.resource_location(),
-            crate::block::entities::mob_spawner::MobSpawnerBlockEntity::ID
-                | crate::block::entities::trial_spawner::TrialSpawnerBlockEntity::ID
-                | crate::block::entities::vault::VaultBlockEntity::ID
-        ) {
-            return Some(block_entity_nbt(block_entity));
-        }
-        let mut full_nbt = chunk_data_nbt.clone();
-        full_nbt.put_string("id", block_entity.resource_location().to_string());
-        full_nbt.put_int("x", block_pos.0.x);
-        full_nbt.put_int("y", block_pos.0.y);
-        full_nbt.put_int("z", block_pos.0.z);
-        if block_entity.has_loot_table() {
-            let mut internal = NbtCompound::new();
-            block_entity.write_internal(&mut internal);
-            for key in ["LootTable", "LootTableSeed"] {
-                if let Some(value) = internal.child_tags.remove(key) {
-                    full_nbt.put(key, value);
-                }
-            }
-        }
-        Some(full_nbt)
-    }
-
     fn refresh_heart_ticker(&self, chunk: &ChunkData, pos: BlockPos) {
-        use pumpkin_data::block_properties::{CreakingHeartLikeProperties, CreakingHeartState};
-
         // Keep the same lock order as block replacement: section, live entities, tickers.
         chunk.section.with_blocks(|sections| {
             let y = (pos.0.y - chunk.section.min_y) as usize;
@@ -7624,13 +8124,7 @@ impl World {
             if let Some(live) = self.block_entities.get(&chunk_pos)
                 && let Some(entity) = live.get(&pos)
             {
-                if CreakingHeartLikeProperties::from_state_id(state).creaking_heart_state
-                    == CreakingHeartState::Uprooted
-                {
-                    self.untrack_ticking_block_entity(chunk_pos, &pos);
-                } else {
-                    self.track_ticking_block_entity(chunk_pos, pos, entity);
-                }
+                self.track_ticking_block_entity(chunk_pos, pos, entity, state);
             }
         });
     }
@@ -7640,8 +8134,14 @@ impl World {
         chunk_pos: Vector2<i32>,
         block_pos: BlockPos,
         block_entity: &Arc<dyn BlockEntity>,
+        state: BlockStateId,
     ) {
-        if block_entity.is_ticking() {
+        use pumpkin_data::block_properties::{CreakingHeartLikeProperties, CreakingHeartState};
+        if block_entity.is_ticking()
+            && !(state.to_block() == &Block::CREAKING_HEART
+                && CreakingHeartLikeProperties::from_state_id(state).creaking_heart_state
+                    == CreakingHeartState::Uprooted)
+        {
             self.ticking_block_entities
                 .entry(chunk_pos)
                 .or_default()
@@ -7662,86 +8162,244 @@ impl World {
         }
     }
 
-    pub fn add_block_entity(&self, block_entity: Arc<dyn BlockEntity>) {
+    pub fn add_block_entity(&self, entity: Arc<dyn BlockEntity>) {
+        // A same-owner refresh must not reinstall an entity removed during serialization.
+        if self.is_registered_block_entity(&entity) {
+            self.replace_block_entity(&entity, entity.clone());
+        } else {
+            self.register_block_entity(entity, BlockEntityRegistration::Add);
+        }
+    }
+
+    pub(crate) fn add_block_entity_if_vacant(&self, entity: Arc<dyn BlockEntity>) {
+        let position = entity.get_position();
+        if !self.register_block_entity(entity, BlockEntityRegistration::Vacant) {
+            tracing::debug!(?position, "Skipped stale moving piston installation");
+        }
+    }
+
+    /// Installs reconstructed data if the original entity still owns the loaded block position.
+    pub fn replace_block_entity(
+        &self,
+        previous: &Arc<dyn BlockEntity>,
+        entity: Arc<dyn BlockEntity>,
+    ) -> bool {
+        self.register_block_entity(entity, BlockEntityRegistration::Replace(previous))
+    }
+
+    /// The caller finishes applying components or NBT before notifying comparators.
+    pub(crate) fn replace_block_entity_before_updates(
+        &self,
+        previous: &Arc<dyn BlockEntity>,
+        entity: Arc<dyn BlockEntity>,
+    ) -> bool {
+        self.register_block_entity(entity, BlockEntityRegistration::Reload(previous))
+    }
+
+    /// Restores an entity reconstructed from `nbt` while the position has the expected owner.
+    /// Installs the raw pending record before updating clients and comparators.
+    /// Returns `false` if the position is unavailable, the block is incompatible, or the owner differs before installation.
+    #[must_use]
+    pub fn restore_block_entity(
+        self: &Arc<Self>,
+        previous: Option<&Arc<dyn BlockEntity>>,
+        entity: &Arc<dyn BlockEntity>,
+        nbt: &NbtCompound,
+    ) -> bool {
+        let position = entity.get_position();
+        if !self.is_in_build_limit(position)
+            || !self.register_block_entity(
+                entity.clone(),
+                BlockEntityRegistration::Restore { previous, nbt },
+            )
+        {
+            return false;
+        }
+        self.notify_input_comparators(&position, Some(entity));
+        true
+    }
+
+    pub(crate) fn notify_input_comparators(
+        &self,
+        position: &BlockPos,
+        owner: Option<&Arc<dyn BlockEntity>>,
+    ) {
+        let Some(state) = self.get_block_state_id_if_loaded(position) else {
+            return;
+        };
+        if !state.has_analog_output_signal() {
+            return;
+        }
+        // This notification covers inventory changes made before installation.
+        // Consume only the signal flag, before a listener can dirty the inventory again.
+        if let Some(entity) = owner {
+            if !self.is_registered_block_entity(entity) {
+                return;
+            }
+            entity.clear_comparator_dirty();
+        }
+        let Some(world) = self.registered_world() else {
+            // Standalone worlds have no server or plugin dispatcher.
+            if self.server.upgrade().is_none()
+                && self.matches_block_entity_owner(position, state, owner)
+            {
+                self.refresh_input_comparators(position);
+            }
+            return;
+        };
+        block_update::updater::update_comparators(
+            &world,
+            *position,
+            self.connected_chest(position, state),
+            state.to_block().id,
+            || owner,
+        );
+    }
+
+    fn register_block_entity(
+        &self,
+        entity: Arc<dyn BlockEntity>,
+        registration: BlockEntityRegistration<'_>,
+    ) -> bool {
         if let Some(weak) = self.weak_self() {
-            // Only live NBT applications resolve sign text. Pending chunk entities
-            // load their text before receiving a level in vanilla.
-            if let Some(sign) = crate::block::entities::sign::SignEntityRef::from_block_entity(
-                block_entity.as_ref(),
-            ) {
+            // Only applying NBT to a live sign resolves its text, not loading a chunk.
+            if let Some(sign) =
+                crate::block::entities::sign::SignEntityRef::from_block_entity(entity.as_ref())
+            {
                 sign.resolve_lines(&weak);
             }
-            block_entity.set_world(weak);
+            entity.set_world(weak);
         }
-        let block_pos = block_entity.get_position();
-        let chunk_pos = block_pos.chunk_position();
-        let block_entity_nbt = block_entity.chunk_data_nbt();
-        let pending_nbt = Self::pending_block_entity_nbt(
-            block_entity.as_ref(),
-            block_pos,
-            block_entity_nbt.as_ref(),
-        );
+        let Some((entity, notify_comparators)) = self.install_block_entity(entity, registration)
+        else {
+            return false;
+        };
+        if registration.replaces_restored_owner() && self.is_registered_block_entity(&entity) {
+            self.close_container_screens_at(&entity.get_position());
+        }
+        self.broadcast_block_entity(&entity);
+        if notify_comparators {
+            self.notify_input_comparators(&entity.get_position(), Some(&entity));
+        }
+        true
+    }
 
-        self.broadcast_block_entity_update(chunk_pos, block_pos, block_entity.as_ref());
-
-        let state = self.get_block_state(&block_pos);
-        if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
-            .or_else(|| block_entity.bedrock_block_actor_data(state.id))
-        {
-            self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
-        }
-
-        // Track after the insert: the moving block tick drops tracked positions it can't find.
-        let moving = MovingBlocks::is_moving_block(block_entity.as_ref());
-        let mut live = self.block_entities.entry(chunk_pos).or_default();
-        let heart = state.id.to_block() == &Block::CREAKING_HEART;
-        if !heart {
-            self.track_ticking_block_entity(chunk_pos, block_pos, &block_entity);
-        }
-        live.insert(block_pos, block_entity);
-        drop(live);
-        if heart {
-            self.level.read_chunk_sync(&chunk_pos, |chunk| {
-                self.refresh_heart_ticker(chunk, block_pos);
-            });
-        }
-        if moving {
-            self.moving_blocks.track(block_pos);
-        }
-
-        if let Some(full_nbt) = pending_nbt {
-            self.add_block_entity_nbt(block_pos, &full_nbt);
-        } else {
-            self.level.read_chunk_sync(&chunk_pos, |chunk| {
-                chunk.mark_dirty(true);
-            });
+    fn install_block_entity(
+        &self,
+        entity: Arc<dyn BlockEntity>,
+        registration: BlockEntityRegistration<'_>,
+    ) -> Option<(Arc<dyn BlockEntity>, bool)> {
+        let position = entity.get_position();
+        let chunk_pos = position.chunk_position();
+        let relative = position.chunk_relative_position();
+        let source = registration.restore_data();
+        let captured_chunk = self.level.read_chunk_sync(&chunk_pos, Arc::clone)?;
+        let mut notify_comparators = false;
+        loop {
+            let revision = captured_chunk
+                .block_entity_snapshot_revision
+                .load(Ordering::Acquire);
+            let mut nbt = source
+                .cloned()
+                .unwrap_or_else(|| block_entity_nbt(entity.as_ref()));
+            let mut retry = false;
+            let installed = self
+                .level
+                .read_chunk_sync(&chunk_pos, |chunk| {
+                    if !Arc::ptr_eq(chunk, &captured_chunk) {
+                        return Some(false);
+                    }
+                    chunk.section.read_block_absolute_y(
+                        relative.x as usize,
+                        relative.y,
+                        relative.z as usize,
+                        |state| {
+                            if !block_entity_type_name(state).is_some_and(|name| {
+                                Some(name) == block_entity_path(entity.resource_location())
+                            }) {
+                                return false;
+                            }
+                            let mut pending = chunk
+                                .pending_block_entities
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if source.is_none()
+                                && chunk.block_entity_snapshot_revision.load(Ordering::Relaxed)
+                                    != revision
+                            {
+                                retry = true;
+                                return false;
+                            }
+                            let entries = self.block_entities.entry(chunk_pos);
+                            let current = match &entries {
+                                Entry::Occupied(entries) => entries.get().get(&position),
+                                Entry::Vacant(_) => None,
+                            };
+                            if !registration.matches_owner(current) {
+                                return false;
+                            }
+                            if let Some(source) = source {
+                                nbt.child_tags.remove("BukkitValues");
+                                nbt.child_tags.remove("PumpkinCustomData");
+                                nbt.put_string("id", entity.resource_location().to_string());
+                                nbt.put_int("x", position.0.x);
+                                nbt.put_int("y", position.0.y);
+                                nbt.put_int("z", position.0.z);
+                                if let Some(custom_data) = source
+                                    .get_compound("PumpkinCustomData")
+                                    .or_else(|| source.get_compound("BukkitValues"))
+                                {
+                                    self.custom_block_entity_data
+                                        .insert(position, custom_data.clone());
+                                } else {
+                                    self.custom_block_entity_data.remove(&position);
+                                }
+                            }
+                            // Keep a caller's raw restore record even for a Bedrock-only actor.
+                            if state.to_block().has_block_entity() || source.is_some() {
+                                if let Some(custom_data) =
+                                    self.custom_block_entity_data.get(&position)
+                                {
+                                    nbt.put_compound("PumpkinCustomData", custom_data.clone());
+                                }
+                                pending.insert(position, nbt);
+                                // The same owner can be registered again with newer contents.
+                                chunk
+                                    .block_entity_snapshot_revision
+                                    .fetch_add(1, Ordering::Release);
+                            }
+                            notify_comparators =
+                                registration.notifies_comparators(current, &entity);
+                            if current.is_none_or(|old| !Arc::ptr_eq(old, &entity)) {
+                                self.deferred_chests().invalidate(position);
+                            }
+                            let mut live = entries.or_default();
+                            live.insert(position, entity.clone());
+                            self.track_ticking_block_entity(chunk_pos, position, &entity, state);
+                            drop(live);
+                            if MovingBlocks::is_moving_block(entity.as_ref()) {
+                                self.moving_blocks.track(position);
+                            }
+                            chunk.mark_dirty(true);
+                            true
+                        },
+                    )
+                })
+                .flatten()
+                .unwrap_or(false);
+            if !retry {
+                return installed.then_some((entity, notify_comparators));
+            }
         }
     }
 
     pub fn add_block_entity_nbt(&self, block_pos: BlockPos, nbt: &NbtCompound) {
-        self.store_block_entity_nbt(block_pos, nbt, None);
-    }
-
-    fn store_block_entity_nbt(
-        &self,
-        block_pos: BlockPos,
-        nbt: &NbtCompound,
-        expected: Option<&Arc<dyn BlockEntity>>,
-    ) {
         let chunk_pos = block_pos.chunk_position();
         self.level.read_chunk_sync(&chunk_pos, |chunk| {
             let mut pending = chunk
                 .pending_block_entities
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // A listener or a concurrent removal can detach the entity during serialization.
-            if let Some(expected) = expected
-                && !self
-                    .get_live_block_entity(&block_pos)
-                    .is_some_and(|live| Arc::ptr_eq(&live, expected))
-            {
-                return;
-            }
             pending.insert(block_pos, nbt.clone());
             chunk
                 .block_entity_snapshot_revision
@@ -7751,56 +8409,206 @@ impl World {
         });
     }
 
-    pub fn remove_block_entity(&self, block_pos: &BlockPos) {
-        let chunk_pos = block_pos.chunk_position();
-        let remove_live = || {
-            let detached = self
-                .block_entities
-                .get_mut(&chunk_pos)
-                .and_then(|mut live| {
-                    let removed = live.remove(block_pos);
-                    if removed.as_ref().is_some_and(|entity| entity.is_ticking()) {
-                        self.untrack_ticking_block_entity(chunk_pos, block_pos);
+    fn detach_block_entity(&self, chunk: &ChunkData, position: &BlockPos) {
+        self.detach_block_entity_with(chunk, position, || {});
+    }
+
+    fn detach_block_entity_with(
+        &self,
+        chunk: &ChunkData,
+        position: &BlockPos,
+        register_removal: impl FnOnce(),
+    ) -> (Option<Arc<dyn BlockEntity>>, bool) {
+        let chunk_pos = position.chunk_position();
+        let mut pending = chunk
+            .pending_block_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut entities = self.block_entities.entry(chunk_pos).or_default();
+        let removed_live = entities.remove(position);
+        if removed_live.is_some() {
+            self.untrack_ticking_block_entity(chunk_pos, position);
+        }
+        let removed_pending = pending.remove(position).is_some();
+        if removed_live.is_some() || removed_pending {
+            self.deferred_chests().invalidate(*position);
+            self.custom_block_entity_data.remove(position);
+            chunk.mark_dirty(true);
+        }
+        drop(entities);
+        // Reconstruction takes the pending lock before installing a new owner.
+        // Register here, but defer reader discovery and physics until after unlock.
+        if removed_live.is_some() || removed_pending {
+            register_removal();
+        }
+        self.moving_blocks.untrack(position);
+        drop(pending);
+        self.block_entities
+            .remove_if(&chunk_pos, |_, entities| entities.is_empty());
+        (removed_live, removed_pending)
+    }
+
+    pub(crate) fn refresh_rebuilt_input(&self, entity: &Arc<dyn BlockEntity>) {
+        self.notify_input_comparators(&entity.get_position(), Some(entity));
+    }
+
+    fn refresh_template_comparators(
+        &self,
+        mut entities: Vec<(Arc<dyn BlockEntity>, bool)>,
+        batch: &Arc<()>,
+    ) {
+        let world = self.registered_world();
+        if world.is_none() && self.server.upgrade().is_some() {
+            return;
+        }
+        #[cfg(test)]
+        tests::interrupt_chest_read(tests::ChestReadPoint::Discovery);
+        entities.retain(|(owner, _)| {
+            self.is_registered_block_entity(owner)
+                || (world.is_some() && self.deferred_chests().detached_source(batch, owner))
+        });
+        let tagged: FxHashSet<_> = entities
+            .iter()
+            .filter(|(_, tag)| *tag)
+            .map(|(owner, _)| owner.get_position())
+            .collect();
+        let mut inputs = Vec::new();
+        for (entity, has_tag) in entities {
+            let pos = entity.get_position();
+            let Some(state) = self
+                .get_block_state_id_if_loaded(&pos)
+                .filter(|state| state.has_analog_output_signal())
+            else {
+                continue;
+            };
+            // A tagged half has its own vanilla setChanged notification. The
+            // opposite-half refresh must never supersede it, even on reentry.
+            let partner = self
+                .connected_chest(&pos, state)
+                .filter(|other| !tagged.contains(other));
+            let mut readers = Vec::new();
+            for source in std::iter::once(pos).chain(partner) {
+                let supplemental = !has_tag || source != pos;
+                self.for_each_comparator(&source, |target| {
+                    if world.is_some() {
+                        readers.push((*target, supplemental));
+                    } else if !supplemental || !self.template_reader_has_loot(*target) {
+                        self.refresh_comparator(target);
                     }
-                    removed
                 });
-            if detached.is_some() {
-                self.block_entities
-                    .remove_if(&chunk_pos, |_, entities| entities.is_empty());
             }
-            detached
+            if !readers.is_empty() {
+                inputs.push(block_update::updater::TemplateInput {
+                    entity,
+                    block: state.to_block().id,
+                    readers,
+                });
+            }
+        }
+        if let Some(world) = world {
+            block_update::updater::refresh_template_readers(&world, inputs, batch);
+        }
+    }
+
+    fn template_reader_has_loot(&self, target: BlockPos) -> bool {
+        use crate::block::blocks::redstone::comparator::ComparatorBlock;
+        let Some(pos) = self
+            .get_block_state_id_if_loaded(&target)
+            .and_then(|state| ComparatorBlock::analog_input(self, target, state))
+        else {
+            return false;
         };
-        // The NBT copy also serves lazy loading; leaving it revives removed entities.
-        let detached = self
+        let partner = self
+            .get_block_state_id_if_loaded(&pos)
+            .and_then(|state| self.connected_chest(&pos, state));
+        std::iter::once(pos).chain(partner).any(|p| {
+            self.get_existing_block_entity(&p)
+                .is_some_and(|owner| owner.has_loot_table())
+        })
+    }
+
+    fn refresh_input_comparators(&self, position: &BlockPos) {
+        if let Some(input) = self.get_block_state_id_if_loaded(position)
+            && input.has_analog_output_signal()
+        {
+            self.for_each_input_comparator(position, input, |target| {
+                self.refresh_comparator(target);
+            });
+        }
+    }
+
+    fn refresh_comparator(&self, target: &BlockPos) {
+        use crate::block::blocks::redstone::{
+            abstract_redstone_gate::RedstoneGateBlock, comparator::ComparatorBlock,
+        };
+        let state = self.get_block_state(target);
+        if state.id.to_block() == &Block::COMPARATOR {
+            ComparatorBlock.update_powered(self, *target, state, &Block::COMPARATOR);
+        }
+    }
+
+    pub fn remove_block_entity(&self, position: &BlockPos) {
+        use block_update::updater::{ComparatorOwner, ComparatorUpdate};
+        let chunk_pos = position.chunk_position();
+        let input = self
+            .get_block_state_id_if_loaded(position)
+            .filter(|state| state.has_analog_output_signal())
+            .and_then(|state| {
+                Some((
+                    self.registered_world()?,
+                    state.to_block().id,
+                    self.connected_chest(position, state),
+                ))
+            });
+        let mut notifications = Vec::new();
+        let (live, pending) = self
             .level
             .read_chunk_sync(&chunk_pos, |chunk| {
-                let mut pending = chunk
-                    .pending_block_entities
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let removed = remove_live();
-                let removed_pending = pending.remove(block_pos).is_some();
-                if removed.is_some() || removed_pending {
-                    self.custom_block_entity_data.remove(block_pos);
-                    chunk.mark_dirty(true);
-                }
-                removed
+                self.detach_block_entity_with(chunk, position, || {
+                    if let Some((world, block, other)) = &input {
+                        for read_from in std::iter::once(*position).chain(*other) {
+                            if let Some(update) = ComparatorUpdate::begin(
+                                world,
+                                *position,
+                                read_from,
+                                *block,
+                                ComparatorOwner::Removed,
+                            ) {
+                                notifications.push(update);
+                            }
+                        }
+                    }
+                })
             })
             .unwrap_or_else(|| {
-                let removed = remove_live();
-                if removed.is_some() {
-                    self.custom_block_entity_data.remove(block_pos);
-                }
-                removed
+                let mut removed = None;
+                self.block_entities.remove_if_mut(&chunk_pos, |_, entries| {
+                    removed = entries.remove(position);
+                    if removed.is_some() {
+                        self.deferred_chests().invalidate(*position);
+                        self.untrack_ticking_block_entity(chunk_pos, position);
+                        self.custom_block_entity_data.remove(position);
+                    }
+                    entries.is_empty()
+                });
+                self.moving_blocks.untrack(position);
+                (removed, false)
             });
-        if let Some(entity) = detached {
+        if live.is_none() && !pending {
+            return;
+        }
+        if let Some(entity) = live {
             entity.set_removed(self);
         }
-        self.moving_blocks.untrack(block_pos);
+        if input.is_some() {
+            ComparatorUpdate::dispatch_removal(&notifications);
+        } else {
+            self.notify_input_comparators(position, None);
+        }
     }
 
     fn index_test_instance_pois(&self, chunk_pos: Vector2<i32>) {
-        let positions = self
+        let mut positions = self
             .level
             .read_chunk_sync(&chunk_pos, |chunk| {
                 chunk
@@ -7809,15 +8617,18 @@ impl World {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .iter()
                     .filter_map(|(pos, nbt)| {
-                        (nbt.get_string("id")
-                            == Some(
-                                crate::block::entities::test_instance_block::TestInstanceBlockBlockEntity::ID,
-                            ))
+                        (pos.chunk_position() == chunk_pos
+                            && nbt.get_string("id").and_then(block_entity_path)
+                                == Some("test_instance_block"))
                         .then_some(*pos)
                     })
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        positions.retain(|pos| {
+            self.get_block_state_id_if_loaded(pos)
+                .is_some_and(|id| id.to_block_id() == Block::TEST_INSTANCE_BLOCK.id)
+        });
         if positions.is_empty() {
             return;
         }
@@ -7852,45 +8663,123 @@ impl World {
     }
 
     fn migrate_pending_block_entities(&self, chunk_pos: Vector2<i32>) {
-        let positions: Vec<BlockPos> = self
-            .level
-            .read_chunk_sync(&chunk_pos, |chunk| {
-                chunk
+        let mut detached = Vec::new();
+        let Some(migrated) = self.level.read_chunk_sync(&chunk_pos, |chunk| {
+            let is_valid_position =
+                |pos| chunk.contains_block_position(pos) && self.is_in_build_limit(pos);
+            let pending: Vec<_> = {
+                let mut records = chunk
                     .pending_block_entities
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .keys()
-                    .copied()
-                    .collect()
-            })
-            .unwrap_or_default();
-        for pos in positions {
-            let already_loaded = self
-                .block_entities
-                .get(&chunk_pos)
-                .is_some_and(|m| m.contains_key(&pos));
-            if !already_loaded && let Some(entity) = self.get_block_entity(&pos) {
-                self.update_block_entity(&entity);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let count = records.len();
+                records.retain(|position, _| is_valid_position(*position));
+                if records.len() != count {
+                    chunk.mark_dirty(true);
+                }
+                records.keys().copied().collect()
+            };
+            let legacy = chunk.legacy_block_entity_positions();
+            let checked_legacy = legacy.is_some();
+            let mut migrated = Vec::new();
+            for pos in pending.into_iter().chain(legacy.into_iter().flatten()) {
+                if !is_valid_position(pos) {
+                    continue;
+                }
+                let mut rebuilt_input = None;
+                let previous = self.get_live_block_entity(&pos);
+                let current = self.get_block_entity_in_chunk(
+                    chunk,
+                    &pos,
+                    BlockEntityMode::Activate {
+                        from_template: false,
+                        rebuilt_input: &mut rebuilt_input,
+                    },
+                );
+                if let Some(old) = previous {
+                    if current.as_ref().is_some_and(|new| Arc::ptr_eq(new, &old)) {
+                        continue;
+                    }
+                    detached.push((pos, old));
+                }
+                if let Some(entity) = current {
+                    migrated.push((entity, rebuilt_input.is_some()));
+                }
+            }
+            if checked_legacy {
+                chunk.finish_block_entity_recovery();
+            }
+            migrated
+        }) else {
+            return;
+        };
+        for (pos, entity) in detached {
+            entity.set_removed(self);
+            self.close_container_screens_at(&pos);
+        }
+        // Promotion preserves the persisted record and its custom data.
+        for (entity, rebuilt_input) in migrated {
+            if rebuilt_input {
+                self.refresh_rebuilt_input(&entity);
+            }
+            self.broadcast_block_entity(&entity);
+        }
+        // A saved output can intentionally differ from its input after a
+        // physics veto. Only resume unfinished template work from this world.
+        let readers = self.deferred_chests().in_chunk(chunk_pos);
+        if !readers.is_empty()
+            && let Some(world) = self.registered_world()
+        {
+            for target in readers {
+                world.restore_chest_reader(target);
             }
         }
     }
 
-    /// Refresh the chunk snapshot without sending a second packet for a queued block update.
-    pub(crate) fn refresh_block_entity_nbt(&self, block_entity: &Arc<dyn BlockEntity>) {
-        let block_pos = block_entity.get_position();
-        let chunk_pos = block_pos.chunk_position();
-        let block_entity_nbt = block_entity.chunk_data_nbt();
-        if let Some(full_nbt) = Self::pending_block_entity_nbt(
-            block_entity.as_ref(),
-            block_pos,
-            block_entity_nbt.as_ref(),
-        ) {
-            self.store_block_entity_nbt(block_pos, &full_nbt, Some(block_entity));
-        } else {
-            self.level.read_chunk_sync(&chunk_pos, |chunk| {
-                chunk.mark_dirty(true);
-            });
+    pub(crate) fn matches_block_entity_owner(
+        &self,
+        position: &BlockPos,
+        state: BlockStateId,
+        expected: Option<&Arc<dyn BlockEntity>>,
+    ) -> bool {
+        expected.map_or_else(
+            || {
+                self.get_live_block_entity(position).is_none_or(|current| {
+                    block_entity_path(current.resource_location()) != block_entity_type_name(state)
+                })
+            },
+            |entity| self.is_registered_block_entity(entity),
+        )
+    }
+
+    pub(crate) fn is_registered_block_entity(&self, entity: &Arc<dyn BlockEntity>) -> bool {
+        self.get_live_block_entity(&entity.get_position())
+            .is_some_and(|current| Arc::ptr_eq(&current, entity))
+    }
+
+    pub(crate) fn broadcast_block_entity(&self, entity: &Arc<dyn BlockEntity>) {
+        if !self.is_registered_block_entity(entity) {
+            return;
         }
+        let position = entity.get_position();
+        let chunk = position.chunk_position();
+        self.broadcast_block_entity_update(chunk, position, entity.as_ref());
+        if !self.is_registered_block_entity(entity) {
+            return;
+        }
+        let state = self.get_block_state_id(&position);
+        if let Some(data) = bedrock_chest_block_actor(state, position)
+            .or_else(|| entity.bedrock_block_actor_data(state))
+        {
+            self.broadcast_to_chunk_bedrock(chunk, &CBlockActorData::new(position, data));
+        }
+    }
+
+    pub(crate) fn sync_block_entity(&self, entity: &Arc<dyn BlockEntity>) {
+        self.level
+            .read_chunk_sync(&entity.get_position().chunk_position(), |chunk| {
+                self.write_block_entities_to_chunk(chunk, std::slice::from_ref(entity));
+            });
     }
 
     fn broadcast_block_entity_update(
@@ -7919,19 +8808,9 @@ impl World {
         }
     }
 
-    pub fn update_block_entity(&self, block_entity: &Arc<dyn BlockEntity>) {
-        let block_pos = block_entity.get_position();
-        let chunk_pos = block_pos.chunk_position();
-
-        self.broadcast_block_entity_update(chunk_pos, block_pos, block_entity.as_ref());
-
-        self.refresh_block_entity_nbt(block_entity);
-        let state = self.get_block_state(&block_pos);
-        if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
-            .or_else(|| block_entity.bedrock_block_actor_data(state.id))
-        {
-            self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
-        }
+    pub fn update_block_entity(&self, entity: &Arc<dyn BlockEntity>) {
+        self.sync_block_entity(entity);
+        self.broadcast_block_entity(entity);
     }
 
     pub fn spawn_structure_entity(
@@ -8661,6 +9540,17 @@ fn merge_entity_records(data: &mut Vec<NbtCompound>, live: bool, fresh: Vec<NbtC
         }
         data.push(record);
     }
+}
+
+fn should_changed_state_keep_block_entity(old: BlockStateId, new: BlockStateId) -> bool {
+    use pumpkin_data::tag::{Block as BlockTag, Taggable};
+
+    [
+        &BlockTag::MINECRAFT_COPPER_CHESTS,
+        &BlockTag::MINECRAFT_COPPER_GOLEM_STATUES,
+    ]
+    .into_iter()
+    .any(|tag| old.to_block().has_tag(tag) && new.to_block().has_built_in_tag(tag))
 }
 
 fn block_entity_nbt(block_entity: &dyn BlockEntity) -> NbtCompound {

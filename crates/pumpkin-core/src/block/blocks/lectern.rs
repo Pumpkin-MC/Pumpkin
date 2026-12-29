@@ -152,7 +152,7 @@ impl LecternBlock {
     }
 
     /// Sets `has_book`, dropping any pending pulse like vanilla `resetBookState`.
-    fn set_has_book(
+    pub(crate) fn set_has_book(
         world: &Arc<World>,
         position: &BlockPos,
         has_book: bool,
@@ -303,7 +303,7 @@ impl BlockBehaviour for LecternBlock {
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {
         let props = LecternLikeProperties::from_state_id(args.state.id);
         if props.has_book
-            && let Some(block_entity) = args.world.get_block_entity(args.position)
+            && let Some(block_entity) = args.world.get_existing_block_entity(args.position)
             && let Some(lectern_entity) = block_entity.as_any().downcast_ref::<LecternBlockEntity>()
         {
             Some(lectern_entity.comparator_output())

@@ -151,15 +151,26 @@ macro_rules! impl_block_entity_for_chest {
                 &self,
                 generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>,
             ) {
+                let mut generated_items = false;
                 if $crate::world::loot::unpack_loot_into_slots(
                     &self.loot_table,
                     self.loot_table_seed,
                     &self.items,
-                    |key, seed| generate(key, seed),
+                    |key, seed| {
+                        let items = generate(key, seed);
+                        generated_items = !items.is_empty();
+                        items
+                    },
                 )
                 .is_some()
                 {
-                    pumpkin_inventory::Inventory::mark_dirty(self);
+                    // An empty roll only consumes the loot key. Persist it without
+                    // replaying comparator physics or clearing concurrent slot changes.
+                    if generated_items {
+                        pumpkin_inventory::Inventory::mark_dirty(self);
+                    } else {
+                        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
             }
 

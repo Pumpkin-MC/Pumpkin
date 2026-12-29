@@ -2,13 +2,15 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use pumpkin_data::block_properties::{SnowLikeProperties, WaterLikeProperties};
-use pumpkin_data::data_component_impl::{BlockEntityDataImpl, BlockStateImpl, CanPlaceOnImpl};
+use pumpkin_data::data_component_impl::{
+    BlockEntityDataImpl, BlockStateImpl, CanPlaceOnImpl, ContainerImpl, ContainerLootImpl,
+};
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId, translation};
-use pumpkin_nbt::compound::NbtCompound;
+
 use pumpkin_util::GameMode;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
@@ -17,7 +19,7 @@ use pumpkin_world::world::BlockFlags;
 
 use crate::block::blocks::command::CommandBlock;
 use crate::block::entities::{
-    block_entity_from_nbt, command_block::CommandBlockEntity, hanging_sign::HangingSignBlockEntity,
+    block_entity_path, command_block::CommandBlockEntity, hanging_sign::HangingSignBlockEntity,
     mob_spawner::MobSpawnerBlockEntity, sign::SignBlockEntity,
     trial_spawner::TrialSpawnerBlockEntity,
 };
@@ -93,6 +95,94 @@ fn has_blocking_entity_in_box(world: &World, placed_box: &BoundingBox) -> bool {
 }
 
 impl BlockRegistry {
+    pub(super) fn place_block_with_item_data(
+        world: &Arc<World>,
+        position: &BlockPos,
+        state: BlockStateId,
+        expected: BlockStateId,
+        stack: Option<&ItemStack>,
+        game_master: bool,
+    ) -> bool {
+        let Some(placement) =
+            world.place_block_state_if(position, state, BlockFlags::NOTIFY_ALL, |current| {
+                current == expected && current != state
+            })
+        else {
+            return false;
+        };
+        world.play_bedrock_level_sound(
+            "place",
+            &position.to_centered_f64(),
+            BlockState::to_be_network_id(state) as i32,
+        );
+        if let (Some(mut entity), Some(stack)) = (placement.entity, stack)
+            && world.is_registered_block_entity(&entity)
+        {
+            let mut replaced = false;
+            if let Some(data) =
+                stack.get_data_component::<pumpkin_data::data_component_impl::BlockEntityDataImpl>()
+                && let Some(expected) = block_entity_path(entity.resource_location())
+            {
+                let id_matches = data
+                    .nbt
+                    .get_string("id")
+                    .is_none_or(|id| block_entity_path(id) == Some(expected));
+                if id_matches
+                    && (game_master
+                        || !matches!(
+                            entity.resource_location(),
+                            CommandBlockEntity::ID
+                                | SignBlockEntity::ID
+                                | HangingSignBlockEntity::ID
+                                | MobSpawnerBlockEntity::ID
+                                | TrialSpawnerBlockEntity::ID
+                        ))
+                {
+                    let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
+                    entity.write_internal(&mut nbt);
+                    for (key, value) in &data.nbt.child_tags {
+                        if !matches!(key.as_ref(), "x" | "y" | "z" | "id") {
+                            nbt.child_tags.insert(key.clone(), value.clone());
+                        }
+                    }
+                    if let Some(reloaded) = crate::block::entities::block_entity_from_nbt(&nbt) {
+                        if !world.replace_block_entity_before_updates(&entity, reloaded.clone()) {
+                            return true;
+                        }
+                        entity = reloaded;
+                        replaced = true;
+                    }
+                }
+            }
+            if world.is_registered_block_entity(&entity) {
+                entity.apply_item_components(stack);
+                if let Some(command) = entity.as_any().downcast_ref::<CommandBlockEntity>() {
+                    CommandBlock::set_placed_by(
+                        world,
+                        state.to_block(),
+                        command,
+                        stack.get_data_component::<BlockEntityDataImpl>().is_some(),
+                    );
+                }
+                entity.set_changed(world);
+                // The initial snapshot predates item components. Pots already sync in set_changed.
+                let pot = state.to_block() == &Block::DECORATED_POT;
+                let contents = stack
+                    .get_data_component::<ContainerImpl>()
+                    .is_some_and(|container| !container.items.is_empty())
+                    || (stack.get_data_component::<ContainerLootImpl>().is_some()
+                        && entity.has_loot_table());
+                if contents && !pot {
+                    world.sync_block_entity(&entity);
+                }
+                if replaced || pot || contents {
+                    world.notify_input_comparators(position, Some(&entity));
+                }
+            }
+        }
+        true
+    }
+
     /// Mirrors vanilla `BlockPlaceContext`: where the placed block would go, or `None` when `canPlace()` is false.
     pub fn placement_target(
         &self,
@@ -324,66 +414,15 @@ impl BlockRegistry {
         }
 
         // A placement callback may have replaced the validated target, even with the same block.
-        if world
-            .set_block_state_if(
-                &final_block_pos,
-                new_state,
-                BlockFlags::NOTIFY_ALL,
-                |current| current == expected && current != new_state,
-            )
-            .is_none()
-        {
+        if !Self::place_block_with_item_data(
+            &world,
+            &final_block_pos,
+            new_state,
+            expected,
+            (!held_stack.is_empty()).then_some(held_stack),
+            player.can_use_game_master_blocks(),
+        ) {
             return Ok(None);
-        }
-
-        world.play_bedrock_level_sound(
-            "place",
-            &final_block_pos.to_centered_f64(),
-            BlockState::to_be_network_id(new_state) as i32,
-        );
-
-        if !held_stack.is_empty() && placed_block.has_block_entity() {
-            let data = held_stack.get_data_component::<BlockEntityDataImpl>();
-            if let Some(block_entity_data) = data
-                && let Some(existing_be) = world.get_block_entity(&final_block_pos)
-            {
-                let expected_id = existing_be
-                    .resource_location()
-                    .strip_prefix("minecraft:")
-                    .unwrap_or(existing_be.resource_location());
-                let id_matches = block_entity_data
-                    .nbt
-                    .get_string("id")
-                    .is_none_or(|id| id.strip_prefix("minecraft:").unwrap_or(id) == expected_id);
-                if id_matches
-                    && (!matches!(
-                        existing_be.resource_location(),
-                        CommandBlockEntity::ID
-                            | SignBlockEntity::ID
-                            | HangingSignBlockEntity::ID
-                            | MobSpawnerBlockEntity::ID
-                            | TrialSpawnerBlockEntity::ID
-                    ) || player.can_use_game_master_blocks())
-                {
-                    let mut nbt = NbtCompound::new();
-                    existing_be.write_internal(&mut nbt);
-                    for (k, v) in &block_entity_data.nbt.child_tags {
-                        if !matches!(k.as_ref(), "x" | "y" | "z" | "id") {
-                            nbt.child_tags.insert(k.clone(), v.clone());
-                        }
-                    }
-                    if let Some(reloaded) = block_entity_from_nbt(&nbt) {
-                        world.add_block_entity(reloaded);
-                    }
-                }
-            }
-            if let Some(block_entity) = world.get_block_entity(&final_block_pos) {
-                block_entity.apply_item_components(held_stack);
-                if let Some(command) = block_entity.as_any().downcast_ref::<CommandBlockEntity>() {
-                    CommandBlock::set_placed_by(&world, placed_block, command, data.is_some());
-                }
-                block_entity.set_changed(&world);
-            }
         }
 
         self.player_placed(

@@ -382,7 +382,7 @@ impl ChunkHandle {
         Ok(self
             .0
             .0
-            .get_block_entity(&absolute_pos)
+            .get_existing_block_entity(&absolute_pos)
             .and_then(BlockEntityType::from_entity))
     }
 

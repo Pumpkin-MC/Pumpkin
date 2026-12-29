@@ -227,6 +227,8 @@ fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: Optio
         let _dispatch = LootEventDispatch::enter(chest);
         world.cancelled_by_plugin(|| LootGenerateEvent::new(key.clone()))
     });
+    let selected = world.template_loot_owner(entity);
+    let entity = selected.as_ref().map_or(entity, |owner| &owner.entity);
     let mut unpacked = None;
     entity.unpack_loot_table_with(&mut |loot_key, seed| {
         // The cancel only covers the key the event saw.
@@ -238,6 +240,10 @@ fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: Optio
         unpacked = Some(loot_key);
         items
     });
+    if selected.is_some() && unpacked.is_some() {
+        world.sync_block_entity(entity);
+    }
+    drop(selected);
     // Outside the loot lock: advancement handlers must not run while it is held.
     // TODO vanilla `CriteriaTriggers.GENERATE_LOOT` runs before `setLootTable(null)` and `LootTable.fill`.
     if let (Some(player), Some(loot_key)) = (player, unpacked) {
@@ -304,22 +310,57 @@ pub fn chest_container(
 /// Computes the comparator output for a chest, combining both halves for double chests.
 fn get_chest_comparator_output(args: &GetComparatorOutputArgs<'_>) -> Option<u8> {
     let state = args.world.get_block_state_id(args.position);
-    let first_chest = args.world.get_block_entity(args.position)?;
-
     let chest_props = ChestLikeProperties::from_state_id(state);
     let other_pos = connected_half(args.world, args.block, args.position, chest_props);
 
+    let direct = args.world.watch_template_chest(*args.position, other_pos);
+    let first_chest = args.world.get_existing_block_entity(args.position)?;
+
     // Vanilla passes `ignoreBeingBlocked = false`, so a blocked half reads zero.
-    if is_chest_blocked(args.world, args.position)
-        || other_pos.is_some_and(|other_pos| is_chest_blocked(args.world, &other_pos))
-    {
+    let blocked = || {
+        is_chest_blocked(args.world, args.position)
+            || other_pos.is_some_and(|pos| is_chest_blocked(args.world, &pos))
+    };
+    if blocked() {
         return Some(0);
     }
 
-    // Vanilla reads every slot through `getItem`, which unpacks pending loot first.
-    let second_chest = other_pos.and_then(|other_pos| args.world.get_block_entity(&other_pos));
-    for entity in std::iter::once(&first_chest).chain(&second_chest) {
-        unpack_loot_table(args.world, entity, None);
+    // Vanilla reads every slot through getItem, which unpacks pending loot first.
+    let second_chest = other_pos.and_then(|pos| args.world.get_existing_block_entity(&pos));
+    let supplemental =
+        args.world
+            .template_chest_read(&first_chest, other_pos, second_chest.as_ref());
+    let track = || {
+        args.world.track_chest_read(
+            args.block.id,
+            &first_chest,
+            other_pos,
+            second_chest.as_ref(),
+        );
+    };
+    // Empty halves can be replaced too. A stale signal must not schedule
+    // a tick that reads the replacement's pending loot.
+    if direct {
+        track();
+    }
+    if (direct || supplemental) && !args.world.comparator_input_is_current(args.position) {
+        return None;
+    }
+    for chest in std::iter::once(&first_chest)
+        .chain(&second_chest)
+        .filter(|chest| !supplemental && chest.has_loot_table())
+    {
+        if !direct {
+            track();
+        }
+        unpack_loot_table(args.world, chest, None);
+        // A listener can disconnect or obstruct either half before the next slot read.
+        if !args.world.comparator_input_is_current(args.position) {
+            return None;
+        }
+        if blocked() {
+            return Some(0);
+        }
     }
 
     let first_inventory = first_chest.get_inventory()?;
@@ -342,8 +383,6 @@ fn get_chest_screen_handler_factory(
     args: GetScreenHandlerFactoryArgs<'_>,
 ) -> Option<Box<dyn ScreenHandlerFactory>> {
     let state = args.world.get_block_state_id(args.position);
-    let first_chest = args.world.get_block_entity(args.position);
-
     let chest_props = ChestLikeProperties::from_state_id(state);
     let other_pos = connected_half(args.world, args.block, args.position, chest_props);
 
@@ -354,19 +393,64 @@ fn get_chest_screen_handler_factory(
         return None;
     }
 
-    let second = other_pos.and_then(|other_pos| args.world.get_block_entity(&other_pos));
-    // Both halves of a double chest are unpacked at once, like vanilla's CompoundContainer.
-    if args.player.gamemode.load() != GameMode::Spectator {
-        for entity in first_chest.iter().chain(&second) {
-            unpack_loot_table(args.world, entity, Some(args.player));
-        }
+    let spectator = args.player.gamemode.load() == GameMode::Spectator;
+    if spectator
+        && std::iter::once(args.position)
+            .chain(other_pos.as_ref())
+            .any(|pos| {
+                args.world
+                    .get_existing_block_entity(pos)
+                    .is_some_and(|entity| entity.has_loot_table())
+            })
+    {
+        args.player.send_spectator_container_denial();
+        return None;
     }
 
-    let loot_pending = first_chest
-        .iter()
-        .chain(&second)
-        .any(|entity| entity.has_loot_table());
-    let first_inventory = first_chest.and_then(BlockEntity::get_inventory)?;
+    // Capture both owners before a loot listener can replace either half.
+    let mut rebuilt = None;
+    let first = args.world.chest_for_menu(args.position, &mut rebuilt)?;
+    let second = match other_pos {
+        Some(pos) => Some(args.world.chest_for_menu(&pos, &mut rebuilt)?),
+        None => None,
+    };
+    let partner_state = || other_pos.map(|pos| args.world.get_block_state_id(&pos));
+    let original_partner = partner_state();
+    let states_changed = || {
+        args.world.get_block_state_id(args.position) != state || partner_state() != original_partner
+    };
+    let owners = || std::iter::once(&first).chain(&second);
+    let same_pair = || {
+        let current = args.world.get_block_state_id(args.position);
+        current.to_block() == args.block
+            && connected_half(
+                args.world,
+                args.block,
+                args.position,
+                ChestLikeProperties::from_state_id(current),
+            ) == other_pos
+            && owners().all(|entity| args.world.is_registered_block_entity(entity))
+    };
+    if !spectator {
+        for entity in owners().filter(|entity| entity.has_loot_table()) {
+            unpack_loot_table(args.world, entity, Some(args.player));
+            if !same_pair() {
+                return None;
+            }
+            if states_changed() {
+                break;
+            }
+        }
+    }
+    // A state change such as waterlogging can invalidate the menu but leave the pair intact.
+    if rebuilt.is_some() {
+        args.world.refresh_rebuilt_input(&first);
+    }
+    if states_changed() || !same_pair() {
+        return None;
+    }
+    let loot_pending = owners().any(|entity| entity.has_loot_table());
+    let first_inventory = first.get_inventory()?;
 
     let inventory = match second.and_then(BlockEntity::get_inventory) {
         Some(second_inventory) => {
@@ -790,7 +874,8 @@ impl BlockBehaviour for TrappedChestBlock {
         use crate::block::entities::trapped_chest::TrappedChestBlockEntity;
 
         // Get viewer count from this chest
-        let viewer_count = if let Some(block_entity) = args.world.get_block_entity(args.position)
+        let viewer_count = if let Some(block_entity) =
+            args.world.get_existing_block_entity(args.position)
             && let Some(trapped_chest) = block_entity
                 .as_any()
                 .downcast_ref::<TrappedChestBlockEntity>()

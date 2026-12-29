@@ -1,4 +1,5 @@
-use crate::{entity::EntityBase, world::World};
+use super::block_update::updater::DeferredReader;
+use crate::{block::entities::BlockEntity, entity::EntityBase, world::World};
 use pumpkin_data::BlockState;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::EnchantmentsImpl;
@@ -12,16 +13,26 @@ pub use pumpkin_util::loot_table::{
     LootEntry, LootEntryKind, LootFunction, LootFunctionKind, LootNumberProvider, LootPool,
     LootTable,
 };
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::random::{RandomImpl, xoroshiro128::Xoroshiro};
+use std::sync::{Arc, LazyLock, Mutex};
 
 mod generation;
 mod predicates;
+
+/// A break captures absence too, so callbacks cannot lend a successor's inventory to the drop.
+#[derive(Clone)]
+pub struct BrokenBlock {
+    pub position: BlockPos,
+    pub entity: Option<Arc<dyn BlockEntity>>,
+}
 
 #[derive(Default, Clone)]
 pub struct LootContextParameters<'a> {
     pub world: Option<&'a World>,
     pub explosion_radius: Option<f32>,
     pub block_state: Option<&'static BlockState>,
+    pub broken_block: Option<BrokenBlock>,
     pub killed_by_player: Option<bool>,
     pub luck: f32,
     pub this_entity: Option<&'a dyn EntityBase>,
@@ -39,6 +50,18 @@ pub struct LootContextParameters<'a> {
     pub direct_attacker_weapon: Option<ItemStack>,
     pub enchantment_level: Option<i32>,
     pub enchantment_active: Option<bool>,
+}
+
+impl LootContextParameters<'_> {
+    pub(crate) fn block_entity(&self) -> Option<Arc<dyn BlockEntity>> {
+        let pos = BlockPos::floored_v(self.position?);
+        if let Some(broken) = &self.broken_block
+            && broken.position == pos
+        {
+            return broken.entity.clone();
+        }
+        self.world?.get_existing_block_entity(&pos)
+    }
 }
 
 fn enchantment_level_chance(
@@ -640,6 +663,87 @@ pub fn place_items_in_slots(slots: &mut [ItemStack], items_to_place: Vec<ItemSta
     });
 }
 
+#[derive(Default)]
+struct ChestRoll {
+    active: usize,
+    readers: Vec<DeferredReader>,
+}
+
+// The lock address identifies the same inventory at registration and unpack.
+// Readers hold weak owners only. Taking the key and announcing the roll are
+// atomic to readers, always locking the loot table before the registry.
+static CHEST_ROLLS: LazyLock<Mutex<rustc_hash::FxHashMap<usize, ChestRoll>>> =
+    LazyLock::new(Mutex::default);
+
+pub(super) fn defer_chest_reader(
+    chest: &Arc<dyn BlockEntity>,
+    reader: Option<DeferredReader>,
+    publish: impl FnOnce(&mut DeferredReader) -> bool,
+) -> bool {
+    use crate::block::entities::{chest::ChestBlockEntity, trapped_chest::TrappedChestBlockEntity};
+    let owner = chest.as_any();
+    let table = if let Some(chest) = owner.downcast_ref::<ChestBlockEntity>() {
+        &chest.loot_table
+    } else if let Some(chest) = owner.downcast_ref::<TrappedChestBlockEntity>() {
+        &chest.loot_table
+    } else {
+        return chest.has_loot_table();
+    };
+    let id = std::ptr::from_ref(table) as usize;
+    let pending = table
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut rolls = CHEST_ROLLS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if pending.is_none() && rolls.get(&id).is_none_or(|roll| roll.active == 0) {
+        return false;
+    }
+    if let Some(mut reader) = reader {
+        if !publish(&mut reader) {
+            return true;
+        }
+        // A replaced chest may never roll. Sweep dead weak registrations
+        // before growing the table so they cannot accumulate across unloads.
+        if rolls.len() == rolls.capacity() {
+            rolls.retain(|_, roll| {
+                roll.readers.retain(DeferredReader::live);
+                roll.active != 0 || !roll.readers.is_empty()
+            });
+        }
+        let roll = rolls.entry(id).or_default();
+        roll.readers.retain(|old| !old.same_target(&reader));
+        roll.readers.push(reader);
+    }
+    true
+}
+
+struct Unpacking(usize);
+
+impl Drop for Unpacking {
+    fn drop(&mut self) {
+        let readers = {
+            let mut rolls = CHEST_ROLLS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let std::collections::hash_map::Entry::Occupied(mut entry) = rolls.entry(self.0) else {
+                return;
+            };
+            let roll = entry.get_mut();
+            roll.active -= 1;
+            if roll.active != 0 {
+                return;
+            }
+            entry.remove().readers
+        };
+        if !std::thread::panicking() {
+            for reader in readers {
+                reader.resume();
+            }
+        }
+    }
+}
+
 /// Vanilla `RandomizableContainer.unpackLootTable` lock protocol for concurrent containers.
 ///
 /// Takes the pending loot-table key so another unpack cannot run, runs `generate` with neither
@@ -652,17 +756,26 @@ pub fn unpack_loot_into_slots<const N: usize>(
     items: &std::sync::RwLock<[ItemStack; N]>,
     generate: impl FnOnce(String, i64) -> Vec<ItemStack>,
 ) -> Option<String> {
-    let key = {
+    let (key, roll) = {
         let mut loot = loot_table
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        loot.take()?
+        let key = loot.take()?;
+        let id = std::ptr::from_ref(loot_table) as usize;
+        let mut rolls = CHEST_ROLLS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rolls.entry(id).or_default().active += 1;
+        (key, Unpacking(id))
     };
     let generated = generate(key.clone(), seed);
     let mut slots = items
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     place_items_in_slots(&mut *slots, generated, seed);
+    drop(slots);
+    // Resuming a deferred reader can inspect these slots immediately.
+    drop(roll);
     Some(key)
 }
 

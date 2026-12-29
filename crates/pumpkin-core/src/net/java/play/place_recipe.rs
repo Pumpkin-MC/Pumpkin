@@ -22,13 +22,36 @@ impl JavaClient {
         let target_id = packet.recipe_display_id.0 as usize;
         let use_max = packet.use_max_items;
 
+        let current_screen = || {
+            player
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        };
+        let screen = current_screen();
+        let still_valid = || {
+            if player.is_spectator() || !Arc::ptr_eq(&screen, &current_screen()) {
+                return false;
+            }
+            let handler = screen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            handler.sync_id() == packet.container_id.cast_unsigned()
+                && handler.can_use(player.as_ref())
+                && !player.detached_container(&*handler)
+        };
+        if !still_valid() {
+            return;
+        }
+
         let mut click_event = crate::plugin::api::events::player::player_recipe_book_click::PlayerRecipeBookClickEvent::new(
             player.clone(),
             format!("display_{}", packet.recipe_display_id.0),
             use_max,
         );
         click_event = server.plugin_manager.fire_blocking(server, click_event);
-        if click_event.cancelled {
+        if click_event.cancelled || !still_valid() {
             return;
         }
 
@@ -47,12 +70,7 @@ impl JavaClient {
         let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
 
         let (window_type, grid_width, crafting_inv) = {
-            let screen_handler_arc = player
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let handler = screen_handler_arc
+            let handler = screen
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let win_type = handler.window_type();
@@ -239,6 +257,10 @@ impl JavaClient {
             let stack = crafting_inv.remove_stack(i);
             if !stack.is_empty() {
                 player.inventory.offer(stack, false, player.as_ref());
+                // Overflow drops can invoke a plugin that replaces the furnace or menu.
+                if !still_valid() {
+                    return;
+                }
             }
         }
 
@@ -253,34 +275,17 @@ impl JavaClient {
             1
         };
 
-        if amount_to_craft == 0 {
-            let screen_handler_arc = player
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            screen_handler_arc
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .send_content_updates();
-            return;
-        }
-
-        // Fill each grid slot with exactly `amount_to_craft` matching items.
-        for (idx, ing) in ingredient_slots.iter().enumerate() {
-            let Some(ingredient) = ing else { continue };
-            let taken = take_n_ingredient(&player.inventory, ingredient, amount_to_craft);
-            if !taken.is_empty() {
-                crafting_inv.set_stack(idx, taken);
+        if amount_to_craft > 0 {
+            // Fill each grid slot with exactly `amount_to_craft` matching items.
+            for (idx, ing) in ingredient_slots.iter().enumerate() {
+                let Some(ingredient) = ing else { continue };
+                let taken = take_n_ingredient(&player.inventory, ingredient, amount_to_craft);
+                if !taken.is_empty() {
+                    crafting_inv.set_stack(idx, taken);
+                }
             }
         }
-
-        let screen_handler_arc = player
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        screen_handler_arc
+        screen
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .send_content_updates();

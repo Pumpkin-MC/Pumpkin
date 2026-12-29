@@ -61,22 +61,38 @@ impl CommandBlock {
         pos: &BlockPos,
         previous_auto: bool,
     ) {
+        if let Some(block) = Self::prepare_auto_tick(world, entity, pos, previous_auto) {
+            Self::enqueue_tick(world, block, entity.position);
+        }
+    }
+
+    pub(crate) fn prepare_auto_tick(
+        world: &World,
+        entity: &CommandBlockEntity,
+        pos: &BlockPos,
+        previous_auto: bool,
+    ) -> Option<&'static Block> {
         let block = world.get_block(pos);
-        if !previous_auto
+        (!previous_auto
             && entity.auto.load(Ordering::Relaxed)
             && !entity.powered.load(Ordering::Relaxed)
             && matches!(
                 block.id,
                 BlockId::COMMAND_BLOCK | BlockId::REPEATING_COMMAND_BLOCK
-            )
-        {
-            Self::schedule(world, block, entity);
-        }
+            ))
+        .then(|| {
+            Self::mark_condition_met(world, entity, &entity.position);
+            block
+        })
     }
 
     pub(crate) fn schedule(world: &World, block: &Block, entity: &CommandBlockEntity) {
         Self::mark_condition_met(world, entity, &entity.position);
-        world.schedule_block_tick(block, entity.position, 1, TickPriority::Normal);
+        Self::enqueue_tick(world, block, entity.position);
+    }
+
+    pub(crate) fn enqueue_tick(world: &World, block: &Block, pos: BlockPos) {
+        world.schedule_block_tick(block, pos, 1, TickPriority::Normal);
     }
 
     /// Mirrors vanilla CommandBlock.setPoweredAndUpdate: only a power edge mutates

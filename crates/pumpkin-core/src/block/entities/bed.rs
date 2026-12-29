@@ -10,6 +10,8 @@ use super::BlockEntity;
 
 pub struct BedBlockEntity {
     pub position: BlockPos,
+    // A Bedrock-only actor can carry plugin fields that have no Java block-state equivalent.
+    extra: Option<NbtCompound>,
 }
 
 impl BlockEntity for BedBlockEntity {
@@ -21,14 +23,25 @@ impl BlockEntity for BedBlockEntity {
         self.position
     }
 
-    fn from_nbt(_nbt: &pumpkin_nbt::compound::NbtCompound, position: BlockPos) -> Self
+    fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self
     where
         Self: Sized,
     {
-        Self { position }
+        let mut extra = nbt.clone();
+        for key in ["id", "x", "y", "z", "BukkitValues", "PumpkinCustomData"] {
+            extra.child_tags.remove(key);
+        }
+        Self {
+            position,
+            extra: (!extra.child_tags.is_empty()).then_some(extra),
+        }
     }
 
-    fn write_nbt(&self, _nbt: &mut NbtCompound) {}
+    fn write_nbt(&self, nbt: &mut NbtCompound) {
+        if let Some(extra) = &self.extra {
+            nbt.child_tags.extend(extra.child_tags.clone());
+        }
+    }
 
     fn bedrock_block_actor_data(&self, state_id: BlockStateId) -> Option<NbtCompound> {
         let (block, _) = BlockState::from_id_with_block(state_id);
@@ -58,7 +71,10 @@ impl BedBlockEntity {
     pub const ID: &'static str = "minecraft:bed";
     #[must_use]
     pub const fn new(position: BlockPos) -> Self {
-        Self { position }
+        Self {
+            position,
+            extra: None,
+        }
     }
 }
 

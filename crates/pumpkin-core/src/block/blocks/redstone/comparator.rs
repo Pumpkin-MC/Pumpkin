@@ -12,10 +12,10 @@ use pumpkin_world::{tick::TickPriority, world::BlockFlags};
 
 use crate::{
     block::{
-        BlockBehaviour, BrokenArgs, CanPlaceAtArgs, EmitsRedstonePowerArgs,
-        GetComparatorOutputArgs, GetRedstonePowerArgs, GetStateForNeighborUpdateArgs,
-        NormalUseArgs, OnNeighborUpdateArgs, OnPlaceArgs, OnScheduledTickArgs, OnStateReplacedArgs,
-        PlacedArgs, PlayerPlacedArgs, registry::BlockActionResult,
+        BlockBehaviour, CanPlaceAtArgs, EmitsRedstonePowerArgs, GetComparatorOutputArgs,
+        GetRedstonePowerArgs, GetStateForNeighborUpdateArgs, NormalUseArgs, OnNeighborUpdateArgs,
+        OnPlaceArgs, OnScheduledTickArgs, OnStateReplacedArgs, PlacedArgs, PlayerPlacedArgs,
+        registry::BlockActionResult,
     },
     entity::decoration::item_frame::ItemFrameEntity,
     world::World,
@@ -63,12 +63,7 @@ impl BlockBehaviour for ComparatorBlock {
             .set_block_state(args.position, state_id, BlockFlags::NOTIFY_LISTENERS);
 
         if args.world.get_block(args.position) == args.block {
-            self.update(
-                args.world,
-                *args.position,
-                BlockState::from_id(state_id),
-                args.block,
-            );
+            self.update(args.world, *args.position, args.block);
         }
 
         BlockActionResult::Success
@@ -93,11 +88,14 @@ impl BlockBehaviour for ComparatorBlock {
     }
 
     fn player_placed(&self, args: PlayerPlacedArgs<'_>) {
-        RedstoneGateBlock::player_placed(self, args);
-    }
-
-    fn broken(&self, args: BrokenArgs<'_>) {
-        args.world.remove_block_entity(args.position);
+        let pos = *args.position;
+        if self
+            .read_output(args.world, pos, args.block)
+            .is_some_and(|(level, _)| level > 0)
+        {
+            args.world
+                .schedule_block_tick(args.block, pos, 1, TickPriority::Normal);
+        }
     }
 
     fn get_state_for_neighbor_update(
@@ -130,8 +128,7 @@ impl BlockBehaviour for ComparatorBlock {
     }
 
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
-        let (block, state) = args.world.get_block_and_state(args.position);
-        self.update(args.world, *args.position, state, block);
+        self.update(args.world, *args.position, args.block);
     }
 
     fn on_state_replaced(&self, args: OnStateReplacedArgs<'_>) {
@@ -167,11 +164,20 @@ impl RedstoneGateBlock<ComparatorLikeProperties> for ComparatorBlock {
         if world.will_block_tick_this_tick(&pos, block) {
             return;
         }
-        let i = self.calculate_output_signal(world, pos, state, block);
+        let power = self.get_power(world, pos, state, block);
+        // A loot callback can replace the input. Reading it again in has_power
+        // would unpack the replacement before its own physics event.
+        let Some(current) = world.comparator_reader_state(&pos, state.id) else {
+            return;
+        };
+        let state = current.to_state();
+        let i = self.calculate_output_signal(world, pos, state, block, power);
         let j = RedstoneGateBlock::get_output_level(self, world, pos);
         let props = ComparatorLikeProperties::from_state_id(state.id);
 
-        if i != j || props.powered != self.has_power(world, pos, state, block) {
+        if (i != j || props.powered != self.has_power(world, pos, state, block))
+            && world.comparator_reader_state(&pos, state.id).is_some()
+        {
             let priority =
                 if RedstoneGateBlock::is_target_not_aligned(self, world, pos, state, block) {
                     TickPriority::High
@@ -217,6 +223,7 @@ impl RedstoneGateBlock<ComparatorLikeProperties> for ComparatorBlock {
         let (target_block, target_state) = world.get_block_and_state(&target_pos);
 
         if target_state.has_analog_output_signal() {
+            world.track_comparator_input(&pos, target_pos);
             result_signal = world
                 .block_registry
                 .get_pumpkin_block(target_block.id)
@@ -238,6 +245,7 @@ impl RedstoneGateBlock<ComparatorLikeProperties> for ComparatorBlock {
                 Self::get_attached_itemframe_level(world, facing, target_pos).map(i32::from);
 
             let block_signal = target_state.has_analog_output_signal().then(|| {
+                world.track_comparator_input(&pos, target_pos);
                 let signal = world
                     .block_registry
                     .get_pumpkin_block(target_block.id)
@@ -275,14 +283,45 @@ impl RedstoneGateBlock<ComparatorLikeProperties> for ComparatorBlock {
 }
 
 impl ComparatorBlock {
+    /// A loot callback can disconnect an indirect input without changing either endpoint.
+    pub(crate) fn analog_input(
+        world: &World,
+        pos: BlockPos,
+        state: BlockStateId,
+    ) -> Option<BlockPos> {
+        let offset = ComparatorLikeProperties::from_state_id(state)
+            .facing
+            .to_offset();
+        let adjacent = pos.offset(offset);
+        let id = world.get_block_state_id_if_loaded(&adjacent)?;
+        if id.has_analog_output_signal() {
+            return Some(adjacent);
+        }
+        if !id.to_state().is_solid_block()
+            || abstract_redstone_gate::get_power::<ComparatorLikeProperties>(
+                world,
+                pos,
+                state,
+                &Block::COMPARATOR,
+            ) >= 15
+        {
+            return None;
+        }
+        let behind = adjacent.offset(offset);
+        world
+            .get_block_state_id_if_loaded(&behind)?
+            .has_analog_output_signal()
+            .then_some(behind)
+    }
+
     fn calculate_output_signal(
         &self,
         world: &World,
         pos: BlockPos,
         state: &BlockState,
         block: &Block,
+        power: u8,
     ) -> u8 {
-        let power = self.get_power(world, pos, state, block);
         if power == 0 {
             return 0;
         }
@@ -324,22 +363,44 @@ impl ComparatorBlock {
         level
     }
 
-    fn update(&self, world: &Arc<World>, pos: BlockPos, state: &BlockState, block: &Block) {
-        let future_level = i32::from(self.calculate_output_signal(world, pos, state, block));
+    fn read_output(
+        &self,
+        world: &Arc<World>,
+        pos: BlockPos,
+        block: &Block,
+    ) -> Option<(u8, BlockStateId)> {
+        let state = world.get_block_state_id_if_loaded(&pos)?;
+        if state.to_block() != &Block::COMPARATOR {
+            return None;
+        }
+        let (power, current) = world.read_comparator_power(pos, state, || {
+            self.get_power(world, pos, state.to_state(), block)
+        })?;
+        let level = self.calculate_output_signal(world, pos, current.to_state(), block, power);
+        Some((level, current))
+    }
+
+    fn update(&self, world: &Arc<World>, pos: BlockPos, block: &Block) {
+        let Some((future_level, current)) = self.read_output(world, pos, block) else {
+            return;
+        };
+        let state = current.to_state();
         let mut now_level = 0;
 
         if let Some(blockentity) = world.get_block_entity(&pos)
             && let Some(comparator) = blockentity.as_any().downcast_ref::<ComparatorBlockEntity>()
         {
-            now_level = i32::from(comparator.output_signal.load(Ordering::Relaxed));
+            now_level = comparator.output_signal.load(Ordering::Relaxed);
             comparator
                 .output_signal
-                .store(future_level as u8, Ordering::Relaxed);
+                .store(future_level, Ordering::Relaxed);
         }
 
         let mut props = ComparatorLikeProperties::from_state_id(state.id);
         if now_level != future_level || props.mode == ModeComparator::Compare {
-            let future_power = self.has_power(world, pos, state, block);
+            // In both modes a positive output powers the gate. Reuse the validated
+            // signal so a second inventory read cannot fire another loot callback.
+            let future_power = future_level > 0;
             let now_power = props.powered;
 
             if now_power && !future_power {

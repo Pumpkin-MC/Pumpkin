@@ -133,6 +133,42 @@ struct SavedLeashHolder {
     uuid: Uuid,
 }
 
+pub(crate) struct PendingLeashDrop<'a> {
+    entity: &'a Entity,
+    holder: Option<Weak<dyn EntityBase>>,
+}
+
+impl<'a> PendingLeashDrop<'a> {
+    /// Commit only while the connection approved by the listeners is unchanged.
+    /// Run notifications and item spawning after releasing the caller's locks.
+    pub(crate) fn commit<T>(
+        self,
+        claim: impl FnOnce() -> Option<T>,
+    ) -> Option<(T, impl FnOnce() + 'a)> {
+        let entity = self.entity;
+        let mut current = entity
+            .leashed_to
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match (&*current, &self.holder) {
+            (None, None) => {}
+            (Some(now), Some(expected)) if Weak::ptr_eq(now, expected) => {}
+            _ => return None,
+        }
+        let result = claim()?;
+        if self.holder.is_some() {
+            entity.replace_leash_holder(&mut current, None);
+        }
+        drop(current);
+        Some((result, move || {
+            if let Some(holder) = self.holder {
+                entity.finish_leash_removal(&holder);
+                entity.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
+            }
+        }))
+    }
+}
+
 const LEASH_RESTORE_TIMEOUT: i32 = 100;
 
 /// The maximum number of scoreboard tags an entity can carry, matching Vanilla.
@@ -6415,13 +6451,34 @@ impl Entity {
         let old_holder = self.replace_leash_holder(&mut leashed_to, None);
         drop(leashed_to);
         if let Some(old_holder) = &old_holder {
-            self.send_leash_removed();
-            self.leash_release_cancelled.store(false, Ordering::Relaxed);
-            if let Some(holder) = old_holder.upgrade() {
-                holder.notify_leashee_removed();
-            }
+            self.finish_leash_removal(old_holder);
         }
         old_holder.is_some()
+    }
+
+    fn finish_leash_removal(&self, old_holder: &Weak<dyn EntityBase>) {
+        self.send_leash_removed();
+        self.leash_release_cancelled.store(false, Ordering::Relaxed);
+        if let Some(holder) = old_holder.upgrade() {
+            holder.notify_leashee_removed();
+        }
+    }
+
+    pub(crate) fn prepare_leash_drop(&self) -> Option<PendingLeashDrop<'_>> {
+        let holder = self
+            .leashed_to
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(connection) = &holder
+            && !self.fire_unleash_events(connection.upgrade().as_ref())
+        {
+            return None;
+        }
+        Some(PendingLeashDrop {
+            entity: self,
+            holder,
+        })
     }
 
     pub fn drop_leash(&self) -> bool {

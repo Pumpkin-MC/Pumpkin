@@ -564,23 +564,37 @@ pub fn collect_loot(
         block,
         pos,
         params.tool.as_ref(),
-        roll_loot(world, block, params),
+        roll_loot(world, block, pos, params),
     )
+}
+
+#[derive(Default)]
+pub(crate) struct RolledLoot {
+    items: Vec<ItemStack>,
+    block_entity: Option<Arc<dyn entities::BlockEntity>>,
 }
 
 /// Evaluate predicates against the live block without firing drop callbacks.
 pub(crate) fn roll_loot(
     world: &Arc<World>,
     block: &Block,
+    pos: &BlockPos,
     params: &LootContextParameters,
-) -> Vec<ItemStack> {
+) -> RolledLoot {
     let Some(loot_table) = block.loot_table.and_then(|key| world.get_loot_table(key)) else {
-        return Vec::new();
+        return RolledLoot::default();
     };
     // TODO: vanilla rolls from the loot table's `random_sequence`, which is seeded per world.
     let seed: i64 = rand::random();
     let params = LootContextParameters {
         world: Some(world),
+        // Preserve the caller's exact origin within the block, including centered mob drops.
+        position: Some(
+            params
+                .position
+                .filter(|origin| BlockPos::floored_v(*origin) == *pos)
+                .unwrap_or_else(|| pos.to_centered_f64()),
+        ),
         tool: Some(
             params
                 .tool
@@ -589,7 +603,10 @@ pub(crate) fn roll_loot(
         ),
         ..params.clone()
     };
-    crate::world::loot::generate_loot_from_handle(&loot_table, seed, &params)
+    RolledLoot {
+        block_entity: params.block_entity(),
+        items: crate::world::loot::generate_loot_from_handle(&loot_table, seed, &params),
+    }
 }
 
 pub(crate) fn finish_loot(
@@ -597,24 +614,15 @@ pub(crate) fn finish_loot(
     block: &Block,
     pos: &BlockPos,
     tool: Option<&ItemStack>,
-    items: Vec<ItemStack>,
+    RolledLoot {
+        items,
+        block_entity,
+    }: RolledLoot,
 ) -> Vec<ItemStack> {
     if items.is_empty() {
         return items;
     }
-    // A drop listener can replace the block entity at this position.
-    let block_entity = world.get_block_entity(pos);
-    finish_loot_with_entity(world, block, pos, tool, items, block_entity.as_deref())
-}
 
-pub(crate) fn finish_loot_with_entity(
-    world: &Arc<World>,
-    block: &Block,
-    pos: &BlockPos,
-    tool: Option<&ItemStack>,
-    items: Vec<ItemStack>,
-    block_entity: Option<&dyn entities::BlockEntity>,
-) -> Vec<ItemStack> {
     let mut items = fire_block_drop_event(world, pos, items);
     if let Some(block_entity) = block_entity {
         for stack in &mut items {
@@ -655,7 +663,7 @@ pub fn drop_loot(
     experience: bool,
     params: &LootContextParameters,
 ) {
-    let items = roll_loot(world, block, params);
+    let items = roll_loot(world, block, pos, params);
     drop_rolled_loot(world, block, pos, experience, params, items);
 }
 
@@ -665,7 +673,7 @@ pub(crate) fn drop_rolled_loot(
     pos: &BlockPos,
     experience: bool,
     params: &LootContextParameters,
-    items: Vec<ItemStack>,
+    items: RolledLoot,
 ) {
     for stack in finish_loot(world, block, pos, params.tool.as_ref(), items) {
         world.drop_stack(pos, stack);
@@ -770,7 +778,7 @@ pub fn can_support_center(
 pub fn container_comparator_output(args: &GetComparatorOutputArgs<'_>) -> Option<u8> {
     let inventory = args
         .world
-        .get_block_entity(args.position)?
+        .get_existing_block_entity(args.position)?
         .get_inventory()?;
     Some(calculate_comparator_output(inventory.as_ref()))
 }

@@ -214,6 +214,7 @@ pub trait BlockEntity: Any + Send + Sync {
     /// applied to a live block entity in a world.
     fn on_nbt_loaded(&self, _world: &Arc<World>, _previous: Option<&dyn BlockEntity>) {}
 
+    /// The outgoing entity is already detached. Use self because the position may have a new owner.
     fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, position: &BlockPos) {
         if let Some(inventory) = self.get_inventory() {
             world.scatter_inventory(position, &inventory);
@@ -513,6 +514,14 @@ pub fn block_entity_from_generic<T: BlockEntity>(nbt: &NbtCompound) -> T {
     T::from_nbt(nbt, BlockPos::new(x, y, z))
 }
 
+pub(crate) fn block_entity_path(id: &str) -> Option<&str> {
+    let path = id
+        .strip_prefix("minecraft:")
+        .or_else(|| id.strip_prefix(':'))
+        .unwrap_or(id);
+    (!path.contains(':')).then_some(path)
+}
+
 type BlockEntityFromNbtFn = fn(&NbtCompound, BlockPos) -> Arc<dyn BlockEntity>;
 type BlockEntityCreateFn = fn(BlockPos) -> Arc<dyn BlockEntity>;
 type BlockEntityCreateForStateFn = fn(&Block, BlockStateId, BlockPos) -> Arc<dyn BlockEntity>;
@@ -732,6 +741,14 @@ fn factories_by_name() -> &'static rustc_hash::FxHashMap<&'static str, &'static 
 #[must_use]
 pub fn block_entity_from_nbt(nbt: &NbtCompound) -> Option<Arc<dyn BlockEntity>> {
     let id = nbt.get_string("id")?;
+    let qualified;
+    let id = if id.starts_with("minecraft:") {
+        id
+    } else {
+        let id = block_entity_path(id)?;
+        qualified = format!("minecraft:{id}");
+        &qualified
+    };
     let x = nbt.get_int("x")?;
     let y = nbt.get_int("y")?;
     let z = nbt.get_int("z")?;
@@ -745,6 +762,10 @@ pub fn create_block_entity_for_state(
     position: BlockPos,
 ) -> Option<Arc<dyn BlockEntity>> {
     let block = Block::from_state_id(state_id);
+    // Moving pistons get their displaced state and direction from the movement operation.
+    if block == &Block::MOVING_PISTON {
+        return None;
+    }
     if !block.has_block_entity() {
         return None;
     }
@@ -835,15 +856,20 @@ mod test {
             .filter(|block| block.has_block_entity())
     }
 
-    /// Vanilla `EntityBlock.newBlockEntity` gives every state an entity of the block's own type.
+    /// Moving pistons require the displaced state from the movement operation.
     #[test]
     fn every_block_state_creates_an_entity_of_its_blocks_type() {
         use super::create_block_entity_for_state;
+        use pumpkin_data::Block;
         let pos = BlockPos::new(1, 64, 2);
         let mut mismatches = Vec::new();
         for block in blocks_with_block_entities() {
             for state in block.states {
                 match create_block_entity_for_state(state.id, pos) {
+                    None if block.id == Block::MOVING_PISTON.id => {}
+                    Some(_) if block.id == Block::MOVING_PISTON.id => {
+                        mismatches.push("moving piston without movement data".to_owned());
+                    }
                     Some(entity) if entity.get_id() == u32::from(block.block_entity_type) => {}
                     Some(entity) => mismatches.push(format!(
                         "{}: created `{}`",

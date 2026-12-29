@@ -26,6 +26,12 @@ pub struct DoubleInventory {
 }
 
 impl DoubleInventory {
+    /// Returns both backing inventories in slot order.
+    #[must_use]
+    pub fn halves(&self) -> [&dyn Inventory; 2] {
+        [self.first.as_ref(), self.second.as_ref()]
+    }
+
     /// Creates a new double inventory.
     ///
     /// # Arguments

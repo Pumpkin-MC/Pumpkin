@@ -1254,6 +1254,7 @@ mod tests {
                 .into_boxed_slice(),
                 vec![BiomePalette::default(); 3].into_boxed_slice(),
                 -32,
+                true,
             );
             chunk.block_ticks.schedule_tick(
                 &ScheduledTick {
@@ -1726,6 +1727,7 @@ mod tests {
                 .into_boxed_slice(),
             vec![BiomePalette::default(); sections + 1].into_boxed_slice(),
             0,
+            true,
         );
         loaded.insert(position, Arc::new(replacement));
 

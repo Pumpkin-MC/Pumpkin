@@ -249,7 +249,7 @@ impl BrushableBlockBlockEntity {
             // Reloading keeps the block state but resets the brush count.
             world.update_block_entity(&entity);
         } else {
-            world.refresh_block_entity_nbt(&entity);
+            world.sync_block_entity(&entity);
             props.dusted = stage;
             world.set_block_state(
                 &self.position,

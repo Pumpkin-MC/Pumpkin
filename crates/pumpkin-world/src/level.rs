@@ -2805,6 +2805,7 @@ mod tests {
             .into_boxed_slice(),
             vec![BiomePalette::default()].into_boxed_slice(),
             0,
+            true,
         );
         level
             .loaded_chunks

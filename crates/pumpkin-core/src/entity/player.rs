@@ -950,6 +950,13 @@ fn decode_skin_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((width, height, rgba))
 }
 
+#[derive(Clone, Copy)]
+enum ScreenClose {
+    Requested,
+    Detached,
+    Replaced(BlockPos),
+}
+
 impl Player {
     pub const FULL_SLEEP_TICKS: u8 = 100;
     pub const SLEEP_TIMER_RESET_TICKS: u8 = 110;
@@ -3498,7 +3505,7 @@ impl Player {
         }
         let world = self.world();
         for pos in resync {
-            if let Some(block_entity) = world.get_block_entity(&pos)
+            if let Some(block_entity) = world.get_existing_block_entity(&pos)
                 && let Some(nbt) = block_entity.chunk_data_nbt()
             {
                 match pumpkin_nbt::Nbt::from(nbt).try_write_unnamed() {
@@ -3786,16 +3793,16 @@ impl Player {
         if let Ok(current_screen_handler_guard) = self.current_screen_handler.try_lock() {
             let current_screen_handler = current_screen_handler_guard.clone();
             drop(current_screen_handler_guard);
-            let is_invalid = current_screen_handler
-                .try_lock()
-                .is_ok_and(|screen_handler| !screen_handler.can_use(self));
-
-            if is_invalid {
-                if let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id) {
-                    p.close_handled_screen();
+            if let Ok(mut handler) = current_screen_handler.try_lock() {
+                if self.detached_container(&*handler) {
+                    drop(handler);
+                    self.try_close_detached_container();
+                } else if handler.can_use(self) {
+                    handler.send_content_updates();
+                } else {
+                    drop(handler);
+                    self.close_handled_screen();
                 }
-            } else if let Ok(mut screen_handler) = current_screen_handler.try_lock() {
-                screen_handler.send_content_updates();
             }
         }
 
@@ -4239,7 +4246,7 @@ impl Player {
                 // recreates it empty (sign text, banner patterns, skull profile... vanish).
                 // Re-send its data after the block-change ACK so the client applies it to the
                 // restored block.
-                if world.get_block_entity(&position).is_some() {
+                if world.get_existing_block_entity(&position).is_some() {
                     client
                         .pending_block_entity_resync
                         .lock()
@@ -8291,15 +8298,98 @@ impl Player {
             .store(current_id % 100 + 1, Ordering::Relaxed);
     }
 
+    // A replacement may already have opened another menu at the same position.
+    // Compare the actual inventory owners, including the half the player did not click.
+    fn block_inventory_is_detached(&self, screen: &dyn ScreenHandler) -> Option<bool> {
+        use crate::block::entities;
+        use pumpkin_inventory::{Inventory, double::DoubleInventory};
+
+        // Block-backed menus expose the container through their first slot, even
+        // when they use a specialized handler (furnace, crafter or lectern).
+        screen.window_type()?;
+        let inventory = screen.get_behaviour().slots.first()?.get_inventory();
+        let detached = |inventory: &dyn Inventory| {
+            let owner = inventory.as_any();
+            macro_rules! owner_position {
+                ($first:ty, $($kind:ty),+ $(,)?) => {
+                    owner.downcast_ref::<$first>().map(|entity| entity.position)
+                        $(.or_else(|| owner.downcast_ref::<$kind>().map(|entity| entity.position)))+
+                };
+            }
+            let pos = owner_position!(
+                entities::chest::ChestBlockEntity,
+                entities::trapped_chest::TrappedChestBlockEntity,
+                entities::shulker_box::ShulkerBoxBlockEntity,
+                entities::barrel::BarrelBlockEntity,
+                entities::furnace::FurnaceBlockEntity,
+                entities::blasting_furnace::BlastingFurnaceBlockEntity,
+                entities::smoker::SmokerBlockEntity,
+                entities::brewing_stand::BrewingStandBlockEntity,
+                entities::crafter::CrafterBlockEntity,
+                entities::lectern::LecternBlockEntity,
+                entities::hopper::HopperBlockEntity,
+                entities::dispenser::DispenserBlockEntity,
+                entities::dropper::DropperBlockEntity,
+            )?;
+            Some(
+                self.world()
+                    .get_live_block_entity(&pos)
+                    .is_none_or(|current| !std::ptr::addr_eq(current.as_ref(), inventory)),
+            )
+        };
+        if let Some(pair) = inventory.as_any().downcast_ref::<DoubleInventory>() {
+            let [first, second] = pair.halves();
+            return Some(detached(first)? || detached(second)?);
+        }
+        detached(inventory.as_ref())
+    }
+
+    pub(crate) fn detached_container(&self, screen: &dyn ScreenHandler) -> bool {
+        self.block_inventory_is_detached(screen).unwrap_or(false)
+    }
+
     pub fn close_handled_screen(&self) {
-        let (sync_id, bedrock_window_type) = {
-            let current_handler_guard = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let handler = current_handler_guard
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.close_screen(ScreenClose::Requested);
+    }
+
+    pub(crate) fn try_close_detached_container(&self) {
+        self.close_screen(ScreenClose::Detached);
+    }
+
+    pub(crate) fn try_close_replaced_container(&self, pos: BlockPos) {
+        self.close_screen(ScreenClose::Replaced(pos));
+    }
+
+    fn close_screen(&self, reason: ScreenClose) {
+        // A drop callback can replace the inventory while the click holds its screen lock.
+        // The click and the player tick retry the close once the screen is available.
+        let (sync_id, bedrock_window_type, screen) = {
+            let requested = matches!(reason, ScreenClose::Requested);
+            let current_handler_guard = if requested {
+                self.current_screen_handler
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            } else {
+                let Ok(current) = self.current_screen_handler.try_lock() else {
+                    return;
+                };
+                current
+            };
+            let handler = if requested {
+                current_handler_guard
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            } else {
+                let Ok(handler) = current_handler_guard.try_lock() else {
+                    return;
+                };
+                if !self.block_inventory_is_detached(&*handler).unwrap_or_else(|| {
+                    matches!(reason, ScreenClose::Replaced(pos) if self.open_container_pos.load() == Some(pos))
+                }) {
+                    return;
+                }
+                handler
+            };
             let sync_id = handler.sync_id();
             let window_type = handler.window_type();
             let block = self
@@ -8312,7 +8402,7 @@ impl Player {
             } else {
                 bedrock_container_type(window_type, block)
             };
-            (sync_id, bedrock_window_type)
+            (sync_id, bedrock_window_type, current_handler_guard.clone())
         };
 
         self.try_enqueue_packet_editioned(
@@ -8323,15 +8413,34 @@ impl Player {
                 server_initiated_close: true,
             },
         );
-        self.on_handled_screen_closed();
+        self.finish_closing_screen(&screen);
     }
 
     pub fn on_handled_screen_closed(&self) {
-        let current_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> = self
+        let screen = self
             .current_screen_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+
+        self.finish_closing_screen(&screen);
+    }
+
+    fn finish_closing_screen(&self, current_screen_handler: &SharedScreenHandler) {
+        // Claim the close before cursor settlement or plugin callbacks can re-enter it.
+        let player_screen_handler: SharedScreenHandler = self.player_screen_handler.clone();
+        {
+            let mut current = self
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !Arc::ptr_eq(&current, current_screen_handler) {
+                return;
+            }
+            *current = player_screen_handler.clone();
+            self.open_container_pos.store(None);
+            self.bedrock_mount_screen.store(None);
+        };
 
         let vehicle = self.open_container_vehicle.take();
         let (window_type, payment, viewer, items) = {
@@ -8352,24 +8461,12 @@ impl Player {
             (wt, payment, viewer, items)
         };
 
-        // Close callbacks can open a replacement menu.
-        let player_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> =
-            self.player_screen_handler.clone();
-
-        if !Arc::ptr_eq(&player_screen_handler, &current_screen_handler) {
+        if !Arc::ptr_eq(&player_screen_handler, current_screen_handler) {
             player_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .copy_shared_slots(current_screen_handler);
+                .copy_shared_slots(current_screen_handler.clone());
         }
-
-        *self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            self.player_screen_handler.clone();
-        self.open_container_pos.store(None);
-        self.bedrock_mount_screen.store(None);
 
         let world = self.living_entity.entity.world.load();
         if let Some(inventory) = viewer {
@@ -8442,6 +8539,14 @@ impl Player {
         {
             anvil_handler.set_item_name(packet.item_name, self.has_infinite_materials());
         }
+    }
+
+    pub(crate) fn send_spectator_container_denial(&self) {
+        self.send_system_message_raw(
+            &TextComponent::translate(translation::java::CONTAINER_SPECTATORCANTOPEN, [])
+                .color_named(NamedColor::Red),
+            true,
+        );
     }
 
     pub(crate) fn return_screen_items(&self, items: Vec<ItemStack>) {
@@ -8581,11 +8686,7 @@ impl Player {
             Some(self.screen_handler_sync_id.load(Ordering::Relaxed))
         } else {
             if self.is_spectator() {
-                self.send_system_message_raw(
-                    &TextComponent::translate(translation::java::CONTAINER_SPECTATORCANTOPEN, [])
-                        .color_named(NamedColor::Red),
-                    true,
-                );
+                self.send_spectator_container_denial();
             }
             None
         }
@@ -8743,6 +8844,19 @@ impl Player {
     #[allow(clippy::too_many_lines)]
     pub fn on_slot_click(self: &Arc<Self>, packet: SClickSlot, server: &Arc<Server>) {
         self.update_last_action_time();
+        let screen_handler_arc = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        // Click callbacks may close this screen and open another one at the same position.
+        let still_current = || {
+            let current = self
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::ptr_eq(&current, &screen_handler_arc)
+        };
 
         let (
             sync_id,
@@ -8753,18 +8867,14 @@ impl Player {
             cursor_item,
             window_type,
         ) = {
-            let screen_handler_arc = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
             let screen_handler = screen_handler_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
 
             let b = screen_handler.get_behaviour();
             let sync_id = b.sync_id;
-            let can_use = screen_handler.can_use(self.as_ref());
+            let can_use =
+                screen_handler.can_use(self.as_ref()) && !self.detached_container(&*screen_handler);
             let is_slot_valid = screen_handler.is_slot_valid(i32::from(packet.slot));
             let available_slots = b.slots.len();
 
@@ -8855,11 +8965,9 @@ impl Player {
         }
 
         if self.gamemode.load() == GameMode::Spectator {
-            let screen_handler_arc = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
+            if !still_current() {
+                return;
+            }
             screen_handler_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -8884,11 +8992,9 @@ impl Player {
         }
 
         let cancel_screen = || {
-            let screen_handler_arc = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
+            if !still_current() {
+                return;
+            }
             screen_handler_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -9035,15 +9141,18 @@ impl Player {
             }
         }
 
-        let screen_handler_arc = self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        if !still_current() {
+            return;
+        }
         let mut screen_handler = screen_handler_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+        if self.detached_container(&*screen_handler) {
+            drop(screen_handler);
+            self.try_close_detached_container();
+            return;
+        }
         let not_in_sync = packet.revision.0
             != (screen_handler
                 .get_behaviour()
@@ -9065,6 +9174,11 @@ impl Player {
         screen_handler.set_received_cursor_hash(packet.carried_item);
         screen_handler.enable_sync();
 
+        if self.detached_container(&*screen_handler) {
+            drop(screen_handler);
+            self.try_close_detached_container();
+            return;
+        }
         if not_in_sync {
             screen_handler.update_to_client();
         } else {
@@ -9085,7 +9199,9 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-            if i32::from(screen_handler.sync_id()) != packet.window_id.0 {
+            if i32::from(screen_handler.sync_id()) != packet.window_id.0
+                || self.detached_container(&*screen_handler)
+            {
                 return;
             }
 
@@ -9124,7 +9240,9 @@ impl Player {
             let mut screen_handler = current_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if i32::from(screen_handler.sync_id()) != packet.window_id.0 {
+            if i32::from(screen_handler.sync_id()) != packet.window_id.0
+                || self.detached_container(&*screen_handler)
+            {
                 return;
             }
             screen_handler.on_button_click(self, packet.button_id.0);
