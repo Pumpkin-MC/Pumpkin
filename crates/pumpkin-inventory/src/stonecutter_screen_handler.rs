@@ -1,5 +1,5 @@
 use std::any::Any;
-use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::crafting::recipe_provider::RecipeProvider;
@@ -24,10 +24,12 @@ use pumpkin_protocol::codec::recipe::DynamicRecipe;
 use pumpkin_protocol::java::server::play::SlotActionType;
 
 pub struct StonecutterRecipeChoice {
+    pub recipe_id: String,
     pub result_id: String,
     pub count: u8,
     pub components: &'static [(DataComponent, &'static dyn DataComponentImpl)],
     pub assembled_stack: Option<ItemStack>,
+    pub permission: Option<String>,
 }
 
 impl StonecutterRecipeChoice {
@@ -67,10 +69,12 @@ pub fn get_stonecutter_recipes(
         }
         if r.ingredient.match_item(item) {
             results.push(StonecutterRecipeChoice {
+                recipe_id: r.recipe_id.to_string(),
                 result_id: r.result.id.to_string(),
                 count: r.result.count,
                 components: r.result.components,
                 assembled_stack: None,
+                permission: None,
             });
         }
     }
@@ -82,10 +86,12 @@ pub fn get_stonecutter_recipes(
             {
                 let assembled_stack = Some(r.result.to_item_stack());
                 results.push(StonecutterRecipeChoice {
+                    recipe_id: r.recipe_id.clone(),
                     result_id: r.result.item_id.clone(),
                     count: r.result.count,
                     components: &[],
                     assembled_stack,
+                    permission: r.permission.clone(),
                 });
             }
         }
@@ -97,8 +103,10 @@ pub struct StonecutterState {
     pub input_inventory: Arc<SimpleInventory>,
     pub output_inventory: Arc<SimpleInventory>,
     pub selected_recipe_index: AtomicI32,
-    pub input_item: AtomicU16,
-    /// The choices for `input_item`, which a reload leaves as they are (vanilla `recipesForInput`).
+    /// Last observed input stack identity (item + components) for cache invalidation.
+    /// Count-only changes preserve the cached choices and selection.
+    pub last_input: Mutex<ItemStack>,
+    /// The choices for `last_input`, which a reload leaves as they are (vanilla `recipesForInput`).
     pub recipes_for_input: Mutex<Arc<[StonecutterRecipeChoice]>>,
     pub last_sound_time: AtomicI64,
     pub recipe_provider: Option<Arc<dyn RecipeProvider>>,
@@ -116,10 +124,46 @@ impl StonecutterState {
         index >= 0 && (index as usize) < self.recipes_for_input().len()
     }
 
+    fn is_choice_permitted(&self, choice: &StonecutterRecipeChoice) -> bool {
+        self.recipe_provider
+            .as_deref()
+            .is_none_or(|p| p.can_use_recipe(choice.permission.as_deref()))
+    }
+
+    pub fn is_selected_recipe_permitted(&self) -> bool {
+        let index = self.selected_recipe_index.load(Ordering::Relaxed);
+        if index < 0 {
+            return false;
+        }
+        let recipes = self.recipes_for_input();
+        recipes
+            .get(index as usize)
+            .is_some_and(|choice| self.is_choice_permitted(choice))
+    }
+
     pub fn slots_changed(&self) {
         let input = self.input_inventory.get_stack(0);
-        let input_item = if input.is_empty() { 0 } else { input.item.id };
-        if self.input_item.swap(input_item, Ordering::Relaxed) != input_item {
+        let changed = {
+            let mut last = self
+                .last_input
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let same = (last.is_empty() && input.is_empty())
+                || (!last.is_empty()
+                    && !input.is_empty()
+                    && last.are_items_and_components_equal(&input));
+            if same {
+                false
+            } else {
+                *last = if input.is_empty() {
+                    ItemStack::EMPTY.clone()
+                } else {
+                    input.copy_with_count(1)
+                };
+                true
+            }
+        };
+        if changed {
             self.selected_recipe_index.store(-1, Ordering::Relaxed);
             self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
             let recipes = get_stonecutter_recipes(&input, self.recipe_provider.as_deref());
@@ -134,6 +178,7 @@ impl StonecutterState {
         let recipes = self.recipes_for_input();
         let result = if index >= 0
             && let Some(recipe) = recipes.get(index as usize)
+            && self.is_choice_permitted(recipe)
         {
             recipe.assemble()
         } else {
@@ -190,7 +235,7 @@ impl StonecutterScreenHandler {
             input_inventory: input_inventory.clone(),
             output_inventory: output_inventory.clone(),
             selected_recipe_index: AtomicI32::new(-1),
-            input_item: AtomicU16::new(0),
+            last_input: Mutex::new(ItemStack::EMPTY.clone()),
             recipes_for_input: Mutex::default(),
             last_sound_time: AtomicI64::new(0),
             recipe_provider,
@@ -430,6 +475,10 @@ impl Slot for StonecutterOutputSlot {
         self.mark_dirty();
     }
 
+    fn can_take_items(&self, _player: &dyn InventoryPlayer) -> bool {
+        self.state.is_selected_recipe_permitted()
+    }
+
     fn can_insert(&self, _stack: &ItemStack) -> bool {
         false
     }
@@ -498,7 +547,7 @@ mod tests {
             input_inventory: Arc::new(SimpleInventory::new(1)),
             output_inventory: Arc::new(SimpleInventory::new(1)),
             selected_recipe_index: AtomicI32::new(-1),
-            input_item: AtomicU16::new(0),
+            last_input: Mutex::new(ItemStack::EMPTY.clone()),
             recipes_for_input: Mutex::default(),
             last_sound_time: AtomicI64::new(0),
             recipe_provider: Some(recipes.clone()),

@@ -420,11 +420,27 @@ impl DynamicRecipe {
             Self::Stonecutting(r) => Some(r.result.to_item_stack()),
             Self::SmithingTransform(r) => Some(r.result.to_item_stack()),
             Self::Brewing(r) => {
+                let potion_name = r.output_potion.as_deref().or(r.input_potion.as_deref())?;
                 let key = r
                     .output_item
                     .strip_prefix("minecraft:")
                     .unwrap_or(&r.output_item);
-                Item::from_registry_key(key).map(|item| ItemStack::new(1, item))
+                let item = Item::from_registry_key(key)?;
+                let mut stack = ItemStack::new(1, item);
+                let pot_key = potion_name
+                    .strip_prefix("minecraft:")
+                    .unwrap_or(potion_name);
+                if let Some(potion) = pumpkin_data::potion::Potion::from_name(pot_key) {
+                    stack.set_data_component(
+                        pumpkin_data::data_component_impl::PotionContentsImpl {
+                            potion_id: Some(i32::from(potion.id)),
+                            custom_color: None,
+                            custom_effects: Vec::new(),
+                            custom_name: None,
+                        },
+                    );
+                }
+                Some(stack)
             }
             Self::SmithingTrim(_) | Self::SpecialCrafting(_) => None,
         }

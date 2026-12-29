@@ -1070,26 +1070,60 @@ fn recipe_matches(
             remainders,
             ..
         }) => {
+            fn try_assign(
+                slot_pos: usize,
+                slots: &[(usize, ItemStack)],
+                ingredients: &[pumpkin_protocol::codec::recipe::OwnedRecipeIngredient],
+                ing_owner: &mut [Option<usize>],
+                visited: &mut [bool],
+            ) -> bool {
+                for (ing_idx, ingredient) in ingredients.iter().enumerate() {
+                    if visited[ing_idx] || !ingredient.match_stack(&slots[slot_pos].1) {
+                        continue;
+                    }
+                    visited[ing_idx] = true;
+                    if ing_owner[ing_idx].is_none_or(|prev_slot| {
+                        try_assign(prev_slot, slots, ingredients, ing_owner, visited)
+                    }) {
+                        ing_owner[ing_idx] = Some(slot_pos);
+                        return true;
+                    }
+                }
+                false
+            }
             if count != ingredients.len() {
                 return None;
             }
-            let mut ingredient_used = vec![false; ingredients.len()];
-            let mut matched_ingredient_for_slot: Vec<Option<usize>> = vec![None; inventory.size()];
-            'next_slot: for (slot_idx, matched_slot) in
-                matched_ingredient_for_slot.iter_mut().enumerate()
-            {
-                let slot = inventory.get_stack(slot_idx);
-                if slot.is_empty() {
-                    continue 'next_slot;
-                }
-                for ing_idx in 0..ingredients.len() {
-                    if !ingredient_used[ing_idx] && ingredients[ing_idx].match_stack(&slot) {
-                        ingredient_used[ing_idx] = true;
-                        *matched_slot = Some(ing_idx);
-                        continue 'next_slot;
-                    }
-                }
+            let non_empty_slots: Vec<(usize, ItemStack)> = (0..inventory.size())
+                .filter_map(|slot_idx| {
+                    let stack = inventory.get_stack(slot_idx);
+                    (!stack.is_empty()).then_some((slot_idx, stack))
+                })
+                .collect();
+            if non_empty_slots.len() != ingredients.len() {
                 return None;
+            }
+            // Complete bipartite matching (Kuhn's algorithm) so overlapping ingredients
+            // such as [Simple(stick), Exact(named_stick)] match regardless of grid order.
+            let n = ingredients.len();
+            let mut ing_owner: Vec<Option<usize>> = vec![None; n];
+            for slot_pos in 0..n {
+                let mut visited = vec![false; n];
+                if !try_assign(
+                    slot_pos,
+                    &non_empty_slots,
+                    ingredients,
+                    &mut ing_owner,
+                    &mut visited,
+                ) {
+                    return None;
+                }
+            }
+            let mut matched_ingredient_for_slot: Vec<Option<usize>> = vec![None; inventory.size()];
+            for (ing_idx, owner) in ing_owner.into_iter().enumerate() {
+                if let Some(slot_pos) = owner {
+                    matched_ingredient_for_slot[non_empty_slots[slot_pos].0] = Some(ing_idx);
+                }
             }
             let mut out = RecipeResult::from_stack(result.to_item_stack(), None);
             out.recipe_id.clone_from(recipe_id);
@@ -1346,13 +1380,15 @@ impl Slot for ResultSlot {
                 let overflow = remainder.item_count.saturating_sub(added);
                 if overflow > 0 {
                     let mut leftover = remainder.copy_with_count(overflow);
-                    if !player.get_inventory().insert_stack_anywhere(&mut leftover) {
+                    player.get_inventory().insert_stack_anywhere(&mut leftover);
+                    if !leftover.is_empty() {
                         player.drop_item(leftover, false);
                     }
                 }
             } else {
                 let mut leftover = remainder;
-                if !player.get_inventory().insert_stack_anywhere(&mut leftover) {
+                player.get_inventory().insert_stack_anywhere(&mut leftover);
+                if !leftover.is_empty() {
                     player.drop_item(leftover, false);
                 }
             }

@@ -702,4 +702,52 @@ mod tests {
             ContainerName::VirtualContainer
         );
     }
+
+    #[test]
+    fn write_item_instance_empty_writes_only_zero_id() {
+        let empty = NetworkItemDescriptor::default();
+        let nonempty = NetworkItemDescriptor {
+            id: VarInt(42),
+            stack_size: 3,
+            aux_value: VarUInt(1),
+            block_runtime_id: VarInt(0),
+            nbt_data: Nbt::default(),
+            place_on_blocks: Vec::new(),
+            destroy_blocks: Vec::new(),
+            shield_blocking_tick: 0,
+        };
+        let marker = 0x5Au8;
+
+        let mut buf = Vec::new();
+        empty
+            .write_item_instance(&mut buf)
+            .expect("empty item instance should write");
+        assert_eq!(
+            buf,
+            vec![0],
+            "empty item instance must only write VarInt(0)"
+        );
+
+        nonempty
+            .write_item_instance(&mut buf)
+            .expect("nonempty item instance should write");
+        buf.push(marker);
+
+        let mut cursor = std::io::Cursor::new(&buf);
+        let first_id = VarInt::read(&mut cursor).expect("first id");
+        assert_eq!(first_id.0, 0);
+
+        let second_id = VarInt::read(&mut cursor).expect("second id");
+        assert_eq!(second_id.0, 42);
+        let stack_size = u16::read(&mut cursor).expect("stack_size");
+        assert_eq!(stack_size, 3);
+        let aux = VarUInt::read(&mut cursor).expect("aux");
+        assert_eq!(aux.0, 1);
+        let runtime_id = VarInt::read(&mut cursor).expect("block_runtime_id");
+        assert_eq!(runtime_id.0, 0);
+        let user_data_len = VarUInt::read(&mut cursor).expect("user_data_len").0 as usize;
+        let pos = cursor.position() as usize;
+        assert_eq!(buf[pos + user_data_len], marker);
+        assert_eq!(pos + user_data_len + 1, buf.len());
+    }
 }

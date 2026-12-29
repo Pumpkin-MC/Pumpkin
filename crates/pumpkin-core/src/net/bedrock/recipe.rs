@@ -124,6 +124,35 @@ fn is_bedrock_vanilla_recipe_disabled(disabled: &DisabledVanillaRecipes, id: &st
     !id.contains(':') && disabled.is_disabled(&format!("minecraft:{id}"))
 }
 
+/// Snapshot entry for a dynamic stonecutter recipe sent to a Bedrock client.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SentBedrockStonecutterEntry {
+    pub network_id: u32,
+    pub recipe_id: String,
+}
+
+fn collect_sent_stonecutter_entries(
+    dynamic: &BedrockDynamicRecipes,
+) -> Vec<SentBedrockStonecutterEntry> {
+    dynamic
+        .shapeless
+        .iter()
+        .filter(|r| r.block == "stonecutter")
+        .map(|r| {
+            let suffix = format!("_{}", r.recipe_network_id.0);
+            let base_id = r
+                .recipe_id
+                .strip_suffix(&suffix)
+                .unwrap_or(&r.recipe_id)
+                .to_string();
+            SentBedrockStonecutterEntry {
+                network_id: r.recipe_network_id.0,
+                recipe_id: base_id,
+            }
+        })
+        .collect()
+}
+
 /// Serializes a full `CCraftingData` packet (`clean_recipes = true`) tailored to `player`,
 /// omitting disabled vanilla recipes and permission-restricted dynamic recipes.
 #[must_use]
@@ -133,6 +162,7 @@ pub fn serialize_crafting_data_for_player(
     player: &crate::entity::player::Player,
 ) -> Option<Bytes> {
     let dynamic = dynamic_recipes_for_player(server, player);
+    let sent_stonecutter = collect_sent_stonecutter_entries(&dynamic);
     let disabled = server.recipe_manager.get_disabled_vanilla_recipes();
     let filter = |id: &str| is_bedrock_vanilla_recipe_disabled(&disabled, id);
     let packet = CCraftingDataFiltered {
@@ -142,11 +172,82 @@ pub fn serialize_crafting_data_for_player(
         is_vanilla_disabled: (!disabled.all_disabled && disabled.has_any_disabled())
             .then_some(&filter as &(dyn Fn(&str) -> bool + Sync)),
     };
-    client.serialize_packet(&packet).ok()
+    let data = client.serialize_packet(&packet).ok()?;
+    client
+        .sent_stonecutter_recipes
+        .store(std::sync::Arc::new(sent_stonecutter));
+    Some(data)
+}
+
+/// Resolves a Bedrock stonecutter `recipe_network_id` against the choices currently available
+/// for `player`, using the client's sent dynamic stonecutter snapshot so concurrent recipe
+/// additions or removals never shift a pending request onto a different recipe.
+#[must_use]
+pub fn resolve_stonecutter_choice_for_player(
+    client: &crate::net::bedrock::BedrockClient,
+    server: Option<&crate::server::Server>,
+    recipe_id: u32,
+    available: &[pumpkin_inventory::stonecutter_screen_handler::StonecutterRecipeChoice],
+) -> Option<usize> {
+    let disabled = server.map(|s| s.recipe_manager.get_disabled_vanilla_recipes());
+    let static_recipes = pumpkin_data::bedrock_recipe::STONECUTTER_RECIPES;
+    if let Ok(index) = static_recipes.binary_search_by_key(&recipe_id, |entry| entry.network_id) {
+        let info = static_stonecutter_recipe_info(recipe_id);
+        if let Some(disabled) = disabled.as_ref() {
+            if disabled.all_disabled {
+                return None;
+            }
+            if disabled.has_any_disabled()
+                && let Some((static_id, _)) = info
+                && is_bedrock_vanilla_recipe_disabled(disabled, static_id)
+            {
+                return None;
+            }
+        }
+        let (static_id, output_count) = info?;
+        let entry = static_recipes[index];
+        let norm_static = crate::server::recipe::normalize_recipe_id(static_id);
+        if let Some(pos) = available
+            .iter()
+            .position(|r| crate::server::recipe::normalize_recipe_id(&r.recipe_id) == norm_static)
+        {
+            return Some(pos);
+        }
+        return available.iter().position(|r| {
+            if r.count != output_count {
+                return false;
+            }
+            let item_id = r
+                .result_id
+                .strip_prefix("minecraft:")
+                .unwrap_or(&r.result_id);
+            Item::from_registry_key(item_id)
+                .and_then(|item| JavaToBedrockItemMapping::from_java_item_id(item.id))
+                .is_some_and(|m| {
+                    m.bedrock_item.id == entry.output_item_id
+                        && m.bedrock_data == entry.output_aux_value
+                })
+        });
+    }
+
+    if recipe_id >= pumpkin_data::bedrock_recipe::NEXT_RECIPE_NETWORK_ID {
+        let sent = client.sent_stonecutter_recipes.load();
+        let entry = sent
+            .binary_search_by_key(&recipe_id, |e| e.network_id)
+            .ok()
+            .and_then(|idx| sent.get(idx))?;
+        let norm_sent = crate::server::recipe::normalize_recipe_id(&entry.recipe_id);
+        return available
+            .iter()
+            .position(|r| crate::server::recipe::normalize_recipe_id(&r.recipe_id) == norm_sent);
+    }
+
+    None
 }
 
 /// Resolves a Bedrock stonecutter `recipe_network_id` to `(bedrock_item_id, bedrock_aux_value, count)`,
 /// enforcing disabled vanilla recipes and the caller-supplied visible dynamic recipe slice.
+#[cfg(test)]
 #[must_use]
 pub fn stonecutter_output_for_recipe_id_filtered(
     dynamic: &[DynamicRecipe],
@@ -187,23 +288,6 @@ pub fn stonecutter_output_for_recipe_id_filtered(
     }
 
     None
-}
-
-/// Resolves a Bedrock stonecutter `recipe_network_id` to `(bedrock_item_id, bedrock_aux_value, count)`
-/// for a specific player, matching the filtered `CCraftingData` sent to that player.
-#[must_use]
-pub fn stonecutter_output_for_player(
-    server: Option<&crate::server::Server>,
-    player: &crate::entity::player::Player,
-    recipe_id: u32,
-) -> Option<(i16, u32, u8)> {
-    let Some(server) = server else {
-        return stonecutter_output_for_recipe_id_filtered(&[], None, recipe_id);
-    };
-    let dynamic = server.recipe_manager.get_dynamic_recipes_internal();
-    let visible = filter_dynamic_recipes_for_player(&dynamic, server, player);
-    let disabled = server.recipe_manager.get_disabled_vanilla_recipes();
-    stonecutter_output_for_recipe_id_filtered(visible.as_ref(), Some(&disabled), recipe_id)
 }
 
 fn item_descriptor(identifier: &str) -> Option<ItemDescriptorCount> {
@@ -763,21 +847,63 @@ fn append_dynamic_brewing_recipe(out: &mut BedrockDynamicRecipes, recipe: &Owned
         return;
     }
 
-    let Some(input_meta) = potion_meta(recipe.input_potion.as_deref()) else {
-        return;
-    };
-    let Some(output_meta) = potion_meta(recipe.output_potion.as_deref()) else {
-        return;
-    };
-    for (reagent_id, reagent_meta) in reagents {
-        out.potion_mixes.push(BedrockPotionMix {
-            input_id: VarInt(input_id),
-            input_meta: VarInt(input_meta),
-            reagent_id: VarInt(reagent_id),
-            reagent_meta: VarInt(reagent_meta),
-            output_id: VarInt(output_id),
-            output_meta: VarInt(output_meta),
-        });
+    match (
+        recipe.input_potion.as_deref(),
+        recipe.output_potion.as_deref(),
+    ) {
+        (Some(in_pot), Some(out_pot)) => {
+            let Some(input_meta) = potion_meta(Some(in_pot)) else {
+                return;
+            };
+            let Some(output_meta) = potion_meta(Some(out_pot)) else {
+                return;
+            };
+            for (reagent_id, reagent_meta) in reagents {
+                out.potion_mixes.push(BedrockPotionMix {
+                    input_id: VarInt(input_id),
+                    input_meta: VarInt(input_meta),
+                    reagent_id: VarInt(reagent_id),
+                    reagent_meta: VarInt(reagent_meta),
+                    output_id: VarInt(output_id),
+                    output_meta: VarInt(output_meta),
+                });
+            }
+        }
+        (Some(in_pot), None) => {
+            // Absent output_potion preserves the input potion contents on the server.
+            let Some(input_meta) = potion_meta(Some(in_pot)) else {
+                return;
+            };
+            for (reagent_id, reagent_meta) in reagents {
+                out.potion_mixes.push(BedrockPotionMix {
+                    input_id: VarInt(input_id),
+                    input_meta: VarInt(input_meta),
+                    reagent_id: VarInt(reagent_id),
+                    reagent_meta: VarInt(reagent_meta),
+                    output_id: VarInt(output_id),
+                    output_meta: VarInt(input_meta),
+                });
+            }
+        }
+        (None, Some(out_pot)) => {
+            // Absent input_potion acts as a wildcard matching any potion aux value.
+            let Some(output_meta) = potion_meta(Some(out_pot)) else {
+                return;
+            };
+            for input_meta in 0..=48 {
+                for &(reagent_id, reagent_meta) in &reagents {
+                    out.potion_mixes.push(BedrockPotionMix {
+                        input_id: VarInt(input_id),
+                        input_meta: VarInt(input_meta),
+                        reagent_id: VarInt(reagent_id),
+                        reagent_meta: VarInt(reagent_meta),
+                        output_id: VarInt(output_id),
+                        output_meta: VarInt(output_meta),
+                    });
+                }
+            }
+        }
+        (None, None) => {}
     }
 }
 

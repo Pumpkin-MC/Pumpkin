@@ -2908,9 +2908,7 @@ impl World {
         }
 
         if server.advanced_config.recipe.send_recipes
-            && let Some(data) = crate::net::bedrock::recipe::serialize_crafting_data_for_player(
-                client, server, &player,
-            )
+            && let Some(data) = server.serialize_bedrock_crafting_data_for_player(client, &player)
         {
             client.send_game_packet(data).await;
         }

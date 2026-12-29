@@ -787,34 +787,20 @@ fn execute_bedrock_request(
                         break;
                     }
                     let available = handler.recipes_for_input();
+                    let crate::net::ClientPlatform::Bedrock(bedrock) = player.client.as_ref()
+                    else {
+                        result = 1;
+                        break;
+                    };
                     let server = player.world().server.upgrade();
-                    let recipe_idx = crate::net::bedrock::recipe::stonecutter_output_for_player(
-                        server.as_deref(),
-                        player.as_ref(),
-                        recipe_id.0,
-                    )
-                    .and_then(|(out_id, out_aux, out_count)| {
-                        available.iter().position(|r| {
-                            if r.count != out_count {
-                                return false;
-                            }
-                            let item_id = r
-                                .result_id
-                                .strip_prefix("minecraft:")
-                                .unwrap_or(&r.result_id);
-                            pumpkin_data::item::Item::from_registry_key(item_id)
-                                .and_then(|item| {
-                                    pumpkin_data::item::JavaToBedrockItemMapping::from_java_item_id(
-                                        item.id,
-                                    )
-                                })
-                                .is_some_and(|m| {
-                                    m.bedrock_item.id == out_id && m.bedrock_data == out_aux
-                                })
-                        })
-                    });
-
-                    let Some(idx) = recipe_idx else {
+                    let Some(idx) =
+                        crate::net::bedrock::recipe::resolve_stonecutter_choice_for_player(
+                            bedrock,
+                            server.as_deref(),
+                            recipe_id.0,
+                            &available,
+                        )
+                    else {
                         result = 1;
                         break;
                     };

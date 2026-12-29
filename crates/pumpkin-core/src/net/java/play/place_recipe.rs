@@ -10,7 +10,8 @@ impl JavaClient {
         packet: &SPlaceRecipe,
     ) {
         use crate::net::java::recipe_helper::{
-            GenericIngredient, compute_biggest_craftable, take_n_ingredient,
+            GenericIngredient, compute_biggest_craftable, plan_recipe_assignment,
+            take_n_ingredient, take_n_matching_stack,
         };
         use crate::server::recipe::DynamicRecipe;
         use pumpkin_data::recipes::{
@@ -340,10 +341,22 @@ impl JavaClient {
         };
 
         if amount_to_craft > 0 {
+            let planned =
+                plan_recipe_assignment(&active_ingredients, &player.inventory, amount_to_craft);
+            let mut active_idx = 0usize;
             // Fill each grid slot with exactly `amount_to_craft` matching items.
             for (idx, ing) in ingredient_slots.iter().enumerate() {
                 let Some(ingredient) = ing else { continue };
-                let taken = take_n_ingredient(&player.inventory, ingredient, amount_to_craft);
+                let taken = planned
+                    .as_ref()
+                    .and_then(|p| p.get(active_idx))
+                    .map_or_else(
+                        || take_n_ingredient(&player.inventory, ingredient, amount_to_craft),
+                        |prototype| {
+                            take_n_matching_stack(&player.inventory, prototype, amount_to_craft)
+                        },
+                    );
+                active_idx += 1;
                 if !taken.is_empty() {
                     crafting_inv.set_stack(idx, taken);
                 }

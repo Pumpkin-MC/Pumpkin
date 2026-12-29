@@ -1321,4 +1321,59 @@ mod tests {
         );
         assert!(resolve_dynamic_recipe_by_display_offset(&recipes, 3).is_none());
     }
+
+    #[test]
+    fn filtered_recipe_book_add_encodes_expected_count_and_display_ids() {
+        use crate::ClientPacket as _;
+        use crate::codec::recipe::{OwnedCraftingRecipe, OwnedRecipeIngredient, OwnedRecipeResult};
+        use crate::ser::NetworkReadExt;
+
+        // Use a short vanilla visibility mask (hides all vanilla entries beyond index 0)
+        // and a dynamic visibility mask that hides index 0 while retaining index 1.
+        let result = OwnedRecipeResult::from_id_count("minecraft:diamond".to_string(), 1);
+        let recipes = vec![
+            DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
+                recipe_id: Some("test:hidden".to_string()),
+                category: RecipeCategoryTypes::Misc,
+                group: None,
+                show_notification: true,
+                ingredients: vec![OwnedRecipeIngredient::Simple("minecraft:stick".to_string())],
+                result: result.clone(),
+                remainders: Vec::new(),
+                permission: None,
+            }),
+            DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
+                recipe_id: Some("test:visible".to_string()),
+                category: RecipeCategoryTypes::Misc,
+                group: None,
+                show_notification: true,
+                ingredients: vec![OwnedRecipeIngredient::Simple("minecraft:dirt".to_string())],
+                result,
+                remainders: Vec::new(),
+                permission: None,
+            }),
+        ];
+
+        let vanilla_mask = vec![false; 1];
+        let dynamic_mask = vec![false, true];
+        let packet = CRecipeBookAddFiltered::new(true, &recipes, &dynamic_mask)
+            .with_vanilla_visibility(&vanilla_mask);
+
+        let mut buf = Vec::new();
+        packet
+            .write_packet_data(&mut buf, &JavaMinecraftVersion::V_26_4)
+            .expect("filtered packet should encode");
+        let mut cursor: &[u8] = &buf;
+
+        // Only the 1 visible dynamic recipe should be declared.
+        let count = cursor.get_var_int().expect("entry count").0;
+        assert_eq!(count, 1);
+
+        // Its display ID must preserve its stable offset (all vanilla entries + dynamic index 1).
+        let display_id = cursor.get_var_int().expect("display id").0 as usize;
+        assert_eq!(display_id, vanilla_recipe_book_display_count() + 1);
+
+        // Trailing replace flag must be `true` (last byte of packet).
+        assert_eq!(buf.last().copied(), Some(1));
+    }
 }

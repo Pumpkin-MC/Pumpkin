@@ -2273,32 +2273,41 @@ impl Player {
         let state_for_trade = merchant_state;
         let player_weak = Arc::downgrade(&self.0);
         handler.on_trade = Some(Box::new(move |offer_index| {
-            let snapshot = {
+            let (snapshot, reward_exp) = {
                 let mut state = lock_ignore_poison(&state_for_trade);
-                let offer_xp = {
+                let (offer_xp, reward_exp) = {
                     let Some(offer) = state.0.get_mut(offer_index) else {
                         return;
                     };
                     offer.uses = offer.uses.saturating_add(1);
-                    offer.xp
+                    (offer.xp, offer.reward_exp)
                 };
                 state.1 = state.1.saturating_add(offer_xp);
-                (state.0.clone(), state.1)
+                ((state.0.clone(), state.1), reward_exp)
             };
-            if let Some(player) = player_weak.upgrade()
-                && player.active_view_id() == view_id
-                && let ClientPlatform::Java(java_client) = player.client.as_ref()
-            {
-                let packet = CMerchantOffers::new(
-                    VarInt(i32::from(sync_id)),
-                    snapshot.0,
-                    VarInt(level_i32),
-                    VarInt(snapshot.1),
-                    show_progress,
-                    can_restock,
-                );
-                if let Ok(data) = java_client.serialize_packet(&packet) {
-                    java_client.try_enqueue_packet(data);
+            if let Some(player) = player_weak.upgrade() {
+                if reward_exp {
+                    let xp = rand::RngExt::random_range(&mut rand::rng(), 3u32..=6u32);
+                    pumpkin_core::entity::experience_orb::ExperienceOrbEntity::spawn(
+                        &player.world(),
+                        player.position().add_raw(0.0, 0.5, 0.0),
+                        xp,
+                    );
+                }
+                if player.active_view_id() == view_id
+                    && let ClientPlatform::Java(java_client) = player.client.as_ref()
+                {
+                    let packet = CMerchantOffers::new(
+                        VarInt(i32::from(sync_id)),
+                        snapshot.0,
+                        VarInt(level_i32),
+                        VarInt(snapshot.1),
+                        show_progress,
+                        can_restock,
+                    );
+                    if let Ok(data) = java_client.serialize_packet(&packet) {
+                        java_client.try_enqueue_packet(data);
+                    }
                 }
             }
         }));

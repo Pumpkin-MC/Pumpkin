@@ -1127,7 +1127,7 @@ impl Server {
         if self.recipe_manager.defer_sync_if_batched() {
             return;
         }
-        let players = self.get_all_players();
+        let players = self.player_list();
         if players.is_empty() {
             return;
         }
@@ -1233,6 +1233,17 @@ impl Server {
             self.datapack_manager.get_all_synced_registries(),
             pumpkin_data::loaded_tags::snapshot(),
         )
+    }
+
+    /// Serializes Bedrock `CCraftingData` for a joining player under the datapack reload lock
+    /// so recipes and tag expansion come from a consistent reload snapshot.
+    pub(crate) fn serialize_bedrock_crafting_data_for_player(
+        &self,
+        client: &crate::net::bedrock::BedrockClient,
+        player: &crate::entity::player::Player,
+    ) -> Option<bytes::Bytes> {
+        let _reloading = lock_off_worker(&self.datapack_reload);
+        crate::net::bedrock::recipe::serialize_crafting_data_for_player(client, self, player)
     }
 
     /// Sends the loaded tags to a joining client, never after those of a newer load.

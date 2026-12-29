@@ -9860,14 +9860,7 @@ impl Player {
                     stack.item.registry_key.to_string(),
                 ),
             );
-            let prep_craft = server.plugin_manager.fire_blocking(
-                server,
-                crate::plugin::api::events::inventory::prepare_item_craft::PrepareItemCraftEvent::new(
-                    self.clone(),
-                    stack.item.registry_key.to_string(),
-                ),
-            );
-            if craft_event.cancelled || prep_craft.cancelled {
+            if craft_event.cancelled {
                 cancel_screen();
                 return;
             }
@@ -9888,13 +9881,6 @@ impl Player {
                 crate::plugin::api::events::inventory::smith_item::SmithItemEvent::new(
                     self.clone(),
                     stack.item.registry_key.to_string(),
-                ),
-            );
-            server.plugin_manager.fire_blocking(
-                server,
-                crate::plugin::api::events::inventory::prepare_smithing::PrepareSmithingEvent::new(
-                    self.clone(),
-                    Some(stack.item.registry_key.to_string()),
                 ),
             );
             if smith_event.cancelled {
@@ -10095,15 +10081,35 @@ impl Player {
                 .has_handlers::<crate::plugin::api::events::inventory::prepare_item_craft::PrepareItemCraftEvent>(
                 );
 
+        let smithing_quick_move_event_gated = !plugin_gui
+            && window_type == Some(WindowType::Smithing)
+            && packet.mode == SlotActionType::QuickMove
+            && slot == 3
+            && (packet.button == 0 || packet.button == 1)
+            && server
+                .plugin_manager
+                .has_handlers::<crate::plugin::api::events::inventory::prepare_smithing::PrepareSmithingEvent>(
+                );
+
         screen_handler.disable_sync();
-        let quick_move_first_crafted = if craft_quick_move_event_gated {
+        let (quick_move_first_crafted, quick_move_first_smithed) = if craft_quick_move_event_gated {
             let can_take = screen_handler.get_behaviour().can_grab_from_slot(0)
                 && screen_handler.get_behaviour().slots[0].can_take_items(self.as_ref());
-            if can_take {
-                Some(screen_handler.quick_move(self.as_ref(), 0))
+            let moved = if can_take {
+                screen_handler.quick_move(self.as_ref(), 0)
             } else {
-                Some(ItemStack::EMPTY.clone())
-            }
+                ItemStack::EMPTY.clone()
+            };
+            (Some(moved), None)
+        } else if smithing_quick_move_event_gated {
+            let can_take = screen_handler.get_behaviour().can_grab_from_slot(3)
+                && screen_handler.get_behaviour().slots[3].can_take_items(self.as_ref());
+            let moved = if can_take {
+                screen_handler.quick_move(self.as_ref(), 3)
+            } else {
+                ItemStack::EMPTY.clone()
+            };
+            (None, Some(moved))
         } else {
             screen_handler.on_slot_click(
                 i32::from(slot),
@@ -10111,7 +10117,7 @@ impl Player {
                 packet.mode.clone(),
                 self.as_ref(),
             );
-            None
+            (None, None)
         };
 
         let extracted = furnace_output.and_then(|output| {
@@ -10297,34 +10303,79 @@ impl Player {
                 next_preview = preview;
             }
         }
-        if let Some(computed_result) = smithing_preview_after {
-            let prep_smith_event =
-                crate::plugin::api::events::inventory::prepare_smithing::PrepareSmithingEvent::new(
-                    self.clone(),
-                    None,
-                )
-                .with_result(Some(computed_result.clone()));
-            let prep_smith = server
-                .plugin_manager
-                .fire_blocking(server, prep_smith_event);
-            let changed = prep_smith
-                .result
-                .as_ref()
-                .is_none_or(|stack| !stack.is_same_stack(&computed_result));
-            if changed && self.active_view_id() == view_id {
-                let mut handler = screen_handler_arc
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if handler.get_behaviour().view_id == view_id
-                    && let Some(smithing_handler) = handler
-                        .as_any()
-                        .downcast_ref::<pumpkin_inventory::smithing_table_screen_handler::SmithingTableScreenHandler>()
-                {
-                    smithing_handler
-                        .output_inventory
-                        .set_stack(0, prep_smith.result.unwrap_or_else(|| ItemStack::EMPTY.clone()));
-                    handler.send_content_updates();
+        if let Some(mut next_smithing) = smithing_preview_after {
+            const MAX_QUICK_MOVE_SMITHING_ITERATIONS: usize = 64;
+            let mut last_quick_moved =
+                quick_move_first_smithed.unwrap_or_else(|| ItemStack::EMPTY.clone());
+            for _ in 0..MAX_QUICK_MOVE_SMITHING_ITERATIONS {
+                let computed_result = next_smithing;
+                let prep_smith_event =
+                    crate::plugin::api::events::inventory::prepare_smithing::PrepareSmithingEvent::new(
+                        self.clone(),
+                        None,
+                    )
+                    .with_result(Some(computed_result.clone()));
+                let prep_smith = server
+                    .plugin_manager
+                    .fire_blocking(server, prep_smith_event);
+                let changed = prep_smith
+                    .result
+                    .as_ref()
+                    .is_none_or(|stack| !stack.is_same_stack(&computed_result));
+                let post_event_stack = prep_smith
+                    .result
+                    .unwrap_or_else(|| ItemStack::EMPTY.clone());
+                if changed && self.active_view_id() == view_id {
+                    let mut handler = screen_handler_arc
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if handler.get_behaviour().view_id == view_id
+                        && let Some(smithing_handler) = handler
+                            .as_any()
+                            .downcast_ref::<pumpkin_inventory::smithing_table_screen_handler::SmithingTableScreenHandler>()
+                    {
+                        smithing_handler
+                            .output_inventory
+                            .set_stack(0, post_event_stack.clone());
+                        handler.send_content_updates();
+                    }
                 }
+                if !smithing_quick_move_event_gated
+                    || last_quick_moved.is_empty()
+                    || post_event_stack.is_empty()
+                    || !ItemStack::are_items_and_components_equal(
+                        &post_event_stack,
+                        &last_quick_moved,
+                    )
+                    || self.active_view_id() != view_id
+                    || self.client.closed()
+                {
+                    break;
+                }
+                let next = {
+                    let mut handler = screen_handler_arc
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if handler.get_behaviour().view_id != view_id
+                        || !handler.get_behaviour().can_grab_from_slot(3)
+                        || !handler.get_behaviour().slots[3].can_take_items(self.as_ref())
+                    {
+                        break;
+                    }
+                    let slot_inventories = handler.get_behaviour().inventories();
+                    let _gates = begin_interaction(&slot_inventories);
+                    last_quick_moved = handler.quick_move(self.as_ref(), 3);
+                    handler.send_content_updates();
+                    if last_quick_moved.is_empty() {
+                        break;
+                    }
+                    let preview = handler.get_behaviour().slots[3].get_cloned_stack();
+                    (!preview.is_empty()).then_some(preview)
+                };
+                let Some(preview) = next else {
+                    break;
+                };
+                next_smithing = preview;
             }
         }
         if let Some((rename_text, computed_cost, computed_result)) = anvil_after {

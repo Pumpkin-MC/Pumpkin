@@ -142,21 +142,27 @@ macro_rules! impl_cooking_block_entity_base {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let mut total_xp: f32 = 0.0;
                 for (recipe_id, count) in recipes.iter() {
-                    let xp = pumpkin_data::recipes::get_recipe_experience(recipe_id)
-                        .or_else(|| dynamic_xp.get(recipe_id).copied())
-                        .or_else(|| {
-                            self.recipe_manager.get().and_then(|rm| {
-                                rm.get_dynamic_recipes_internal().iter().find_map(|r| match r {
-                                    pumpkin_protocol::codec::recipe::DynamicRecipe::Cooking(
-                                        pumpkin_protocol::codec::recipe::OwnedCookingRecipeType::Smelting(c)
-                                        | pumpkin_protocol::codec::recipe::OwnedCookingRecipeType::Blasting(c)
-                                        | pumpkin_protocol::codec::recipe::OwnedCookingRecipeType::Smoking(c)
-                                        | pumpkin_protocol::codec::recipe::OwnedCookingRecipeType::CampfireCooking(c),
-                                    ) if c.recipe_id == *recipe_id => Some(c.experience),
-                                    _ => None,
-                                })
+                    let xp = self
+                        .recipe_manager
+                        .get()
+                        .and_then(|rm| {
+                            let normalized = $crate::server::recipe::normalize_recipe_id(recipe_id);
+                            rm.get_dynamic_recipes_internal().iter().find_map(|r| match r {
+                                pumpkin_protocol::codec::recipe::DynamicRecipe::Cooking(
+                                    pumpkin_protocol::codec::recipe::OwnedCookingRecipeType::Smelting(c)
+                                    | pumpkin_protocol::codec::recipe::OwnedCookingRecipeType::Blasting(c)
+                                    | pumpkin_protocol::codec::recipe::OwnedCookingRecipeType::Smoking(c)
+                                    | pumpkin_protocol::codec::recipe::OwnedCookingRecipeType::CampfireCooking(c),
+                                ) if $crate::server::recipe::normalize_recipe_id(&c.recipe_id)
+                                    == normalized =>
+                                {
+                                    Some(c.experience)
+                                }
+                                _ => None,
                             })
-                        });
+                        })
+                        .or_else(|| dynamic_xp.get(recipe_id).copied())
+                        .or_else(|| pumpkin_data::recipes::get_recipe_experience(recipe_id));
                     if let Some(xp) = xp {
                         total_xp += xp * (*count as f32);
                     }
@@ -183,7 +189,8 @@ macro_rules! impl_cooking_block_entity_base {
                 let side_item_stack = &items[2];
 
                 if side_item_stack.is_empty() {
-                    return !is_top_items_empty;
+                    let limit = max_count.min(recipe.result.get_max_stack_size());
+                    return !is_top_items_empty && recipe.result.item_count <= limit;
                 }
 
                 let limit = max_count.min(side_item_stack.get_max_stack_size());
@@ -766,6 +773,15 @@ macro_rules! impl_block_entity_for_cooking {
                     }
                 }
 
+                let mut dynamic_xp_map = HashMap::new();
+                if let Some(xp_compound) = nbt.get_compound("DynamicRecipesXp") {
+                    for (recipe_id, tag) in &xp_compound.child_tags {
+                        if let pumpkin_nbt::tag::NbtTag::Float(xp) = tag {
+                            dynamic_xp_map.insert(recipe_id.to_string(), *xp);
+                        }
+                    }
+                }
+
                 let mut furnace = Self {
                     position,
                     dirty: AtomicBool::new(false),
@@ -776,7 +792,7 @@ macro_rules! impl_block_entity_for_cooking {
                     lit_total_time,
                     lit_time_remaining,
                     recipes_used: std::sync::Mutex::new(recipes_used_map),
-                    dynamic_recipe_xp: std::sync::Mutex::new(HashMap::new()),
+                    dynamic_recipe_xp: std::sync::Mutex::new(dynamic_xp_map),
                     recipe_manager: std::sync::OnceLock::new(),
                     metadata: $crate::block::entities::ContainerMetadata::from_nbt(nbt),
                 };
@@ -807,6 +823,27 @@ macro_rules! impl_block_entity_for_cooking {
                         nbt.put(
                             "RecipesUsed",
                             pumpkin_nbt::tag::NbtTag::Compound(recipes_compound),
+                        );
+                    }
+                }
+
+                // Persist dynamic recipe XP rates alongside RecipesUsed so chunk reloads keep earned XP.
+                {
+                    let dynamic_xp = self
+                        .dynamic_recipe_xp
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if !dynamic_xp.is_empty() {
+                        let mut xp_compound = pumpkin_nbt::compound::NbtCompound::new();
+                        for (recipe_id, xp) in dynamic_xp.iter() {
+                            xp_compound.put(
+                                recipe_id.as_str(),
+                                pumpkin_nbt::tag::NbtTag::Float(*xp),
+                            );
+                        }
+                        nbt.put(
+                            "DynamicRecipesXp",
+                            pumpkin_nbt::tag::NbtTag::Compound(xp_compound),
                         );
                     }
                 }

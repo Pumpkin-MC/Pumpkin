@@ -18,7 +18,7 @@
 //! async fn register_recipes(server: &Server) {
 //!     let manager = server.get_recipe_manager();
 //!
-//!     manager.register(
+//!     manager.register_recipe(
 //!         ShapedRecipeBuilder::new("my_plugin:super_sword", ItemStack::new("minecraft:diamond_sword", 1))
 //!             .pattern([
 //!                 " D ",
@@ -44,7 +44,7 @@
 //! async fn register_recipes(server: &Server) {
 //!     let manager = server.get_recipe_manager();
 //!
-//!     manager.register(
+//!     manager.register_recipe(
 //!         ShapelessRecipeBuilder::new("my_plugin:flint_from_gravel", ItemStack::new("minecraft:flint", 1))
 //!             .ingredient_count("minecraft:gravel", 3)
 //!             .category(RecipeCategory::Misc)
@@ -62,7 +62,7 @@
 //! async fn register_recipes(server: &Server) {
 //!     let manager = server.get_recipe_manager();
 //!
-//!     manager.register(
+//!     manager.register_recipe(
 //!         CookingRecipeBuilder::smelting(
 //!             "my_plugin:fast_iron",
 //!             "minecraft:raw_iron",
@@ -119,6 +119,22 @@ pub enum Ingredient {
 }
 
 impl Ingredient {
+    /// Clones this ingredient when it does not contain a non-cloneable [`ItemStack`] handle.
+    #[must_use]
+    pub fn try_clone(&self) -> Option<Self> {
+        match self {
+            Self::Item(s) => Some(Self::Item(s.clone())),
+            Self::Tag(s) => Some(Self::Tag(s.clone())),
+            Self::OneOf(v) => Some(Self::OneOf(v.clone())),
+            Self::CustomData { item, key, value } => Some(Self::CustomData {
+                item: item.clone(),
+                key: key.clone(),
+                value: value.clone(),
+            }),
+            Self::Exact(_) | Self::ExactOneOf(_) => None,
+        }
+    }
+
     /// Creates an ingredient matching a specific item ID.
     ///
     /// If no namespace is provided (e.g., `"diamond"`), `"minecraft:"` is prepended.
@@ -663,6 +679,7 @@ pub struct ShapelessRecipeBuilder {
     category: Option<RecipeCategory>,
     show_notification: Option<bool>,
     permission: Option<String>,
+    non_cloneable_repeat: bool,
 }
 
 impl ShapelessRecipeBuilder {
@@ -677,6 +694,7 @@ impl ShapelessRecipeBuilder {
             category: None,
             show_notification: None,
             permission: None,
+            non_cloneable_repeat: false,
         }
     }
 
@@ -726,17 +744,26 @@ impl ShapelessRecipeBuilder {
     }
 
     /// Adds multiple copies of an ingredient to the recipe.
+    ///
+    /// Supports item IDs, tags, `OneOf`, and `CustomData` ingredients. For `Exact` / `ExactOneOf`
+    /// ingredients with `count > 1`, call [`ShapelessRecipeBuilder::ingredient`] for each slot.
     #[must_use]
-    pub fn ingredient_count(
-        mut self,
-        ingredient: impl Clone + Into<Ingredient>,
-        count: usize,
-    ) -> Self {
+    pub fn ingredient_count(mut self, ingredient: impl Into<Ingredient>, count: usize) -> Self {
         if let Some(last) = count.checked_sub(1) {
-            for _ in 0..last {
-                self.ingredients.push((ingredient.clone().into(), None));
+            let ing = ingredient.into();
+            if last > 0 {
+                if let Some(first_copy) = ing.try_clone() {
+                    self.ingredients.push((first_copy, None));
+                    for _ in 1..last {
+                        if let Some(copy) = ing.try_clone() {
+                            self.ingredients.push((copy, None));
+                        }
+                    }
+                } else {
+                    self.non_cloneable_repeat = true;
+                }
             }
-            self.ingredients.push((ingredient.into(), None));
+            self.ingredients.push((ing, None));
         }
         self
     }
@@ -786,9 +813,14 @@ impl ShapelessRecipeBuilder {
     ///
     /// # Errors
     /// Returns [`RecipeError`] if the ID is empty, ingredients list is empty, or exceeds 9 items.
-    pub const fn validate(&self) -> Result<(), RecipeError> {
+    pub fn validate(&self) -> Result<(), RecipeError> {
         if self.id.is_empty() {
             return Err(RecipeError::EmptyId);
+        }
+        if self.non_cloneable_repeat {
+            return Err(RecipeError::InvalidIngredient(
+                "exact ItemStack ingredients cannot be repeated with ingredient_count; call .ingredient(...) for each slot".to_string(),
+            ));
         }
         if self.ingredients.is_empty() {
             return Err(RecipeError::NoIngredients);

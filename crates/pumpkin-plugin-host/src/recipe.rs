@@ -937,6 +937,7 @@ async fn build_validated_shaped(
         }
     }
 
+    let trimmed_pattern = trim_shaped_pattern(&recipe.pattern)?;
     let category = validate_crafting_category(recipe.category)?;
     let result = validated_recipe_output(&recipe.output).await?;
 
@@ -946,11 +947,44 @@ async fn build_validated_shaped(
         group: recipe.group,
         show_notification: recipe.show_notification.unwrap_or(true),
         key: owned_keys,
-        pattern: recipe.pattern,
+        pattern: trimmed_pattern,
         result,
         remainders,
         permission: normalize_permission(recipe.permission),
     }))
+}
+
+fn trim_shaped_pattern(pattern: &[String]) -> Result<Vec<String>, RecipeError> {
+    let mut min_row = usize::MAX;
+    let mut max_row = 0usize;
+    let mut min_col = usize::MAX;
+    let mut max_col = 0usize;
+    for (r, row) in pattern.iter().enumerate() {
+        for (c, ch) in row.chars().enumerate() {
+            if ch != ' ' {
+                min_row = min_row.min(r);
+                max_row = max_row.max(r);
+                min_col = min_col.min(c);
+                max_col = max_col.max(c);
+            }
+        }
+    }
+    if min_row == usize::MAX {
+        return Err(RecipeError::InvalidPattern(
+            "shaped pattern cannot contain only spaces".to_string(),
+        ));
+    }
+    let width = max_col - min_col + 1;
+    let mut trimmed = Vec::with_capacity(max_row - min_row + 1);
+    for row in &pattern[min_row..=max_row] {
+        let chars: Vec<char> = row.chars().collect();
+        let mut line = String::with_capacity(width);
+        for c in min_col..=max_col {
+            line.push(chars.get(c).copied().unwrap_or(' '));
+        }
+        trimmed.push(line);
+    }
+    Ok(trimmed)
 }
 
 async fn build_validated_shapeless(
@@ -1074,6 +1108,16 @@ async fn build_validated_smithing_trim(
     validate_resource_id(&recipe.pattern).map_err(|_| {
         RecipeError::InvalidParameter(format!("invalid trim pattern '{}'", recipe.pattern))
     })?;
+    let pattern_key = recipe
+        .pattern
+        .strip_prefix("minecraft:")
+        .unwrap_or(&recipe.pattern);
+    if pumpkin_data::trim_pattern::TrimPattern::from_name(pattern_key).is_none() {
+        return Err(RecipeError::InvalidParameter(format!(
+            "unknown trim pattern '{}'",
+            recipe.pattern
+        )));
+    }
     Ok(DynamicRecipe::SmithingTrim(OwnedSmithingTrimRecipe {
         recipe_id: id,
         template,
