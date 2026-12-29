@@ -16,7 +16,16 @@ pub(crate) fn total_cook_time(recipe: Option<&GenericCookingRecipe>) -> u16 {
 }
 
 /// `AbstractFurnaceBlockEntity.canBurn` for `count` of `item`, which has no component changes.
-pub(crate) fn can_burn(items: &[ItemStack; 3], item: &Item, count: u8, max_count: u8) -> bool {
+/// Also checks that `input` was not taken out or swapped since the tick read it.
+pub(crate) fn can_burn(
+    items: &[ItemStack; 3],
+    input: &Item,
+    (item, count): (&Item, u8),
+    max_count: u8,
+) -> bool {
+    if items[0].is_empty() || items[0].item != input {
+        return false;
+    }
     let stored = &items[2];
     stored.is_empty()
         || stored.item == item
@@ -196,12 +205,12 @@ macro_rules! impl_cooking_block_entity_base {
                     .items
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if items[0].is_empty()
-                    || items[0].item != input
-                    || !$crate::block::entities::furnace_like_block_entity::can_burn(
-                        &items, item, count, max_count,
-                    )
-                {
+                if !$crate::block::entities::furnace_like_block_entity::can_burn(
+                    &items,
+                    input,
+                    (item, count),
+                    max_count,
+                ) {
                     return false;
                 }
 
@@ -522,12 +531,12 @@ macro_rules! impl_block_entity_for_cooking {
                 let can_accept_output = furnace_recipe
                     .as_ref()
                     .and_then(|recipe| recipe.result())
-                    .is_some_and(|(item, count)| {
+                    .is_some_and(|output| {
                         self.items.try_read().is_ok_and(|items| {
                             $crate::block::entities::furnace_like_block_entity::can_burn(
                                 &items,
-                                item,
-                                count,
+                                top_item.item,
+                                output,
                                 self.get_max_count_per_stack(),
                             )
                         })

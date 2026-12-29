@@ -118,10 +118,9 @@ impl BlockEntity for CampfireBlockEntity {
                 let mut total = self.cooking_total_times[slot]
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if *total <= 0 {
-                    let Some(recipe) = &recipe else {
-                        continue;
-                    };
+                if *total <= 0
+                    && let Some(recipe) = &recipe
+                {
                     let mut cooking_time = recipe.cooking_time();
                     if let Some(server) = world.server.upgrade() {
                         let mut event = crate::plugin::api::events::block::campfire_start::CampfireStartEvent::new(

@@ -132,6 +132,8 @@ impl RecipeProvider for RecipeManager {
         })
     }
 
+    // TODO: key recipes by id like vanilla `RecipeMap`, so a data pack replaces a built-in recipe.
+    // Until then one that reuses a built-in id for another ingredient gives the built-in experience.
     fn get_cooking_experience(&self, recipe_id: &str) -> Option<f32> {
         get_recipe_experience(recipe_id).or_else(|| {
             self.dynamic_recipes
