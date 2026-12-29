@@ -9,7 +9,9 @@ use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::plugin::api::events::world::loot_generate::LootGenerateEvent;
 use crate::world::World;
-use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
+use crate::world::loot::{
+    LootContextParameters, LootUnpackGate, generate_loot_from_handle, unpack_loot_fields_with_gate,
+};
 
 thread_local! {
     /// Containers (world address, position) whose `LootGenerateEvent` is being handled on this thread.
@@ -87,38 +89,45 @@ pub fn unpack_loot_fields<const N: usize>(
     seed: i64,
     items: &RwLock<[ItemStack; N]>,
     player: Option<&Player>,
+    gate: &LootUnpackGate,
 ) -> bool {
     let key = event_key(world, position);
     if dispatch_contains(key) {
+        return false;
+    }
+    if gate.is_unpacking() {
+        gate.wait();
         return false;
     }
     let pending_key = loot_table
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    let cancelled_key = pending_key.filter(|loot_key| {
+    let Some(pending_key) = pending_key else {
+        return false;
+    };
+    let cancelled_key = Some(pending_key).filter(|loot_key| {
         let _dispatch = LootEventDispatch::enter(key);
         world.cancelled_by_plugin(|| LootGenerateEvent::new(loot_key.clone()))
     });
-    let mut unpacked = None;
-    let result =
-        crate::world::loot::unpack_loot_into_slots(loot_table, seed, items, |loot_key, seed| {
-            let generated = if cancelled_key.as_deref() == Some(loot_key.as_str()) {
-                Vec::new()
-            } else {
-                generate_container_loot(world, position, player, &loot_key, seed)
-            };
-            unpacked = Some(loot_key);
-            generated
-        });
-    if let (Some(player), Some(loot_key)) = (player, unpacked) {
+    let unpacked = unpack_loot_fields_with_gate(loot_table, seed, items, gate, |loot_key, seed| {
+        if cancelled_key.as_deref() == Some(loot_key.as_str()) {
+            Vec::new()
+        } else {
+            generate_container_loot(world, position, player, &loot_key, seed)
+        }
+    });
+    let Some(loot_key) = unpacked else {
+        return false;
+    };
+    if let Some(player) = player {
         player.trigger_advancement(
             crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerGeneratesContainerLoot {
                 loot_table_id: loot_key,
             },
         );
     }
-    result.is_some()
+    true
 }
 
 fn generate_container_loot(

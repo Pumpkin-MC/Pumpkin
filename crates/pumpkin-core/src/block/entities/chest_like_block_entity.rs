@@ -32,6 +32,7 @@ macro_rules! impl_block_entity_for_chest {
                     viewers: $crate::block::viewer::ViewerCountTracker::at(position),
                     loot_table: StdMutex::new(loot_table_key),
                     loot_table_seed,
+                    loot_gate: $crate::world::loot::LootUnpackGate::default(),
                     metadata: $crate::block::entities::ContainerMetadata::from_nbt(nbt),
                 };
 
@@ -57,6 +58,7 @@ macro_rules! impl_block_entity_for_chest {
             fn write_nbt(&self, nbt: &mut pumpkin_nbt::compound::NbtCompound) {
                 use pumpkin_inventory::Inventory;
 
+                self.loot_gate.wait();
                 let loot_table_key = {
                     let guard = self
                         .loot_table
@@ -119,6 +121,7 @@ macro_rules! impl_block_entity_for_chest {
 
             fn chunk_data_nbt(&self) -> Option<pumpkin_nbt::compound::NbtCompound> {
                 let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
+                self.loot_gate.wait();
                 let has_loot_table = self
                     .loot_table
                     .lock()
@@ -151,11 +154,12 @@ macro_rules! impl_block_entity_for_chest {
                 &self,
                 generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>,
             ) {
-                if $crate::world::loot::unpack_loot_into_slots(
+                if $crate::world::loot::unpack_loot_fields_with_gate(
                     &self.loot_table,
                     self.loot_table_seed,
                     &self.items,
-                    |key, seed| generate(key, seed),
+                    &self.loot_gate,
+                    generate,
                 )
                 .is_some()
                 {
@@ -178,6 +182,7 @@ macro_rules! impl_block_entity_for_chest {
             }
 
             fn apply_item_components(&self, stack: &ItemStack) {
+                self.loot_gate.wait();
                 self.metadata.apply_item_components(stack);
                 if let Some(loot) = stack
                     .get_data_component::<pumpkin_data::data_component_impl::ContainerLootImpl>()
@@ -200,6 +205,7 @@ macro_rules! impl_block_entity_for_chest {
             }
 
             fn collect_pick_item_components(&self, stack: &mut ItemStack) {
+                self.loot_gate.wait();
                 self.metadata.collect_item_components(stack);
                 let items = self
                     .items
@@ -229,6 +235,7 @@ macro_rules! impl_inventory_for_chest {
             }
 
             fn is_empty(&self) -> bool {
+                self.loot_gate.wait();
                 let items = self
                     .items
                     .read()
@@ -237,6 +244,7 @@ macro_rules! impl_inventory_for_chest {
             }
 
             fn get_stack(&self, slot: usize) -> ItemStack {
+                self.loot_gate.wait();
                 let items = self
                     .items
                     .read()
@@ -245,6 +253,7 @@ macro_rules! impl_inventory_for_chest {
             }
 
             fn remove_stack(&self, slot: usize) -> ItemStack {
+                self.loot_gate.wait();
                 let mut items = self
                     .items
                     .write()
@@ -255,6 +264,7 @@ macro_rules! impl_inventory_for_chest {
             }
 
             fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
+                self.loot_gate.wait();
                 let mut items = self
                     .items
                     .write()
@@ -269,6 +279,7 @@ macro_rules! impl_inventory_for_chest {
             }
 
             fn set_stack(&self, slot: usize, stack: ItemStack) {
+                self.loot_gate.wait();
                 let mut items = self
                     .items
                     .write()
@@ -282,6 +293,7 @@ macro_rules! impl_inventory_for_chest {
                 slot: usize,
                 update: &mut dyn FnMut(&mut ItemStack) -> bool,
             ) -> bool {
+                self.loot_gate.wait();
                 pumpkin_inventory::update_locked_stack(&self.items, slot, update)
             }
 
@@ -312,6 +324,7 @@ macro_rules! impl_clearable_for_chest {
     ($struct_name:ty) => {
         impl pumpkin_inventory::Clearable for $struct_name {
             fn clear(&self) {
+                self.loot_gate.wait();
                 let mut items = self
                     .items
                     .write()
@@ -406,6 +419,7 @@ macro_rules! impl_chest_helper_methods {
                     viewers: $crate::block::viewer::ViewerCountTracker::at(position),
                     loot_table: StdMutex::new(None),
                     loot_table_seed: 0,
+                    loot_gate: $crate::world::loot::LootUnpackGate::default(),
                     metadata: $crate::block::entities::ContainerMetadata::default(),
                 }
             }

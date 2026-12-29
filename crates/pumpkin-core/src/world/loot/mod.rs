@@ -640,6 +640,107 @@ pub fn place_items_in_slots(slots: &mut [ItemStack], items_to_place: Vec<ItemSta
     });
 }
 
+#[derive(Default)]
+struct LootGateState {
+    owner: Option<std::thread::ThreadId>,
+}
+
+/// Coordinates lazy loot unpacking with readers and serialization.
+///
+/// The unpacking thread owns the gate for the whole transition. Other threads wait until the
+/// pending key has been cleared and the generated items are visible.
+#[derive(Default)]
+pub struct LootUnpackGate {
+    state: std::sync::Mutex<LootGateState>,
+    finished: std::sync::Condvar,
+}
+
+impl LootUnpackGate {
+    fn lock(&self) -> std::sync::MutexGuard<'_, LootGateState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Waits for another thread's unpack to finish. A reentrant call from the unpacking thread
+    /// returns so callbacks can still inspect the unopened state without deadlocking.
+    pub fn wait(&self) {
+        let current = std::thread::current().id();
+        let mut state = self.lock();
+        while let Some(owner) = state.owner {
+            if owner == current {
+                return;
+            }
+            state = self
+                .finished
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    pub fn is_unpacking(&self) -> bool {
+        self.lock().owner.is_some()
+    }
+
+    fn try_start(&self) -> Option<LootUnpackGuard<'_>> {
+        let mut state = self.lock();
+        if state.owner.is_some() {
+            return None;
+        }
+        state.owner = Some(std::thread::current().id());
+        drop(state);
+        Some(LootUnpackGuard { gate: self })
+    }
+}
+
+struct LootUnpackGuard<'a> {
+    gate: &'a LootUnpackGate,
+}
+
+impl Drop for LootUnpackGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.gate.lock();
+        state.owner = None;
+        drop(state);
+        self.gate.finished.notify_all();
+    }
+}
+
+/// Unpacks loot while retaining the pending key until placement is complete.
+///
+/// Readers wait on `gate`, so serialization observes either the pending key or the completed
+/// inventory.
+pub fn unpack_loot_fields_with_gate<const N: usize>(
+    loot_table: &std::sync::Mutex<Option<String>>,
+    seed: i64,
+    items: &std::sync::RwLock<[ItemStack; N]>,
+    gate: &LootUnpackGate,
+    generate: impl FnOnce(String, i64) -> Vec<ItemStack>,
+) -> Option<String> {
+    let Some(_guard) = gate.try_start() else {
+        gate.wait();
+        return None;
+    };
+    let key = loot_table
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()?;
+    let generated = generate(key.clone(), seed);
+    {
+        let mut slots = items
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        place_items_in_slots(&mut *slots, generated, seed);
+    };
+    let mut table = loot_table
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if table.as_deref() == Some(key.as_str()) {
+        *table = None;
+    }
+    Some(key)
+}
+
 /// Vanilla `RandomizableContainer.unpackLootTable` lock protocol for concurrent containers.
 ///
 /// Takes the pending loot-table key so another unpack cannot run, runs `generate` with neither

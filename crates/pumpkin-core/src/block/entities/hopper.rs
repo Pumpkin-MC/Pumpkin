@@ -9,6 +9,7 @@ use crate::plugin::api::events::inventory::hopper_inventory_search::HopperInvent
 use crate::plugin::api::events::inventory::inventory_move_item::InventoryMoveItemEvent;
 use crate::plugin::api::events::inventory::inventory_pickup_item::InventoryPickupItemEvent;
 use crate::world::World;
+use crate::world::loot::{LootUnpackGate, unpack_loot_fields_with_gate};
 use pumpkin_data::block_properties::{
     BlockProperties, ChestLikeProperties, FacingHopper, HopperLikeProperties,
 };
@@ -47,7 +48,7 @@ pub struct HopperBlockEntity {
     world: OnceLock<Weak<World>>,
     pub loot_table: Mutex<Option<String>>,
     pub loot_table_seed: AtomicI64,
-    rolling_loot: AtomicBool,
+    loot_gate: LootUnpackGate,
 }
 
 #[must_use]
@@ -74,6 +75,7 @@ fn hopper_properties(block: BlockId, state_id: BlockStateId) -> Option<HopperLik
 
 impl BlockEntity for HopperBlockEntity {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
+        self.loot_gate.wait();
         nbt.put(
             TRANSFER_COOLDOWN_TAG,
             NbtTag::Int(self.cooldown_time.load(Ordering::Relaxed)),
@@ -111,7 +113,7 @@ impl BlockEntity for HopperBlockEntity {
             world: OnceLock::new(),
             loot_table: Mutex::new(loot_table),
             loot_table_seed: AtomicI64::new(loot_table_seed),
-            rolling_loot: AtomicBool::new(false),
+            loot_gate: LootUnpackGate::default(),
         };
 
         if !has_loot_table {
@@ -133,8 +135,14 @@ impl BlockEntity for HopperBlockEntity {
 
     fn unpack_loot_table_with(&self, generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {
         let seed = self.loot_table_seed.load(Ordering::Relaxed);
-        if crate::world::loot::unpack_loot_into_slots(&self.loot_table, seed, &self.items, generate)
-            .is_some()
+        if unpack_loot_fields_with_gate(
+            &self.loot_table,
+            seed,
+            &self.items,
+            &self.loot_gate,
+            generate,
+        )
+        .is_some()
         {
             self.loot_table_seed.store(0, Ordering::Relaxed);
             self.mark_dirty();
@@ -229,6 +237,7 @@ impl BlockEntity for HopperBlockEntity {
     }
 
     fn apply_item_components(&self, stack: &ItemStack) {
+        self.loot_gate.wait();
         self.metadata.apply_item_components(stack);
         if let Some(loot) = stack.get_data_component::<ContainerLootImpl>() {
             *self
@@ -251,6 +260,7 @@ impl BlockEntity for HopperBlockEntity {
     }
 
     fn collect_pick_item_components(&self, stack: &mut ItemStack) {
+        self.loot_gate.wait();
         self.metadata.collect_item_components(stack);
         if let Some(loot_table) = self.loot_table_key() {
             stack.set_data_component(ContainerLootImpl {
@@ -319,14 +329,11 @@ impl HopperBlockEntity {
             world: OnceLock::new(),
             loot_table: Mutex::new(None),
             loot_table_seed: AtomicI64::new(0),
-            rolling_loot: AtomicBool::new(false),
+            loot_gate: LootUnpackGate::default(),
         }
     }
 
     fn unpack_loot_table(&self) -> bool {
-        if self.rolling_loot.load(Ordering::Relaxed) {
-            return false;
-        }
         let Some(world) = self.world.get().and_then(Weak::upgrade) else {
             return false;
         };
@@ -338,9 +345,6 @@ impl HopperBlockEntity {
     }
 
     fn unpack_loot_table_in(&self, world: &World, player: Option<&Player>) -> bool {
-        if self.rolling_loot.swap(true, Ordering::Relaxed) {
-            return false;
-        }
         let seed = self.loot_table_seed.load(Ordering::Relaxed);
         let unpacked = loot::unpack_loot_fields(
             world,
@@ -349,8 +353,8 @@ impl HopperBlockEntity {
             seed,
             &self.items,
             player,
+            &self.loot_gate,
         );
-        self.rolling_loot.store(false, Ordering::Relaxed);
         if unpacked {
             self.loot_table_seed.store(0, Ordering::Relaxed);
             self.mark_dirty();
@@ -555,6 +559,7 @@ impl HopperBlockEntity {
 
     fn inventory_full(&self) -> bool {
         self.unpack_loot_table();
+        self.loot_gate.wait();
         self.read_items()
             .iter()
             .all(|item| !item.is_empty() && item.item_count == item.get_max_stack_size())
@@ -821,6 +826,8 @@ impl HopperBlockEntity {
         // Vanilla `wasEmpty` only matters for a hopper target. Read under the same lock as the
         // insert and the cooldown, so two sources filling one empty hopper can't both see it empty.
         if let Some(hopper) = to.as_any().downcast_ref::<Self>() {
+            hopper.unpack_loot_table();
+            hopper.loot_gate.wait();
             let mut items = hopper.write_items();
             let was_empty = items.iter().all(ItemStack::is_empty);
             let Some(dst) = items.get_mut(slot) else {
@@ -894,12 +901,14 @@ impl Inventory for HopperBlockEntity {
 
     fn is_empty(&self) -> bool {
         self.unpack_loot_table();
+        self.loot_gate.wait();
         let items = self.read_items();
         items.iter().all(ItemStack::is_empty)
     }
 
     fn get_stack(&self, slot: usize) -> ItemStack {
         self.unpack_loot_table();
+        self.loot_gate.wait();
         let items = self.read_items();
         items
             .get(slot)
@@ -909,6 +918,7 @@ impl Inventory for HopperBlockEntity {
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
         self.unpack_loot_table();
+        self.loot_gate.wait();
         let mut items = self.write_items();
         let Some(slot_item) = items.get_mut(slot) else {
             return ItemStack::EMPTY.clone();
@@ -920,6 +930,7 @@ impl Inventory for HopperBlockEntity {
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
         self.unpack_loot_table();
+        self.loot_gate.wait();
         let mut items = self.write_items();
         let Some(slot_item) = items.get_mut(slot) else {
             return ItemStack::EMPTY.clone();
@@ -935,6 +946,7 @@ impl Inventory for HopperBlockEntity {
 
     fn set_stack(&self, slot: usize, stack: ItemStack) {
         self.unpack_loot_table();
+        self.loot_gate.wait();
         let mut stack = stack;
         let max_count = stack
             .get_max_stack_size()
@@ -951,6 +963,7 @@ impl Inventory for HopperBlockEntity {
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
         self.unpack_loot_table();
+        self.loot_gate.wait();
         pumpkin_inventory::update_locked_stack(&self.items, slot, update)
     }
 
@@ -974,6 +987,7 @@ impl Inventory for HopperBlockEntity {
 impl Clearable for HopperBlockEntity {
     fn clear(&self) {
         self.unpack_loot_table();
+        self.loot_gate.wait();
         let mut items = self.write_items();
         items.fill_with(|| ItemStack::EMPTY.clone());
         self.mark_dirty();
