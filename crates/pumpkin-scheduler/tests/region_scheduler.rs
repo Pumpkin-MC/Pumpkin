@@ -1273,6 +1273,38 @@ async fn cancelling_a_parked_root_runs_cleanup_in_its_reservation_before_join() 
 }
 
 #[tokio::test]
+async fn stopping_a_parked_callback_runs_cleanup_in_its_reservation() {
+    use pumpkin_scheduler::RegionContext;
+
+    struct Cleanup(RegionRoute);
+
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            assert_eq!(RegionContext::current().unwrap().route(), self.0);
+        }
+    }
+
+    let region = start(1, 1, 0, 2, 8192);
+    let target = region.clone();
+    let (entered, started) = oneshot::channel();
+    let child = region
+        .submit_owned(region.route(), 0, move |parent| async move {
+            let child = target.submit_callback(&parent, 0, move |context| async move {
+                let _cleanup = Cleanup(context.route());
+                entered.send(()).unwrap();
+                std::future::pending::<Result<(), SchedulerError>>().await
+            })?;
+            started.await.unwrap();
+            Ok(child)
+        })
+        .unwrap()
+        .await
+        .unwrap();
+    region.stop();
+    assert!(matches!(child.await, Err(SchedulerError::Stopped)));
+}
+
+#[tokio::test]
 async fn stopping_wakes_a_root_waiting_for_an_unrelated_event() {
     let region = start(1, 1, 0, 1, 4096);
     let owner = region.owner().clone();
@@ -1790,13 +1822,15 @@ async fn invoking_a_saved_ancestor_keeps_the_current_caller_reachable() {
     let (a, b) = (a.owner(), b.owner());
     a.run(a.route(), |saved| async move {
         b.run(b.route(), |_| async move {
-            a.invoke(&saved, || {
+            let check = || {
                 let current = RegionContext::current().unwrap();
                 assert_eq!(current.route(), a.route());
                 current.with_region(b.route(), || {
                     assert_eq!(RegionContext::current().unwrap().route(), b.route());
                 })
-            })?
+            };
+            a.invoke(&saved, check)??;
+            a.step_in(&saved, None, |_, _| check())?
         })
         .await
     })

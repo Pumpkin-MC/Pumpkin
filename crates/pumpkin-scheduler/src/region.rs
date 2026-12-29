@@ -541,6 +541,18 @@ impl RegionContext {
         self.execute_with(lock_execution(&self.inner.execution), operation)
     }
 
+    fn execute_with_caller<R>(&self, work: impl FnOnce() -> R) -> Result<R, SchedulerError> {
+        if let Some(caller) = Self::current()
+            && Arc::ptr_eq(&caller.inner.execution, &self.inner.execution)
+            && !Arc::ptr_eq(&caller.inner, &self.inner)
+        {
+            let mut selected = self.clone();
+            selected.set_parent(Some(caller))?;
+            return Ok(selected.execute(work));
+        }
+        Ok(self.execute(work))
+    }
+
     fn is_executing(&self) -> bool {
         EXECUTION_STEPS.with(|steps| {
             steps
@@ -980,15 +992,7 @@ impl<S: Send + 'static> RegionOwner<S> {
         work: impl FnOnce() -> R,
     ) -> Result<R, SchedulerError> {
         let _invocation = self.enter(context)?;
-        if let Some(caller) = RegionContext::current()
-            && Arc::ptr_eq(&caller.inner.execution, &context.inner.execution)
-            && !Arc::ptr_eq(&caller.inner, &context.inner)
-        {
-            let mut selected = context.clone();
-            selected.set_parent(Some(caller))?;
-            return Ok(selected.execute(work));
-        }
-        Ok(context.execute(work))
+        context.execute_with_caller(work)
     }
 
     /// Retains an active operation until its state access has finished.
@@ -1376,7 +1380,9 @@ impl<S: Send + 'static> RegionOwner<S> {
         operation: impl for<'a> FnOnce(&'a mut S, RegionOwnerToken<'a>) -> R,
     ) -> Result<R, SchedulerError> {
         self.check_context_owner(context)?;
-        context.execute(|| self.step_checked(Some(context), expected_revision, operation))
+        context.execute_with_caller(|| {
+            self.step_checked(Some(context), expected_revision, operation)
+        })?
     }
 
     fn step_checked<R>(
@@ -1718,6 +1724,7 @@ impl<S: Send + 'static> RegionScheduler<S> {
         callback.set_parent(Some(parent))?;
         // A callback shares the execution permit but cannot reuse reservations
         // acquired after submission. Give it its own node in the wait graph.
+        let owner = self.owner.clone();
         let identity = Arc::new(());
         let (pending, wait) = PendingRegionTask::new(&self.owner, Some(&identity));
         let mut handle = self.submit(
@@ -1727,9 +1734,8 @@ impl<S: Send + 'static> RegionScheduler<S> {
                 inner.task = Some(child);
                 inner.callback = Some(identity);
                 inner.held_parents = inner.depth;
-                callback
-                    .clone()
-                    .scope(async move {
+                owner
+                    .run_reserved(&callback, move |callback| async move {
                         let _invocation = callback.retain()?;
                         pending.check_start()?;
                         let _pending = pending;
