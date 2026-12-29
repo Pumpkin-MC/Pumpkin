@@ -164,7 +164,7 @@ impl RecipeManager {
             .category
             .map_or(RecipeCategoryTypes::Misc, RecipeCategoryTypes::from);
 
-        let owned_cooking = OwnedCookingRecipe {
+        let owned_cooking = Arc::new(OwnedCookingRecipe {
             recipe_id: id,
             category,
             group: recipe.group,
@@ -172,7 +172,7 @@ impl RecipeManager {
             cooking_time: recipe.cooking_time as i32,
             experience: recipe.experience,
             result,
-        };
+        });
 
         let dynamic_recipe = match station_type {
             CookingType::Smelting => {

@@ -7,6 +7,7 @@ use pumpkin_data::{
 };
 use pumpkin_inventory::Inventory;
 use pumpkin_inventory::{
+    crafting::recipe_provider::RecipeProvider,
     furnace_like::furnace_like_screen_handler::FurnaceLikeScreenHandler,
     player::player_inventory::PlayerInventory,
     screen_handler::{InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler},
@@ -25,6 +26,7 @@ struct BlastingFurnaceScreenFactory {
     inventory: Arc<dyn Inventory>,
     property_delegate: Arc<dyn PropertyDelegate>,
     experience_container: Arc<dyn ExperienceContainer>,
+    recipe_provider: Arc<dyn RecipeProvider>,
 }
 
 impl BlastingFurnaceScreenFactory {
@@ -32,11 +34,13 @@ impl BlastingFurnaceScreenFactory {
         inventory: Arc<dyn Inventory>,
         property_delegate: Arc<dyn PropertyDelegate>,
         experience_container: Arc<dyn ExperienceContainer>,
+        recipe_provider: Arc<dyn RecipeProvider>,
     ) -> Self {
         Self {
             inventory,
             property_delegate,
             experience_container,
+            recipe_provider,
         }
     }
 }
@@ -54,6 +58,7 @@ impl ScreenHandlerFactory for BlastingFurnaceScreenFactory {
             self.inventory.clone(),
             &self.property_delegate,
             self.experience_container.clone(),
+            self.recipe_provider.clone(),
             WindowType::BlastFurnace,
         );
 
@@ -105,6 +110,7 @@ impl BlockBehaviour for BlastFurnaceBlock {
             inventory,
             property_delegate,
             experience_container,
+            args.server.recipe_manager.clone(),
         )))
     }
 
@@ -125,7 +131,7 @@ impl BlockBehaviour for BlastFurnaceBlock {
         if let Some(block_entity) = args.world.get_block_entity(args.position)
             && let Some(experience_container) = block_entity.to_experience_container()
         {
-            let xp = experience_container.extract_experience();
+            let xp = experience_container.extract_experience(args.server.recipe_manager.as_ref());
             if xp > 0 {
                 let pos = args.position.to_f64();
                 ExperienceOrbEntity::spawn(args.world, pos, xp as u32);

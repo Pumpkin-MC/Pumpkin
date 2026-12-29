@@ -449,7 +449,9 @@ impl Slot for StonecutterOutputSlot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crafting::recipe_provider::GenericCookingRecipe;
     use crate::entity_equipment::EntityEquipment;
+    use pumpkin_data::recipes::CookingRecipeKind;
     use pumpkin_protocol::codec::recipe::{
         OwnedRecipeIngredient, OwnedRecipeResult, OwnedStonecutterRecipe,
     };
@@ -459,6 +461,18 @@ mod tests {
     impl RecipeProvider for Recipes {
         fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
             self.0.lock().unwrap().clone()
+        }
+
+        fn get_cooking_recipe(
+            &self,
+            _item: &Item,
+            _kind: CookingRecipeKind,
+        ) -> Option<GenericCookingRecipe> {
+            None
+        }
+
+        fn get_cooking_experience(&self, _recipe_id: &str) -> Option<f32> {
+            None
         }
     }
 

@@ -1,7 +1,65 @@
-use pumpkin_protocol::codec::recipe::DynamicRecipe;
+use std::sync::Arc;
+
+use pumpkin_data::{
+    item::Item,
+    recipes::{CookingRecipe, CookingRecipeKind},
+};
+use pumpkin_protocol::codec::recipe::{DynamicRecipe, OwnedCookingRecipe};
 
 pub trait RecipeProvider: Send + Sync {
     fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe>;
+
+    /// The recipe that cooks `item`. Built-in recipes come first, as in crafting.
+    fn get_cooking_recipe(
+        &self,
+        item: &Item,
+        kind: CookingRecipeKind,
+    ) -> Option<GenericCookingRecipe>;
+
+    /// The experience for one use of the cooking recipe `recipe_id`.
+    fn get_cooking_experience(&self, recipe_id: &str) -> Option<f32>;
+}
+
+#[derive(Clone)]
+pub enum GenericCookingRecipe {
+    Vanilla(&'static CookingRecipe),
+    Dynamic(Arc<OwnedCookingRecipe>),
+}
+
+impl GenericCookingRecipe {
+    #[must_use]
+    pub fn recipe_id(&self) -> &str {
+        match self {
+            Self::Vanilla(recipe) => recipe.recipe_id,
+            Self::Dynamic(recipe) => &recipe.recipe_id,
+        }
+    }
+
+    #[must_use]
+    pub fn cooking_time(&self) -> i32 {
+        match self {
+            Self::Vanilla(recipe) => recipe.cookingtime,
+            Self::Dynamic(recipe) => recipe.cooking_time,
+        }
+    }
+
+    #[must_use]
+    pub fn result_id(&self) -> &str {
+        match self {
+            Self::Vanilla(recipe) => recipe.result.id,
+            Self::Dynamic(recipe) => &recipe.result.item_id,
+        }
+    }
+
+    /// The cooked item and its count, or none when the result is no known item.
+    #[must_use]
+    pub fn result(&self) -> Option<(&'static Item, u8)> {
+        let count = match self {
+            Self::Vanilla(recipe) => recipe.result.count,
+            Self::Dynamic(recipe) => recipe.result.count,
+        };
+        Item::from_registry_key(self.result_id()).map(|item| (item, count))
+    }
 }
 
 #[derive(Clone, Copy)]

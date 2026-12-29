@@ -1,8 +1,28 @@
-use pumpkin_data::{BlockId, item_stack::ItemStack, recipes::CookingRecipe};
+use pumpkin_data::{BlockId, item::Item, item_stack::ItemStack};
 
 use crate::block::entities::{BlockEntity, PropertyDelegate};
 pub use pumpkin_inventory::ExperienceContainer;
+use pumpkin_inventory::crafting::recipe_provider::{GenericCookingRecipe, RecipeProvider};
 use pumpkin_inventory::{Clearable, Inventory};
+
+/// `AbstractFurnaceBlockEntity.BURN_TIME_STANDARD`, the cooking time of an item without a recipe.
+const BURN_TIME_STANDARD: u16 = 200;
+
+/// `AbstractFurnaceBlockEntity.getTotalCookTime`. Bounded because the time is saved as a short.
+pub(crate) fn total_cook_time(recipe: Option<&GenericCookingRecipe>) -> u16 {
+    recipe.map_or(BURN_TIME_STANDARD, |recipe| {
+        recipe.cooking_time().clamp(0, i32::from(i16::MAX)) as u16
+    })
+}
+
+/// `AbstractFurnaceBlockEntity.canBurn` for `count` of `item`, which has no component changes.
+pub(crate) fn can_burn(items: &[ItemStack; 3], item: &Item, count: u8, max_count: u8) -> bool {
+    let stored = &items[2];
+    stored.is_empty()
+        || stored.item == item
+            && stored.patch.is_empty()
+            && stored.item_count.saturating_add(count) <= max_count.min(stored.get_max_stack_size())
+}
 
 /// `FurnaceLikeProperties::handles_block_id` also matches `REDSTONE_WALL_TORCH`, which shares the
 /// same `lit`+`facing` property layout as the cooking blocks - so it can't be used to guard
@@ -25,10 +45,10 @@ pub trait CookingBlockEntityBase:
 
     /// Track that a recipe was used (for XP calculation on extraction)
     /// Uses the result item ID as the recipe identifier
-    fn add_recipe_used(&self, recipe: &CookingRecipe);
+    fn add_recipe_used(&self, recipe: &GenericCookingRecipe);
     /// Extract and reset accumulated experience, returning the total as an integer
     /// Calculates XP from tracked recipes and clears the `recipes_used` map
-    fn extract_experience_from_recipes(&self) -> i32;
+    fn extract_experience_from_recipes(&self, recipes: &dyn RecipeProvider) -> i32;
 
     fn get_input_item(&self) -> ItemStack;
     fn get_fuel_item(&self) -> ItemStack;
@@ -36,12 +56,14 @@ pub trait CookingBlockEntityBase:
 
     fn set_cooking_time_spent(&self, spent_time: u16);
     fn set_cooking_total_time(&self, total_time: u16);
+    /// Sets the total time unless `input` was swapped out since the tick read it.
+    fn set_cooking_total_time_for(&self, input: &Item, total_time: u16);
     fn set_lit_time_remaining(&self, remaining_time: u16);
     fn set_lit_total_time(&self, total_time: u16);
 
     fn is_burning(&self) -> bool;
-    fn can_accept_recipe_output(&self, recipe: Option<&CookingRecipe>, max_count: u8) -> bool;
-    fn craft_recipe(&self, recipe: Option<&CookingRecipe>) -> bool;
+    /// Cooks one `input`, unless it was swapped out or the output has no room.
+    fn craft_recipe(&self, input: &Item, recipe: &GenericCookingRecipe) -> bool;
 }
 
 #[macro_export]
@@ -96,6 +118,21 @@ macro_rules! impl_cooking_block_entity_base {
                 self.cooking_total_time.store(total_time, Ordering::Relaxed);
             }
 
+            fn set_cooking_total_time_for(
+                &self,
+                input: &pumpkin_data::item::Item,
+                total_time: u16,
+            ) {
+                // `on_stack_set` clears the time under the write lock.
+                let items = self
+                    .items
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if items[0].item == input {
+                    self.set_cooking_total_time(total_time);
+                }
+            }
+
             fn set_lit_time_remaining(&self, remaining_time: u16) {
                 self.lit_time_remaining
                     .store(remaining_time, Ordering::Relaxed);
@@ -109,106 +146,83 @@ macro_rules! impl_cooking_block_entity_base {
                 self.get_lit_time_remaining() > 0
             }
 
-            fn add_recipe_used(&self, recipe: &pumpkin_data::recipes::CookingRecipe) {
+            fn add_recipe_used(
+                &self,
+                recipe: &pumpkin_inventory::crafting::recipe_provider::GenericCookingRecipe,
+            ) {
                 // Track recipe usage by recipe ID for XP calculation
-                let recipe_id = recipe.recipe_id.to_string();
+                let recipe_id = recipe.recipe_id();
                 let mut recipes = self
                     .recipes_used
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                *recipes.entry(recipe_id).or_insert(0) += 1;
+                if let Some(count) = recipes.get_mut(recipe_id) {
+                    *count += 1;
+                } else {
+                    recipes.insert(recipe_id.to_string(), 1);
+                }
             }
 
-            fn extract_experience_from_recipes(&self) -> i32 {
+            fn extract_experience_from_recipes(
+                &self,
+                recipes: &dyn pumpkin_inventory::crafting::recipe_provider::RecipeProvider,
+            ) -> i32 {
                 // Calculate total XP from tracked recipes and clear the map (vanilla behavior)
-                let mut recipes = self
+                let mut recipes_used = self
                     .recipes_used
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let mut total_xp: f32 = 0.0;
-                for (recipe_id, count) in recipes.iter() {
+                for (recipe_id, count) in recipes_used.iter() {
                     // Look up the recipe's XP value
-                    if let Some(xp) = pumpkin_data::recipes::get_recipe_experience(recipe_id) {
+                    if let Some(xp) = recipes.get_cooking_experience(recipe_id) {
                         total_xp += xp * (*count as f32);
                     }
                 }
-                recipes.clear();
+                recipes_used.clear();
                 total_xp.floor() as i32
             }
 
-            fn can_accept_recipe_output(
+            fn craft_recipe(
                 &self,
-                recipe: Option<&pumpkin_data::recipes::CookingRecipe>,
-                max_count: u8,
+                input: &pumpkin_data::item::Item,
+                recipe: &pumpkin_inventory::crafting::recipe_provider::GenericCookingRecipe,
             ) -> bool {
-                let Some(recipe) = recipe else { return false };
-                let Ok(items) = self.items.try_read() else {
+                let Some((item, count)) = recipe.result() else {
                     return false;
                 };
-
-                let is_top_items_empty = items[0].is_empty();
-                let side_item_stack = &items[2];
-
-                if side_item_stack.is_empty() {
-                    return !is_top_items_empty;
-                }
-
-                if let Some(recipe_output_item) = pumpkin_data::item::Item::from_registry_key(
-                    recipe
-                        .result
-                        .id
-                        .strip_prefix("minecraft:")
-                        .unwrap_or(&recipe.result.id),
-                ) && !is_top_items_empty
-                    && recipe_output_item.id == side_item_stack.item.id
-                    && side_item_stack.item_count < max_count
-                    && side_item_stack.item_count < side_item_stack.get_max_stack_size()
+                let max_count = self.get_max_count_per_stack();
+                let mut items = self
+                    .items
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if items[0].is_empty()
+                    || items[0].item != input
+                    || !$crate::block::entities::furnace_like_block_entity::can_burn(
+                        &items, item, count, max_count,
+                    )
                 {
-                    return true;
-                }
-                false
-            }
-            fn craft_recipe(&self, recipe: Option<&pumpkin_data::recipes::CookingRecipe>) -> bool {
-                let can_accept_output =
-                    self.can_accept_recipe_output(recipe, self.get_max_count_per_stack());
-                if let Some(recipe) = recipe {
-                    if can_accept_output {
-                        let Ok(mut items) = self.items.try_write() else {
-                            return false;
-                        };
-                        let Some(output_item) = pumpkin_data::item::Item::from_registry_key(
-                            recipe
-                                .result
-                                .id
-                                .strip_prefix("minecraft:")
-                                .unwrap_or(&recipe.result.id),
-                        ) else {
-                            return false;
-                        };
-                        let output_item_stack = ItemStack::new(recipe.result.count, output_item);
-
-                        if items[2].are_equal(ItemStack::EMPTY) {
-                            items[2] = output_item_stack;
-                        } else if items[2].are_items_and_components_equal(&output_item_stack) {
-                            items[2].increment(1);
-                        }
-
-                        // Track recipe usage for XP calculation (vanilla RecipesUsed format)
-                        self.add_recipe_used(recipe);
-
-                        if items[0].item.id == pumpkin_data::item::Item::WET_SPONGE.id
-                            && !items[1].is_empty()
-                            && items[1].item.id == pumpkin_data::item::Item::BUCKET.id
-                        {
-                            items[1] = ItemStack::new(1, &pumpkin_data::item::Item::WATER_BUCKET);
-                        }
-
-                        items[0].decrement(1);
-                        return true;
-                    }
+                    return false;
                 }
 
-                false
+                if items[2].is_empty() {
+                    items[2] = ItemStack::new(count, item);
+                } else {
+                    items[2].increment(count);
+                }
+
+                // Track recipe usage for XP calculation (vanilla RecipesUsed format)
+                self.add_recipe_used(recipe);
+
+                if items[0].item.id == pumpkin_data::item::Item::WET_SPONGE.id
+                    && !items[1].is_empty()
+                    && items[1].item.id == pumpkin_data::item::Item::BUCKET.id
+                {
+                    items[1] = ItemStack::new(1, &pumpkin_data::item::Item::WATER_BUCKET);
+                }
+
+                items[0].decrement(1);
+                true
             }
         }
     };
@@ -268,9 +282,12 @@ macro_rules! impl_experience_container_for_cooking {
         impl $crate::block::entities::furnace_like_block_entity::ExperienceContainer
             for $struct_name
         {
-            fn extract_experience(&self) -> i32 {
+            fn extract_experience(
+                &self,
+                recipes: &dyn pumpkin_inventory::crafting::recipe_provider::RecipeProvider,
+            ) -> i32 {
                 // Delegate to the CookingBlockEntityBase method
-                self.extract_experience_from_recipes()
+                self.extract_experience_from_recipes(recipes)
             }
         }
     };
@@ -278,7 +295,7 @@ macro_rules! impl_experience_container_for_cooking {
 
 #[macro_export]
 macro_rules! impl_inventory_for_cooking {
-    ($struct_name:ty, $recipe_kind:expr) => {
+    ($struct_name:ty) => {
         impl pumpkin_inventory::Inventory for $struct_name {
             fn size(&self) -> usize {
                 Self::INVENTORY_SIZE
@@ -332,8 +349,8 @@ macro_rules! impl_inventory_for_cooking {
                 let is_same_item = !stack.is_empty()
                     && ItemStack::are_items_and_components_equal(&items[slot], &stack);
 
-                items[slot] = stack.clone();
-                self.on_stack_set(slot, is_same_item, &stack);
+                items[slot] = stack;
+                self.on_stack_set(slot, is_same_item);
 
                 // Always consider the inventory changed when setting a stack
                 self.mark_dirty();
@@ -358,7 +375,7 @@ macro_rules! impl_inventory_for_cooking {
                 let is_same_item = old.is_some_and(|old| {
                     !stack.is_empty() && ItemStack::are_items_and_components_equal(&old, stack)
                 });
-                self.on_stack_set(slot, is_same_item, stack);
+                self.on_stack_set(slot, is_same_item);
                 true
             }
 
@@ -417,16 +434,10 @@ macro_rules! impl_inventory_for_cooking {
 
         impl $struct_name {
             /// Vanilla `AbstractFurnaceBlockEntity.setItem`: a different input item restarts cooking.
-            fn on_stack_set(&self, slot: usize, is_same_item: bool, stack: &ItemStack) {
+            /// The next tick looks up the total time, which takes the world's recipes.
+            fn on_stack_set(&self, slot: usize, is_same_item: bool) {
                 if slot == 0 && !is_same_item {
-                    if let Some(recipe) = pumpkin_data::recipes::get_cooking_recipe_with_ingredient(
-                        stack.item,
-                        $recipe_kind,
-                    ) {
-                        self.set_cooking_total_time(recipe.cookingtime as u16);
-                    } else {
-                        self.set_cooking_total_time(0);
-                    }
+                    self.set_cooking_total_time(0);
                     self.set_cooking_time_spent(0);
                 }
             }
@@ -477,23 +488,51 @@ macro_rules! impl_block_entity_for_cooking {
                     self.lit_time_remaining.fetch_sub(1, Ordering::Relaxed);
                 }
 
-                let (top_item, bottom_item) = if let Ok(items_guard) = self.items.try_read() {
-                    (items_guard[0].clone(), items_guard[1].clone())
-                } else {
-                    return;
-                };
+                // Hoppers and plugins can swap the input during the tick, so the total time is
+                // read together with the input it belongs to.
+                let (top_item, bottom_item, mut total_time) =
+                    if let Ok(items_guard) = self.items.try_read() {
+                        (
+                            items_guard[0].clone(),
+                            items_guard[1].clone(),
+                            self.get_cooking_total_time(),
+                        )
+                    } else {
+                        return;
+                    };
 
                 let is_top_items_empty = top_item.is_empty();
 
-                let furnace_recipe = pumpkin_data::recipes::get_cooking_recipe_with_ingredient(
-                    top_item.item,
-                    $recipe_kind,
-                );
-
-                let can_accept_output = self
-                    .can_accept_recipe_output(furnace_recipe, self.get_max_count_per_stack());
-
                 let bottom_items_is_empty = bottom_item.is_empty();
+                let needs_total_time = total_time == 0;
+                let furnace_recipe = if !is_top_items_empty
+                    && (needs_total_time || self.is_burning() || !bottom_items_is_empty)
+                {
+                    world.get_cooking_recipe(top_item.item, $recipe_kind)
+                } else {
+                    None
+                };
+                if needs_total_time && !is_top_items_empty {
+                    total_time = $crate::block::entities::furnace_like_block_entity::total_cook_time(
+                        furnace_recipe.as_ref(),
+                    );
+                    self.set_cooking_total_time_for(top_item.item, total_time);
+                }
+
+                let can_accept_output = furnace_recipe
+                    .as_ref()
+                    .and_then(|recipe| recipe.result())
+                    .is_some_and(|(item, count)| {
+                        self.items.try_read().is_ok_and(|items| {
+                            $crate::block::entities::furnace_like_block_entity::can_burn(
+                                &items,
+                                item,
+                                count,
+                                self.get_max_count_per_stack(),
+                            )
+                        })
+                    });
+
                 if self.is_burning() || !bottom_items_is_empty && !is_top_items_empty {
                     if !self.is_burning() && can_accept_output {
                         let is_fast = matches!(
@@ -563,31 +602,37 @@ macro_rules! impl_block_entity_for_cooking {
                                 let mut start_event = $crate::plugin::api::events::inventory::furnace_start_smelt::FurnaceStartSmeltEvent::new(
                                     self.position,
                                     top_item.item.registry_key.to_string(),
-                                    self.get_cooking_total_time() as u32,
+                                    u32::from(total_time),
                                 );
                                 start_event = server.plugin_manager.fire_blocking(&server, start_event);
                                 if start_event.cancelled {
                                     start_cancelled = true;
                                 } else {
-                                    self.set_cooking_total_time(start_event.cooking_time as u16);
+                                    total_time = start_event.cooking_time as u16;
+                                    self.set_cooking_total_time_for(top_item.item, total_time);
                                 }
                             }
                         }
                         if !start_cancelled {
-                            self.cooking_time_spent.fetch_add(1, Ordering::Relaxed);
+                            let time_spent =
+                                self.cooking_time_spent.fetch_add(1, Ordering::Relaxed) + 1;
 
-                            if self.get_cooking_time_spent() == self.get_cooking_total_time() {
+                            if time_spent >= total_time {
                                 self.set_cooking_time_spent(0);
-                                if let Some(cooking_recipe) = furnace_recipe {
-                                    let cooking_total_time = cooking_recipe.cookingtime;
-                                    self.set_cooking_total_time(cooking_total_time as u16);
+                                if let Some(cooking_recipe) = &furnace_recipe {
+                                    self.set_cooking_total_time_for(
+                                        top_item.item,
+                                        $crate::block::entities::furnace_like_block_entity::total_cook_time(
+                                            Some(cooking_recipe),
+                                        ),
+                                    );
 
                                     let mut smelt_cancelled = false;
                                     if let Some(server) = world.server.upgrade() {
                                         let mut smelt_event = $crate::plugin::api::events::inventory::furnace_smelt::FurnaceSmeltEvent::new(
                                             self.position,
                                             top_item.item.registry_key.to_string(),
-                                            cooking_recipe.result.id.to_string(),
+                                            cooking_recipe.result_id().to_string(),
                                         );
                                         smelt_event = server.plugin_manager.fire_blocking(&server, smelt_event);
                                         if smelt_event.cancelled {
@@ -595,7 +640,7 @@ macro_rules! impl_block_entity_for_cooking {
                                         }
                                     }
                                     if !smelt_cancelled {
-                                        self.craft_recipe(Some(cooking_recipe));
+                                        self.craft_recipe(top_item.item, cooking_recipe);
                                         is_dirty = true;
                                     }
                                 }
@@ -875,7 +920,50 @@ pub fn build_furnace_actor(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{block::entities::furnace::FurnaceBlockEntity, test_support::TestServer};
+    use pumpkin_data::{dimension::Dimension, recipes::RecipeCategoryTypes};
+    use pumpkin_protocol::codec::recipe::{
+        DynamicRecipe, OwnedCookingRecipe, OwnedCookingRecipeType, OwnedRecipeIngredient,
+        OwnedRecipeResult,
+    };
     use pumpkin_util::math::position::BlockPos;
+
+    #[test]
+    fn data_pack_recipe_cooks_with_its_own_time_count_and_experience() {
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        server
+            .recipe_manager
+            .add_recipe(DynamicRecipe::Cooking(OwnedCookingRecipeType::Smelting(
+                std::sync::Arc::new(OwnedCookingRecipe {
+                    recipe_id: "test:diamonds".into(),
+                    category: RecipeCategoryTypes::Misc,
+                    group: None,
+                    ingredient: OwnedRecipeIngredient::Simple("minecraft:stick".into()),
+                    cooking_time: 3,
+                    experience: 1.5,
+                    result: OwnedRecipeResult {
+                        item_id: "minecraft:diamond".into(),
+                        count: 2,
+                    },
+                }),
+            )));
+        let furnace = FurnaceBlockEntity::new(BlockPos::new(0, 64, 0));
+        furnace.set_stack(0, ItemStack::new(2, &Item::STICK));
+        furnace.set_lit_time_remaining(100);
+
+        for _ in 0..5 {
+            furnace.tick(&world);
+        }
+        assert_eq!(furnace.get_input_item().item_count, 1);
+        furnace.tick(&world);
+
+        assert!(furnace.get_input_item().is_empty());
+        let output = furnace.get_output_item();
+        assert_eq!((output.item, output.item_count), (&Item::DIAMOND, 4));
+        let recipes = server.recipe_manager.as_ref();
+        assert_eq!(furnace.extract_experience_from_recipes(recipes), 3);
+    }
 
     #[test]
     fn furnace_actor_builder() {

@@ -2,12 +2,14 @@ use std::any::Any;
 use std::sync::Arc;
 
 use crate::{
+    crafting::recipe_provider::RecipeProvider,
     inventory::Inventory,
     window_property::{ExperienceContainer, PropertyDelegate},
 };
 use pumpkin_data::data_component_impl::CookingFuelImpl;
+use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_data::recipes::{CookingRecipeKind, CookingRecipeType};
+use pumpkin_data::recipes::CookingRecipeKind;
 use pumpkin_data::screen::WindowType;
 
 use crate::{
@@ -18,7 +20,7 @@ use crate::{
 use super::furnace_like_slot::{FurnaceLikeSlot, FurnaceLikeSlotType, FurnaceOutputSlot};
 
 #[must_use]
-pub fn can_smelt_item(item: &pumpkin_data::item::Item, window_type: WindowType) -> bool {
+pub fn can_smelt_item(item: &Item, window_type: WindowType, provider: &dyn RecipeProvider) -> bool {
     let kind = match window_type {
         WindowType::Furnace => CookingRecipeKind::Smelting,
         WindowType::BlastFurnace => CookingRecipeKind::Blasting,
@@ -26,22 +28,14 @@ pub fn can_smelt_item(item: &pumpkin_data::item::Item, window_type: WindowType) 
         _ => return false,
     };
 
-    pumpkin_data::recipes::RECIPES_COOKING
-        .iter()
-        .any(|recipe| match (recipe, &kind) {
-            (CookingRecipeType::Smelting(r), CookingRecipeKind::Smelting)
-            | (CookingRecipeType::Blasting(r), CookingRecipeKind::Blasting)
-            | (CookingRecipeType::Smoking(r), CookingRecipeKind::Smoking) => {
-                r.ingredient.match_item(item)
-            }
-            _ => false,
-        })
+    provider.get_cooking_recipe(item, kind).is_some()
 }
 
 pub struct FurnaceLikeScreenHandler {
     pub inventory: Arc<dyn Inventory>,
     pub property_delegate: Arc<dyn PropertyDelegate>,
     pub experience_container: Arc<dyn ExperienceContainer>,
+    pub recipe_provider: Arc<dyn RecipeProvider>,
     pub window_type: WindowType,
     pub behaviour: ScreenHandlerBehaviour,
 }
@@ -63,12 +57,14 @@ impl FurnaceLikeScreenHandler {
         inventory: Arc<dyn Inventory>,
         property_delegate: &Arc<dyn PropertyDelegate>,
         experience_container: Arc<dyn ExperienceContainer>,
+        recipe_provider: Arc<dyn RecipeProvider>,
         window_type: WindowType,
     ) -> Self {
         let mut handler = Self {
             inventory,
             property_delegate: property_delegate.clone(),
             experience_container,
+            recipe_provider,
             window_type,
             behaviour: ScreenHandlerBehaviour::new(sync_id, Some(window_type)),
         };
@@ -96,12 +92,17 @@ impl FurnaceLikeScreenHandler {
         self.add_slot(Arc::new(FurnaceOutputSlot::new(
             self.inventory.clone(),
             self.experience_container.clone(),
+            self.recipe_provider.clone(),
         )));
     }
 
     #[must_use]
     pub fn can_smelt(&self, item_stack: &ItemStack) -> bool {
-        can_smelt_item(item_stack.item, self.window_type)
+        can_smelt_item(
+            item_stack.item,
+            self.window_type,
+            self.recipe_provider.as_ref(),
+        )
     }
 
     #[must_use]

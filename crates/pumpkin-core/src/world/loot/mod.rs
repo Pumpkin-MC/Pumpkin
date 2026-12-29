@@ -1,10 +1,10 @@
-use crate::{entity::EntityBase, world::World};
+use crate::{entity::EntityBase, server::recipe::built_in_cooking_recipe, world::World};
 use pumpkin_data::BlockState;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::EnchantmentsImpl;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_data::recipes::{CookingRecipeKind, get_cooking_recipe_with_ingredient};
+use pumpkin_data::recipes::CookingRecipeKind;
 use pumpkin_data::tag::Taggable;
 pub use pumpkin_util::loot_table::{
     DynamicLootCondition, DynamicLootEntry, DynamicLootEntryKind, DynamicLootFunction,
@@ -97,17 +97,12 @@ fn direct_attacker_weapon_has_enchantment(params: &LootContextParameters, tag: &
         })
 }
 
-fn smelt(item: &'static Item, count: i32) -> (&'static Item, i32) {
-    let result =
-        get_cooking_recipe_with_ingredient(item, CookingRecipeKind::Smelting).and_then(|recipe| {
-            let id = recipe
-                .result
-                .id
-                .strip_prefix("minecraft:")
-                .unwrap_or(recipe.result.id);
-            Item::from_registry_key(id).map(|item| (item, recipe.result.count))
-        });
-    let Some((result, multiplier)) = result else {
+fn smelt(world: Option<&World>, item: &'static Item, count: i32) -> (&'static Item, i32) {
+    let recipe = world.map_or_else(
+        || built_in_cooking_recipe(item, CookingRecipeKind::Smelting),
+        |world| world.get_cooking_recipe(item, CookingRecipeKind::Smelting),
+    );
+    let Some((result, multiplier)) = recipe.and_then(|recipe| recipe.result()) else {
         tracing::warn!(
             "Couldn't smelt {} because there is no smelting recipe",
             item.registry_key
