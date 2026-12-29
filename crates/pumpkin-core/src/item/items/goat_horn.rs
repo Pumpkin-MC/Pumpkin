@@ -33,6 +33,8 @@ impl ItemBehaviour for GoatHornItem {
         hand: Hand,
     ) {
         let stack = player.inventory().get_stack_in_hand(hand);
+        // TODO: instruments a data pack adds do not play: their sound, range and duration are
+        // only in the registry entry.
         let Some(instrument) = stack
             .get_data_component::<InstrumentImpl>()
             .and_then(|inst| Instrument::from_name(&inst.instrument))

@@ -458,7 +458,9 @@ impl CauldronBlock {
     ) -> BlockActionResult {
         let entity = || -> Arc<dyn EntityBase> { Arc::clone(player) as Arc<dyn EntityBase> };
 
-        if item_stack.item.has_tag(&tag::Item::MINECRAFT_SHULKER_BOXES)
+        if tag::Item::MINECRAFT_SHULKER_BOXES
+            .built_in_ids()
+            .contains(&item_stack.item.id)
             && item_stack.item.id != Item::SHULKER_BOX.id
         {
             if !change_cauldron(

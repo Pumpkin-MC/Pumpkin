@@ -1,12 +1,10 @@
 use std::sync::Arc;
 
-use pumpkin_data::block_properties::{
-    Axis, CreakingHeartLikeProperties, CreakingHeartState, PaleOakWoodLikeProperties,
-};
+use pumpkin_data::block_properties::{Axis, CreakingHeartLikeProperties, CreakingHeartState};
 use pumpkin_data::damage::DamageType;
 
 use pumpkin_data::tag::{self, Taggable};
-use pumpkin_data::{Block, BlockDirection, BlockStateId};
+use pumpkin_data::{Block, BlockDirection, BlockStateId, Property, PropertyKey};
 use pumpkin_macros::pumpkin_block;
 use pumpkin_util::{gamemode::GameMode, math::position::BlockPos};
 use pumpkin_world::{chunk::io::Dirtiable, tick::TickPriority, world::BlockFlags};
@@ -34,11 +32,13 @@ impl CreakingHeartBlock {
         }
     }
 
+    /// A block without an axis, which a data pack can add to the tag, fits any.
     fn is_aligned_pale_oak_log(state_id: BlockStateId, axis: Axis) -> bool {
-        state_id
-            .to_block()
-            .has_tag(&tag::Block::MINECRAFT_PALE_OAK_LOGS)
-            && PaleOakWoodLikeProperties::from_state_id(state_id).axis == axis
+        let block = state_id.to_block();
+        block.has_tag(&tag::Block::MINECRAFT_PALE_OAK_LOGS)
+            && block
+                .get_property(state_id, PropertyKey::Axis)
+                .is_none_or(|own| own == Property::Axis(axis))
     }
 
     pub fn has_required_logs(world: &World, pos: &BlockPos, axis: Axis) -> Option<bool> {
@@ -295,5 +295,31 @@ impl BlockBehaviour for CreakingHeartBlock {
                 })
                 .unwrap_or(0),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{ChangedTags, runs_alone};
+    use pumpkin_data::tag::RegistryKey;
+
+    #[test]
+    fn a_tagged_block_without_an_axis_fits_any() {
+        if !runs_alone() {
+            return;
+        }
+        let ids = [Block::STONE.id.as_u16(), Block::PALE_OAK_LOG.id.as_u16()];
+        let _tags = ChangedTags::load(
+            RegistryKey::Block,
+            &[(&tag::Block::MINECRAFT_PALE_OAK_LOGS, &ids)],
+        );
+        let fits = |block: &Block, axis| {
+            CreakingHeartBlock::is_aligned_pale_oak_log(block.default_state.id, axis)
+        };
+        for axis in [Axis::X, Axis::Y, Axis::Z] {
+            assert!(fits(&Block::STONE, axis));
+            assert_eq!(fits(&Block::PALE_OAK_LOG, axis), axis == Axis::Y);
+        }
     }
 }

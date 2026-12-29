@@ -166,6 +166,12 @@ fn is_allowed_entity(
     }
 }
 
+/// Vanilla wants both the tag and a `BeehiveBlock`.
+fn is_beehive(block: &Block) -> bool {
+    block.has_tag(&tag::Block::MINECRAFT_BEEHIVES)
+        && block.has_built_in_tag(&tag::Block::MINECRAFT_BEEHIVES)
+}
+
 fn water_bottle() -> ItemStack {
     ItemStack::new_with_component(
         1,
@@ -1114,7 +1120,7 @@ impl DispenserBlock {
 
         let target = Self::target_position(ctx);
         let (block, state_id) = ctx.world.get_block_and_state_id(&target);
-        if !block.has_tag(&tag::Block::MINECRAFT_BEEHIVES) {
+        if !is_beehive(block) {
             return false;
         }
 
@@ -1216,7 +1222,7 @@ impl DispenserBlock {
         let target = Self::target_position(ctx);
         let (block, state_id) = ctx.world.get_block_and_state_id(&target);
 
-        let filled = if block.has_tag(&tag::Block::MINECRAFT_BEEHIVES) {
+        let filled = if is_beehive(block) {
             let mut props = BeeNestLikeProperties::from_state_id(state_id);
             if props.honey_level < FULL_HONEY_LEVEL {
                 return false;

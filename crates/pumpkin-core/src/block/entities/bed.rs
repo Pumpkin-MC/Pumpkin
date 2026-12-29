@@ -32,7 +32,7 @@ impl BlockEntity for BedBlockEntity {
 
     fn bedrock_block_actor_data(&self, state_id: BlockStateId) -> Option<NbtCompound> {
         let (block, _) = BlockState::from_id_with_block(state_id);
-        if !block.has_tag(&BlockTag::MINECRAFT_BEDS) {
+        if !block.has_built_in_tag(&BlockTag::MINECRAFT_BEDS) {
             return None;
         }
         let color = JavaToBedrockItemMapping::from_java_item_id(block.item_id)?

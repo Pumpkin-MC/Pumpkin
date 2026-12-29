@@ -2829,6 +2829,8 @@ impl DataComponentCodec<Self> for BlockEntityDataImpl {
 
 impl DataComponentCodec<Self> for InstrumentImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        // TODO: an instrument a data pack adds goes out as the first built-in one; its id is
+        // only in the server's dynamic registries.
         let id = pumpkin_data::instrument::Instrument::from_name(&self.instrument)
             .map_or(1, |inst| inst.id() as i32 + 1);
         seq.write_var_int(&VarInt(id))
