@@ -385,6 +385,33 @@ impl HopperBlockEntity {
         source: &dyn Inventory,
         ready: impl Fn() -> bool,
     ) -> Result<bool, ItemStack> {
+        Self::take_from_live_source(into, source, ready, || true)
+    }
+
+    pub(crate) fn source_liveness<'a>(
+        world: &'a World,
+        pos: BlockPos,
+        source: &dyn Inventory,
+    ) -> impl Fn() -> bool + 'a {
+        // Direct block inventories can be replaced by a callback during the debit.
+        let original = world
+            .get_live_block_entity(&pos)
+            .filter(|block| std::ptr::addr_eq(block.as_any(), source.as_any()));
+        move || {
+            original.as_ref().is_none_or(|original| {
+                world
+                    .get_live_block_entity(&pos)
+                    .is_some_and(|live| Arc::ptr_eq(&live, original))
+            })
+        }
+    }
+
+    pub(crate) fn take_from_live_source(
+        into: &dyn Inventory,
+        source: &dyn Inventory,
+        ready: impl Fn() -> bool,
+        source_is_live: impl Fn() -> bool,
+    ) -> Result<bool, ItemStack> {
         let direction = BlockDirection::Down;
         for n in 0..Self::slot_count(source, direction) {
             let slot = Self::slot_at(source, direction, n);
@@ -394,10 +421,10 @@ impl HopperBlockEntity {
             {
                 continue;
             }
-            if !ready() {
+            if !ready() || !source_is_live() {
                 return Ok(false);
             }
-            if Self::transfer_one(source, slot, &item, into, &ready)? {
+            if Self::transfer_one(source, slot, &item, into, &ready, &source_is_live)? {
                 return Ok(true);
             }
         }
@@ -411,6 +438,7 @@ impl HopperBlockEntity {
         approved: &ItemStack,
         into: &dyn Inventory,
         ready: impl Fn() -> bool,
+        source_is_live: impl Fn() -> bool,
     ) -> Result<bool, ItemStack> {
         if let Some(jukebox) = source.as_any().downcast_ref::<JukeboxBlockEntity>() {
             return jukebox.transfer_record(approved, |disc| {
@@ -434,6 +462,9 @@ impl HopperBlockEntity {
             // Furnace XP stays stored: vanilla only pays it out to a player or on break.
             source.mark_dirty();
             return Ok(true);
+        }
+        if !source_is_live() {
+            return Err(leftover);
         }
         let moved = leftover.item_count < count;
         Self::put_back(source, slot, leftover).map_or(Ok(moved), Err)
@@ -474,6 +505,7 @@ impl HopperBlockEntity {
             if container.is_empty() {
                 return false;
             }
+            let source_is_live = Self::source_liveness(world, *pos_up, container.as_ref());
             let direction = BlockDirection::Down;
             for n in 0..Self::slot_count(container.as_ref(), direction) {
                 let i = Self::slot_at(container.as_ref(), direction, n);
@@ -511,7 +543,17 @@ impl HopperBlockEntity {
                 ) {
                     continue;
                 }
-                match Self::transfer_one(container.as_ref(), i, &item, self, || true) {
+                if !source_is_live() {
+                    return false;
+                }
+                match Self::transfer_one(
+                    container.as_ref(),
+                    i,
+                    &item,
+                    self,
+                    || true,
+                    &source_is_live,
+                ) {
                     Ok(true) => return true,
                     Ok(false) => {}
                     Err(leftover) => {
@@ -928,6 +970,21 @@ mod tests {
             HopperBlockEntity::try_take_from_source_if(&target, &source, || !source.is_empty());
         assert!(matches!(result, Ok(false)));
         assert_eq!(source.get_stack(0).item_count, 1);
+        assert!(target.is_empty());
+    }
+
+    #[test]
+    fn hopper_cart_returns_the_debit_when_both_inventories_retire() {
+        let source = hopper_holding(diamond());
+        let target = hopper_holding(ItemStack::EMPTY.clone());
+        let result = HopperBlockEntity::take_from_live_source(
+            &target,
+            &source,
+            || !source.is_empty(),
+            || !source.is_empty(),
+        );
+        assert!(matches!(result, Err(item) if item.item == &Item::DIAMOND && item.item_count == 1));
+        assert!(source.is_empty());
         assert!(target.is_empty());
     }
 

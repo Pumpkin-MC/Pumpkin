@@ -52,8 +52,9 @@ impl BoatItem {
         let entity_type = stack
             .get_data_component::<EntityDataImpl>()?
             .get_entity_type()?;
-        (entity_type.has_built_in_tag(&tag::EntityType::MINECRAFT_BOAT) || is_chest_boat(entity_type))
-            .then_some(entity_type)
+        (entity_type.has_built_in_tag(&tag::EntityType::MINECRAFT_BOAT)
+            || is_chest_boat(entity_type))
+        .then_some(entity_type)
     }
 
     /// Vanilla: `BoatItem.use()` - raycasts to find placement position

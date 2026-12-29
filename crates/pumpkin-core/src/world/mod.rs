@@ -5410,20 +5410,29 @@ impl World {
                 "Vehicle returned during checkpoint",
             ));
         }
+        let remaining = std::sync::OnceLock::new();
         self.level
             .checkpoint_vehicle(pos, |records| {
                 crate::data::player_server::filter_vehicle_records(records, |uuid| {
                     !ids.contains(&uuid)
                 });
+                let mut present = Vec::new();
+                for record in records {
+                    crate::data::player_server::vehicle_ids(record, &mut present);
+                }
+                remaining.get_or_init(|| present);
             })
             .await
             .map_err(std::io::Error::other)?;
         if let Some(server) = server {
-            for id in ids {
-                server
-                    .player_data_storage
-                    .forget_pruned_record(self, *id, pos);
-            }
+            server.player_data_storage.retire_pruned_sources(
+                self,
+                pos,
+                ids,
+                remaining
+                    .get()
+                    .ok_or_else(|| std::io::Error::other("Missing vehicle snapshot"))?,
+            )?;
         }
         Ok(())
     }

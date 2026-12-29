@@ -368,9 +368,10 @@ impl JavaClient {
                 return Ok(());
             }
             self.correct_block_use(player, &world, &position, face);
-            resend_hand_slot(player, hand);
+            resend_slot(player, slot_index);
         }
 
+        let committed = player.commit_used_hand_stack(slot_index, &before, &item);
         if Arc::ptr_eq(&player.world(), &world)
             && (item_result.consumes_action() || !item.are_equal(&before))
         {
@@ -385,7 +386,9 @@ impl JavaClient {
             player.swing_hand(hand, true);
         }
 
-        sync_used_hand_item(player, hand, slot_index, &before, &item);
+        if let Some(stack) = committed {
+            publish_used_hand_item(player, hand, slot_index, &before, &stack);
+        }
         Ok(())
     }
 
@@ -907,7 +910,7 @@ mod interaction_tests {
         }
     }
 
-    struct CancelPlace(AtomicBool, AtomicUsize);
+    struct CancelPlace(AtomicBool, AtomicUsize, AtomicBool);
     impl EventRwHandler<BlockPlaceEvent> for CancelPlace {
         fn handle<'a>(
             &'a self,
@@ -916,6 +919,9 @@ mod interaction_tests {
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
                 self.1.fetch_add(1, Ordering::Relaxed);
+                if self.2.load(Ordering::Relaxed) {
+                    event.player.inventory().set_selected_slot(1);
+                }
                 event.cancelled = self.0.load(Ordering::Relaxed);
             })
         }
@@ -1421,7 +1427,11 @@ mod interaction_tests {
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (player, peer) = test_support::java_sound_recipient(&server, &world, "Builder")?;
         let cancel_interact = Arc::new(CancelInteract(AtomicBool::new(false)));
-        let cancel_place = Arc::new(CancelPlace(AtomicBool::new(false), AtomicUsize::new(0)));
+        let cancel_place = Arc::new(CancelPlace(
+            AtomicBool::new(false),
+            AtomicUsize::new(0),
+            AtomicBool::new(false),
+        ));
         server.plugin_manager.register_blocking(
             cancel_interact.clone(),
             EventPriority::Normal,
@@ -1487,6 +1497,7 @@ mod interaction_tests {
                 (&Item::STONE, 5),
             ),
             (3, &switch_world.0, true, 0, 0, (&Item::DIRT, 3)),
+            (4, &cancel_place.2, false, 0, 0, (&Item::DIRT, 3)),
         ] {
             packet.hand = VarInt(hand);
             cancel.store(true, Ordering::Relaxed);
@@ -1552,7 +1563,8 @@ mod interaction_tests {
             cancel.store(false, Ordering::Relaxed);
         }
         assert_eq!(player.inventory().get_stack(0).item.id, Item::DIRT.id);
-        assert_eq!(cancel_place.1.load(Ordering::Relaxed), 2);
+        assert_eq!(cancel_place.1.load(Ordering::Relaxed), 3);
+        assert_eq!(player.inventory().get_selected_slot(), 1);
         assert_eq!(world.get_block(&neighbour), &Block::AIR);
         server.shutdown().await;
         Ok(())

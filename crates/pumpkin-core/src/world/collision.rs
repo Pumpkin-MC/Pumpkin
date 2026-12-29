@@ -78,7 +78,10 @@ impl World {
             let other = candidate.get_entity();
             // A ridden horse can pass through a cart. Boats and carts also collide with carts.
             let collidable = candidate.is_collidable(Some(source))
-                && (common_vehicle || !other.entity_type.has_built_in_tag(&tag::EntityType::C_MINECARTS));
+                && (common_vehicle
+                    || !other
+                        .entity_type
+                        .has_built_in_tag(&tag::EntityType::C_MINECARTS));
             let eligible =
                 collidable || (common_vehicle && self.is_pushable_by_vehicle(candidate.as_ref()));
             (!other.is_removed()

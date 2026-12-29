@@ -403,8 +403,9 @@ impl PlayerDataStorage {
                                 ),
                             )
                         })?;
-                    } else if optional_record(&path.with_extension("backup-vehicle"))?.as_deref()
-                        == Some(Sha256::digest(&bytes).as_ref())
+                    } else if data.get_compound("RootVehicle").is_some()
+                        && optional_record(&path.with_extension("backup-vehicle"))?.as_deref()
+                            == Some(Sha256::digest(&bytes).as_ref())
                     {
                         data.child_tags.remove("RootVehicle");
                     }
@@ -510,6 +511,23 @@ impl PlayerDataStorage {
     /// keeps that save from capturing its source list until the chunk is staged.
     pub fn record_vehicle_source(&self, player: Uuid, source: NbtCompound) -> io::Result<()> {
         use pumpkin_nbt::tag::NbtTag;
+        self.update_vehicle_sources(player, |_, sources| {
+            let source = NbtTag::Compound(source);
+            if sources.contains(&source) {
+                return false;
+            }
+            sources.push(source);
+            true
+        })
+    }
+
+    /// Edit only the current private tree, under the same ordering lock as publication.
+    pub fn update_vehicle_sources(
+        &self,
+        player: Uuid,
+        update: impl FnOnce(&NbtCompound, &mut Vec<pumpkin_nbt::tag::NbtTag>) -> bool,
+    ) -> io::Result<()> {
+        use pumpkin_nbt::tag::NbtTag;
         let order = self
             .begin_save(player)
             .ok_or_else(|| io::Error::other("Player saving disabled"))?;
@@ -529,15 +547,15 @@ impl PlayerDataStorage {
         if root.get_bool("PumpkinOwned") != Some(true) || root.get_compound("Entity").is_none() {
             return sync_parent(&order.path);
         }
-        let source = NbtTag::Compound(source);
         let mut sources = match root.child_tags.remove("PumpkinRetire") {
             None => Vec::new(),
             Some(NbtTag::List(values)) => values,
             _ => return Err(io::Error::other("Invalid vehicle sources")),
         };
-        if !sources.contains(&source) {
-            sources.push(source);
-            root.put_list("PumpkinRetire", sources);
+        if update(root, &mut sources) {
+            if !sources.is_empty() {
+                root.put_list("PumpkinRetire", sources);
+            }
             let bytes = encode_record(data).map_err(io::Error::other)?;
             crate::chunk::io::write_file_atomically(&order.path, &bytes, true)?;
         }
@@ -568,6 +586,25 @@ mod tests {
         }
         preserve_record(&path, bytes, "broken")?;
         assert_eq!(directory.path().read_dir()?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_vehicle_backup_requires_a_readable_marker() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let storage = PlayerDataStorage::new(directory.path(), true);
+        let id = Uuid::new_v4();
+        let path = storage.get_player_data_path(&id);
+        std::fs::create_dir(path.with_extension("backup-vehicle"))?;
+        let backup = path.with_extension("dat_old");
+        let mut old = NbtCompound::new();
+        old.put_int("Score", 7);
+        std::fs::write(&backup, encode_record(old.clone())?)?;
+        assert_eq!(storage.load_player_data(&id)?.1, old);
+        old.put_compound("RootVehicle", NbtCompound::new());
+        std::fs::write(&backup, encode_record(old)?)?;
+        assert!(storage.load_player_data(&id).is_err());
         Ok(())
     }
 

@@ -431,8 +431,17 @@ fn include_vehicle_block_reach(reach: &mut TickReach, base: &Entity, bounds: Bou
         Some(union(&reach.body, &contact).expand_all(BLOCK_UPDATE_REACH + TRIPWIRE_REACH));
 }
 
+fn vehicle_contact_bounds(base: &Entity, body: &BoundingBox) -> BoundingBox {
+    let history = base
+        .bounding_box
+        .load()
+        .expand_all(base.vehicle_block_effect_reach());
+    union(body, &history)
+}
+
 fn vehicle_event_area(body: &BoundingBox) -> BoundingBox {
     let radius = [
+        GameEvent::BlockChange,
         GameEvent::EntityMount,
         GameEvent::EntityDismount,
         GameEvent::Splash,
@@ -472,7 +481,7 @@ pub(crate) fn include_vehicle_event_listeners<'a>(
             );
         }
         if entity.vehicle_contact_tick_reach().is_some() {
-            vehicles.push(index);
+            vehicles.push((index, entity.get_entity()));
         }
     }
     if vehicles.is_empty() {
@@ -494,9 +503,9 @@ pub(crate) fn include_vehicle_event_listeners<'a>(
         ids.push(id);
     }
     let mut query = Query::new(ids.len());
-    for vehicle in vehicles {
+    for (vehicle, base) in vehicles {
         let reach = &mut reaches[vehicle];
-        let area = vehicle_event_area(&reach.body);
+        let area = vehicle_event_area(&vehicle_contact_bounds(base, &reach.body));
         grid.for_each_overlapping(&mut query, &area, &mut budget, |index| {
             reach.links.push(ids[index]);
         })?;
@@ -524,12 +533,8 @@ impl EntityReach {
                 if entity.vehicle_contact_tick_reach().is_some() && !reach.global =>
             {
                 let base = entity.get_entity();
-                let history = base
-                    .bounding_box
-                    .load()
-                    .expand_all(base.vehicle_block_effect_reach());
                 BlockWriteCheck::VehicleContact {
-                    bounds: union(&reach.body, &history),
+                    bounds: vehicle_contact_bounds(base, &reach.body),
                     // Cart variant ticks can depend on writes beyond movement contacts.
                     can_prune: !entity.cast_any().is::<AbstractMinecart>()
                         || [EntityType::MINECART, EntityType::CHEST_MINECART]
@@ -2071,6 +2076,23 @@ mod tests {
             .store(Vector3::new(5.0, 0.0, 0.0));
         let mut reaches = resolve(vec![EntityReach::of(&boat, &config)], &config)
             .ok_or("unexpected serial fallback")?;
+        include_vehicle_event_listeners(
+            &mut reaches,
+            [&boat as &dyn EntityBase].into_iter(),
+            &world,
+            &world.entities.load_full(),
+        )
+        .ok_or("unexpected link budget fallback")?;
+        assert!(reaches[0].links.contains(&listener_id));
+
+        let base = boat.get_entity();
+        base.velocity.store(Vector3::new(0.0, 0.0, 0.0));
+        let mut reaches = resolve(vec![EntityReach::of(&boat, &config)], &config)
+            .ok_or("unexpected serial fallback")?;
+        let motion = Vector3::new(-8.0, 0.0, 0.0);
+        let area = vehicle_event_area(&reaches[0].body);
+        assert!(allay.get_entity().bounding_box.load().min.x > area.max.x);
+        base.record_vehicle_movement(base.pos.load() - motion, motion, motion);
         include_vehicle_event_listeners(
             &mut reaches,
             [&boat as &dyn EntityBase].into_iter(),

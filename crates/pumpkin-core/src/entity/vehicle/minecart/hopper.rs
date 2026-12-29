@@ -164,7 +164,12 @@ impl HopperMinecart {
                 inventory: &inventory,
                 ready: &ready,
             };
-            match HopperBlockEntity::try_take_from_source_if(&destination, source.as_ref(), ready) {
+            match HopperBlockEntity::take_from_live_source(
+                &destination,
+                source.as_ref(),
+                ready,
+                HopperBlockEntity::source_liveness(&world, source_pos, source.as_ref()),
+            ) {
                 Ok(true) => return true,
                 Ok(false) => {}
                 Err(leftover) => {

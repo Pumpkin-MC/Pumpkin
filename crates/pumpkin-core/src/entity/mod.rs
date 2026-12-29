@@ -3954,7 +3954,10 @@ impl Entity {
     }
 
     pub(crate) fn is_boat_or_minecart(&self) -> bool {
-        self.entity_type.boat.is_some() || self.entity_type.has_built_in_tag(&tag::EntityType::C_MINECARTS)
+        self.entity_type.boat.is_some()
+            || self
+                .entity_type
+                .has_built_in_tag(&tag::EntityType::C_MINECARTS)
     }
 
     pub(crate) fn uses_vehicle_collisions(&self) -> bool {

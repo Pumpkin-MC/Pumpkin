@@ -1557,7 +1557,12 @@ async fn classic_minecart_below_the_pickup_speed_leaves_mobs_unmounted() -> Test
     for x in 8..=9 {
         chunk.set_block_absolute_y(x, 63, 8, Block::STONE.default_state.id);
     }
-    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+    let chunk_pos = Vector2::new(0, 0);
+    world.level.loaded_chunks.insert(chunk_pos, chunk);
+    *world
+        .active_chunks
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::new(std::iter::once(chunk_pos).collect());
     let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
         world.clone(),
         CENTER,
@@ -1581,6 +1586,11 @@ async fn classic_minecart_below_the_pickup_speed_leaves_mobs_unmounted() -> Test
     assert!(cart_entity.pos.load().x > CENTER.x);
     assert!(!cart_entity.has_passengers());
     assert!(!pig.get_entity().has_vehicle());
+
+    cart_entity.set_pos(CENTER);
+    cart_entity.velocity.store(Vector3::new(0.2, 0.0, 0.0));
+    cart.tick(cart.as_ref(), &server);
+    assert_mounted(cart_entity, pig.get_entity());
     world.level.shutdown().await;
     Ok(())
 }
