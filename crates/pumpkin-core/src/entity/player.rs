@@ -2681,7 +2681,7 @@ impl Player {
                 super::dismount_helper::look_at_yaw(position, pos),
                 0.0,
             )
-        } else if block.has_tag(&tag::Block::MINECRAFT_BEDS)
+        } else if block.has_built_in_tag(&tag::Block::MINECRAFT_BEDS)
             && world
                 .dimension
                 .bed_rule
@@ -2705,12 +2705,16 @@ impl Player {
         } else if respawn_point.force
             && [*pos, pos.up()].into_iter().all(|at| {
                 let state = world.get_block_state(&at);
+                // Vanilla `SignBlock` and `AbstractBannerBlock` override
+                // `isPossibleToRespawnInThis`.
+                let block_id = state.id.to_block().id.as_u16();
                 (!state.is_solid() && !state.is_liquid())
-                    || state
-                        .id
-                        .to_block()
-                        .has_tag(&tag::Block::MINECRAFT_ALL_SIGNS)
-                    || state.id.to_block().has_tag(&tag::Block::MINECRAFT_BANNERS)
+                    || tag::Block::MINECRAFT_ALL_SIGNS
+                        .built_in_ids()
+                        .contains(&block_id)
+                    || tag::Block::MINECRAFT_BANNERS
+                        .built_in_ids()
+                        .contains(&block_id)
             })
         {
             (
@@ -2988,7 +2992,7 @@ impl Player {
         {
             let bed = Block::from_state_id(bed_state);
             let is_straw_bed = bed == &Block::STRAW_BED;
-            if is_straw_bed || bed.has_tag(&tag::Block::MINECRAFT_BEDS) {
+            if is_straw_bed || bed.has_built_in_tag(&tag::Block::MINECRAFT_BEDS) {
                 if is_straw_bed {
                     StrawBedBlock::destroy_after_use(&world, bed_pos);
                 } else {
@@ -3031,7 +3035,7 @@ impl Player {
     fn check_bed_exists(&self) -> bool {
         self.sleeping_bed_pos.load().is_some_and(|bed_pos| {
             let (bed, state) = self.world().get_block_and_state(&bed_pos);
-            (bed == &Block::STRAW_BED || bed.has_tag(&tag::Block::MINECRAFT_BEDS))
+            (bed == &Block::STRAW_BED || bed.has_built_in_tag(&tag::Block::MINECRAFT_BEDS))
                 && BedBlock::get_sleep_height(state).is_some()
         })
     }
@@ -3969,7 +3973,7 @@ impl Player {
                 // Vanilla `Player.tick` rechecks the bed rule before `LivingEntity.tick`.
                 let pos = BlockPos::floored_v(self.position());
                 let bed = world.get_block(&pos);
-                if (bed == &Block::STRAW_BED || bed.has_tag(&tag::Block::MINECRAFT_BEDS))
+                if (bed == &Block::STRAW_BED || bed.has_built_in_tag(&tag::Block::MINECRAFT_BEDS))
                     && !world
                         .environment_attributes()
                         .get_value_bed_rule(&pos)
@@ -4928,40 +4932,10 @@ impl Player {
         let entity = self.get_entity();
         if let Some(vehicle) = entity.get_vehicle() {
             let entity_type = vehicle.get_entity().entity_type;
-            if entity_type.has_tag(&pumpkin_data::tag::EntityType::MINECRAFT_BOAT)
-                || entity_type.has_tag(&pumpkin_data::tag::EntityType::C_BOATS)
-                || entity_type == &EntityType::OAK_BOAT
-                || entity_type == &EntityType::SPRUCE_BOAT
-                || entity_type == &EntityType::BIRCH_BOAT
-                || entity_type == &EntityType::JUNGLE_BOAT
-                || entity_type == &EntityType::ACACIA_BOAT
-                || entity_type == &EntityType::DARK_OAK_BOAT
-                || entity_type == &EntityType::MANGROVE_BOAT
-                || entity_type == &EntityType::CHERRY_BOAT
-                || entity_type == &EntityType::PALE_OAK_BOAT
-                || entity_type == &EntityType::BAMBOO_RAFT
-                || entity_type == &EntityType::OAK_CHEST_BOAT
-                || entity_type == &EntityType::SPRUCE_CHEST_BOAT
-                || entity_type == &EntityType::BIRCH_CHEST_BOAT
-                || entity_type == &EntityType::JUNGLE_CHEST_BOAT
-                || entity_type == &EntityType::ACACIA_CHEST_BOAT
-                || entity_type == &EntityType::DARK_OAK_CHEST_BOAT
-                || entity_type == &EntityType::MANGROVE_CHEST_BOAT
-                || entity_type == &EntityType::CHERRY_CHEST_BOAT
-                || entity_type == &EntityType::PALE_OAK_CHEST_BOAT
-                || entity_type == &EntityType::BAMBOO_CHEST_RAFT
-            {
+            if entity_type.boat.is_some() {
                 return statistics::CustomStatistic::BoatOneCm;
             }
-            if entity_type.has_tag(&pumpkin_data::tag::EntityType::C_MINECARTS)
-                || entity_type == &EntityType::MINECART
-                || entity_type == &EntityType::CHEST_MINECART
-                || entity_type == &EntityType::FURNACE_MINECART
-                || entity_type == &EntityType::TNT_MINECART
-                || entity_type == &EntityType::HOPPER_MINECART
-                || entity_type == &EntityType::COMMAND_BLOCK_MINECART
-                || entity_type == &EntityType::SPAWNER_MINECART
-            {
+            if entity_type.has_built_in_tag(&pumpkin_data::tag::EntityType::C_MINECARTS) {
                 return statistics::CustomStatistic::MinecartOneCm;
             }
             if entity_type == &EntityType::HORSE
@@ -5705,25 +5679,17 @@ impl Player {
         .await
     }
 
-    /// Moves the player to another world as the passenger of a vehicle that changed
-    /// world, and mounts it on `vehicle_id` there.
-    pub(crate) fn teleport_world_and_mount(
+    /// Schedules a world change, optionally remounting the player on arrival.
+    pub(crate) fn schedule_world_teleport(
         &self,
-        new_world: Arc<World>,
-        position: Vector3<f64>,
-        yaw: Option<f32>,
-        pitch: Option<f32>,
+        transition: TeleportTransition,
         cause: TeleportCause,
-        vehicle_id: i32,
+        vehicle_id: Option<i32>,
     ) {
         if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
             self.spawn_task(async move {
                 player_arc
-                    .teleport_world_with_vehicle(
-                        TeleportTransition::absolute(new_world, position, yaw, pitch),
-                        cause,
-                        Some(vehicle_id),
-                    )
+                    .teleport_world_with_vehicle(transition, cause, vehicle_id)
                     .await;
             });
         }
@@ -5884,16 +5850,25 @@ impl Player {
             yaw,
             pitch,
             missing_respawn_block,
-            ..
+            portal_ticket,
+            relative_rotation,
         } = transition;
         let current_world = self.living_entity.entity.world.load_full();
         // `PlayerChangeWorldEvent` needs both angles; an omitted one shows the current
         // rotation and stays relative unless a plugin changes it.
         let entity = &self.living_entity.entity;
         let (current_yaw, current_pitch) = (entity.yaw.load(), entity.pitch.load());
-        let (requested_yaw, requested_pitch) = (yaw, pitch);
-        let yaw = yaw.unwrap_or(current_yaw);
-        let pitch = pitch.unwrap_or(current_pitch);
+        let yaw_turn = yaw.filter(|_| relative_rotation);
+        let (requested_yaw, requested_pitch) = if relative_rotation {
+            (
+                yaw.map(|turn| current_yaw + turn),
+                pitch.map(|turn| current_pitch + turn),
+            )
+        } else {
+            (yaw, pitch)
+        };
+        let yaw = requested_yaw.unwrap_or(current_yaw);
+        let pitch = requested_pitch.unwrap_or(current_pitch);
 
         let Some(server) = new_world.server.upgrade() else {
             return false;
@@ -5941,10 +5916,8 @@ impl Player {
                 if self.is_sleeping() {
                     self.stop_sleep_in_bed(true, true);
                 }
-                // An axis a plugin cleared stays relative to the view after waking.
-                let (event_yaw, event_pitch) = (yaw, pitch);
-                let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
-                let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
+                // Events see absolute angles. Only keep the portal turn when plugins left it intact.
+                let yaw_turn = yaw_turn.filter(|_| yaw == requested_yaw);
 
                 self.reset_mining();
                 self.set_client_loaded(false);
@@ -6063,9 +6036,16 @@ impl Player {
 
                 self.send_permission_lvl_update();
 
-                player.get_entity().set_pos(position);
-                player.get_entity().set_rotation(yaw, pitch);
-                player.get_entity().last_pos.store(position);
+                let event_yaw = yaw_turn.map(|turn| entity.yaw.load() + turn).or(yaw);
+                if cause == TeleportCause::NetherPortal {
+                    entity.velocity.store(entity.nether_portal_velocity(self.known_movement(), event_yaw));
+                }
+                entity.set_pos(position);
+                entity.set_rotation(
+                    event_yaw.unwrap_or_else(|| entity.yaw.load()),
+                    pitch.unwrap_or_else(|| entity.pitch.load()),
+                );
+                entity.last_pos.store(position);
 
                 // Registered after positioning, so spawns carry the new position.
                 new_world.add_arriving_player(&player);
@@ -6086,8 +6066,10 @@ impl Player {
 
                 // TODO: a world change fires both `PlayerChangeWorldEvent` and
                 // `PlayerTeleportEvent`, so plugins see two events for one teleport.
-                player.send_teleport(position, event_yaw, event_pitch, cause);
-                if cause == TeleportCause::EndPortal && current_world.dimension != Dimension::THE_END {
+                player.send_teleport(position, event_yaw, pitch, cause, yaw_turn);
+                if cause == TeleportCause::NetherPortal
+                    || (cause == TeleportCause::EndPortal && current_world.dimension != Dimension::THE_END)
+                {
                     if let Some(client) = player.client.java() {
                         client.try_send_packet(&pumpkin_protocol::java::client::play::CWorldEvent::new(
                             pumpkin_data::world::WorldEvent::SoundPortalTravel as i32,
@@ -6096,7 +6078,9 @@ impl Player {
                             false,
                         ));
                     }
-                    new_world.place_portal_ticket(BlockPos::floored_v(position));
+                    new_world.place_portal_ticket(
+                        portal_ticket.unwrap_or_else(|| BlockPos::floored_v(position)),
+                    );
                 }
 
                 if let Some(vehicle_id) = mount_vehicle_id {
@@ -6301,7 +6285,7 @@ impl Player {
         else {
             return false;
         };
-        self.send_teleport(position, yaw, pitch, cause);
+        self.send_teleport(position, yaw, pitch, cause, None);
         true
     }
 
@@ -6312,6 +6296,7 @@ impl Player {
         yaw: Option<f32>,
         pitch: Option<f32>,
         cause: TeleportCause,
+        yaw_turn: Option<f32>,
     ) {
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
         self.living_entity.entity.cancel_gateway();
@@ -6326,20 +6311,23 @@ impl Player {
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
                 client.reset_flying_ticks();
-                let keep_delta = cause == TeleportCause::EndGateway
-                    || (cause == TeleportCause::EndPortal
-                        && self.world().dimension == Dimension::THE_END);
+                let keep_delta = matches!(
+                    cause,
+                    TeleportCause::EndGateway | TeleportCause::NetherPortal
+                ) || (cause == TeleportCause::EndPortal
+                    && self.world().dimension == Dimension::THE_END);
                 let packet = CPlayerPosition::new(
                     teleport_id.into(),
                     position,
                     Vector3::new(0.0, 0.0, 0.0),
-                    yaw.unwrap_or(0.0),
+                    yaw_turn.or(yaw).unwrap_or(0.0),
                     pitch.unwrap_or(0.0),
                     [
                         keep_delta.then_some(PositionFlag::DeltaX),
                         keep_delta.then_some(PositionFlag::DeltaY),
                         keep_delta.then_some(PositionFlag::DeltaZ),
-                        yaw.is_none().then_some(PositionFlag::YRot),
+                        (cause == TeleportCause::NetherPortal).then_some(PositionFlag::RotateDelta),
+                        (yaw_turn.is_some() || yaw.is_none()).then_some(PositionFlag::YRot),
                         pitch.is_none().then_some(PositionFlag::XRot),
                     ]
                     .into_iter()
@@ -7888,16 +7876,13 @@ impl Player {
 
     pub fn tick_maps(&self, server: &Server) {
         use pumpkin_data::data_component_impl::MapIdImpl;
-        use pumpkin_data::tag::{self, Taggable};
 
         self.tick_inventory_item_components(server);
 
         for hand in Hand::all() {
             let stack = self.inventory().get_stack_in_hand(hand);
 
-            if stack.item.has_tag(&tag::Item::MINECRAFT_CLONABLE_MAPS)
-                && let Some(map_id_comp) = stack.get_data_component::<MapIdImpl>()
-            {
+            if let Some(map_id_comp) = stack.get_data_component::<MapIdImpl>() {
                 let map_id = map_id_comp.id;
                 let packet_payload = server.map_manager.get_map(map_id).and_then(|map_data_arc| {
                     let mut map_data = map_data_arc.try_lock().ok()?;
@@ -9705,7 +9690,7 @@ impl EntityBase for Player {
             if self.is_sleeping() {
                 self.stop_sleep_in_bed(true, true);
             }
-            self.send_teleport(position, yaw, pitch, cause);
+            self.send_teleport(position, yaw, pitch, cause, None);
             if cause == TeleportCause::EndGateway {
                 world.place_portal_ticket(BlockPos::floored_v(position));
             }

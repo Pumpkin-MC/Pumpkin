@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use pumpkin_data::block_properties::HorizontalAxis;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockDirection, tag};
@@ -10,7 +11,7 @@ use rand::RngExt;
 use soul_fire::SoulFireBlock;
 
 use crate::block::blocks::fire::fire::FireBlock;
-use crate::block::{BlockBehaviour, CanPlaceAtArgs, OnEntityCollisionArgs};
+use crate::block::{BlockBehaviour, CanPlaceAtArgs, OnEntityCollisionArgs, PlacedArgs};
 use crate::entity::EntityBase;
 use crate::world::World;
 use crate::world::portal::nether::NetherPortal;
@@ -79,19 +80,36 @@ impl FireBlockBase {
         }
     }
 
+    fn in_portal_dimension(world: &World) -> bool {
+        world.dimension == Dimension::OVERWORLD || world.dimension == Dimension::THE_NETHER
+    }
+
+    /// Turns a newly placed fire inside an empty frame into a portal.
+    pub(super) fn try_light_portal(args: &PlacedArgs<'_>) -> bool {
+        if args.old_state_id.to_block() == args.block || !Self::in_portal_dimension(args.world) {
+            return false;
+        }
+        let Some(portal) =
+            NetherPortal::get_new_portal(args.world, args.position, HorizontalAxis::X)
+        else {
+            return false;
+        };
+        portal.create(args.world);
+        true
+    }
+
     pub fn should_light_portal_at(
         world: &Arc<World>,
         block_pos: &BlockPos,
         direction: BlockDirection,
     ) -> bool {
-        let dimension = &world.dimension;
-        if dimension != &Dimension::OVERWORLD && dimension != &Dimension::THE_NETHER {
+        if !Self::in_portal_dimension(world) {
             return false;
         }
         let mut found = false;
 
         for dir in BlockDirection::all() {
-            if world.get_block(&block_pos.offset(dir.to_offset())) == &Block::OBSIDIAN {
+            if NetherPortal::is_frame(world.get_block(&block_pos.offset(dir.to_offset()))) {
                 found = true;
                 break;
             }
@@ -105,7 +123,7 @@ impl FireBlockBase {
             direction
                 .rotate_counter_clockwise()
                 .to_horizontal_axis()
-                .unwrap_or(pumpkin_data::block_properties::HorizontalAxis::X)
+                .unwrap_or(HorizontalAxis::X)
         } else {
             BlockDirection::random_horizontal(&mut RandomGenerator::Xoroshiro(
                 Xoroshiro::from_seed(rand::rng().random()),

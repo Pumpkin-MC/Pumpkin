@@ -301,7 +301,7 @@ pub fn change_over_time(world: &Arc<World>, position: &BlockPos, block: &Block) 
 
     world.set_block_state(position, new_state_id, BlockFlags::NOTIFY_ALL);
 
-    if block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_DOORS) {
+    if block.has_built_in_tag(&pumpkin_data::tag::Block::MINECRAFT_DOORS) {
         let door_props = OakDoorLikeProperties::from_state_id(current_state_id);
         if door_props.half == DoubleBlockHalf::Lower {
             let top_pos = position.up();
