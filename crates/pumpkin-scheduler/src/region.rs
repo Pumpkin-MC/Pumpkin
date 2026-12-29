@@ -394,7 +394,7 @@ impl RegionContext {
     /// Keeps this region and the regions held by callers and group members
     /// reserved until the returned guard is dropped.
     pub fn retain(&self) -> Result<RegionInvocationGuard, SchedulerError> {
-        let mut guard = self.retain_for_poll()?;
+        let mut guard = self.retain_regions(true)?;
         if let Some(count) = &self.inner.retained_parents {
             RegionDependency::retain_parents(count)?;
             guard.retained_parents = Some(count.clone());
@@ -402,9 +402,10 @@ impl RegionContext {
         Ok(guard)
     }
 
-    // A poll releases its invocation before suspending. Only guards that
-    // survive a yield add borrowed ancestors to the dependency graph.
-    fn retain_for_poll(&self) -> Result<RegionInvocationGuard, SchedulerError> {
+    fn retain_regions(
+        &self,
+        include_parents: bool,
+    ) -> Result<RegionInvocationGuard, SchedulerError> {
         let reservation = self
             .inner
             .session
@@ -412,7 +413,7 @@ impl RegionContext {
             .ok_or(SchedulerError::InactiveRegionContext)?;
         let mut guard = RegionInvocationGuard::new(reservation)?;
         guard.inherited.reserve(self.inner.owners.len());
-        if self.inner.parent.is_none() {
+        if !include_parents || self.inner.parent.is_none() {
             // Group acquisition already rejected duplicate owners. Only a nested
             // callback can reach the same reservation through several contexts.
             for peer in &self.inner.owners {
@@ -1328,12 +1329,16 @@ impl<S: Send + 'static> RegionOwner<S> {
         let operation = std::pin::pin!(async {
             let single;
             let group;
-            let context = if let [owner] = owners.as_slice() {
+            // Keep only the requested members registered through future cleanup.
+            let (context, _members) = if let [owner] = owners.as_slice() {
                 single = owner.acquire_operation(owner.route).await?;
-                single.context.clone()
+                let guard = RegionInvocationGuard::new(single.reservation.clone())?;
+                (single.context.clone(), guard)
             } else {
                 group = Self::acquire_group(&owners).await?;
-                RegionContext::group(&group)?
+                let context = RegionContext::group(&group)?;
+                let guard = context.retain_regions(false)?;
+                (context, guard)
             };
             let mut work = Some(work);
             let slot = std::pin::pin!(None::<Fut>);
@@ -1344,9 +1349,14 @@ impl<S: Send + 'static> RegionOwner<S> {
             context
                 .clone()
                 .scope(poll_fn(|cx| {
-                    // The reservations span awaits, but join only drains callbacks
-                    // that are running or explicitly retained by another worker.
-                    let _invocation = context.retain_for_poll()?;
+                    // Borrowed callers may finish while the group is suspended.
+                    let _invocation = if context.inner.parent.is_some() {
+                        Some(context.retain_regions(true)?)
+                    } else if owners.iter().any(|owner| !owner.is_active()) {
+                        return Poll::Ready(Err(SchedulerError::Stopped));
+                    } else {
+                        None
+                    };
                     if let Some(start) = work.take() {
                         reserved.future.set(Some(start(context.clone())));
                     }

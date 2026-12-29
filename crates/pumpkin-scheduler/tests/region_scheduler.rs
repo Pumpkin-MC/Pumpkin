@@ -2360,6 +2360,23 @@ async fn a_selected_peer_can_reacquire_a_released_transfer_session() {
 }
 
 #[tokio::test]
+async fn a_parked_single_region_group_releases_its_callers_transfer_peer() {
+    let a = start(1, 1, 0, 1, 4096);
+    let b = start(2, 1, 0, 1, 4096);
+    let (source, target) = a.owner().begin_pair(b.owner()).await.unwrap();
+    let mut group = std::pin::pin!(
+        source
+            .context()
+            .scope(RegionOwner::run_group(vec![a.owner().clone()], |_| {
+                std::future::pending::<Result<(), SchedulerError>>()
+            },))
+    );
+    assert!(futures::poll!(&mut group).is_pending());
+    drop(target);
+    assert!(!b.owner().is_busy());
+}
+
+#[tokio::test]
 async fn an_expired_callback_cannot_submit_a_new_root() {
     let region = start(1, 1, 0, 1, 4096);
     let session = region.owner().begin(region.route()).await.unwrap();
@@ -2493,10 +2510,7 @@ async fn stopping_a_parked_group_drains_invocations_and_releases_the_other_owner
     assert!(a.owner().is_busy() && b.owner().is_busy());
     b.owner().stop();
     let mut join = std::pin::pin!(b.owner().join());
-    assert!(matches!(
-        futures::poll!(&mut join),
-        std::task::Poll::Ready(Ok(()))
-    ));
+    assert!(futures::poll!(&mut join).is_pending());
     // Nothing in the body wakes the task. A member's stop must do so.
     assert!(matches!(
         tokio::time::timeout(Duration::from_secs(5), group)
@@ -2504,6 +2518,10 @@ async fn stopping_a_parked_group_drains_invocations_and_releases_the_other_owner
             .unwrap()
             .unwrap(),
         Err(SchedulerError::Stopped)
+    ));
+    assert!(matches!(
+        futures::poll!(&mut join),
+        std::task::Poll::Ready(Ok(()))
     ));
     assert!(!a.owner().is_busy());
     assert!(!b.owner().is_busy());
