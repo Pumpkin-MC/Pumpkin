@@ -6605,6 +6605,8 @@ impl World {
         existing: &Arc<dyn BlockEntity>,
         tag: &NbtCompound,
     ) -> Option<bool> {
+        use crate::block::blocks::command::CommandBlock;
+
         let pos = existing.get_position();
         let mut before = NbtCompound::new();
         existing.write_nbt(&mut before);
@@ -6614,6 +6616,7 @@ impl World {
         load_nbt.put_int("x", pos.0.x);
         load_nbt.put_int("y", pos.0.y);
         load_nbt.put_int("z", pos.0.z);
+        let mut auto_tick = None;
         // A beacon menu holds the live data delegate across /data edits.
         let reloaded = if let Some(beacon) = existing.as_any().downcast_ref::<BeaconBlockEntity>() {
             beacon.load_additional(&load_nbt);
@@ -6625,9 +6628,8 @@ impl World {
             // A running command can edit its own block and still has to report its result.
             let was_auto = command.auto.load(Ordering::Relaxed);
             command.load_additional(&load_nbt);
-            crate::block::blocks::command::CommandBlock::schedule_auto_if_needed(
-                self, command, &pos, was_auto,
-            );
+            // Capture the condition now, but only queue the tick for an accepted owner.
+            auto_tick = CommandBlock::prepare_auto_tick(self, command, &pos, was_auto);
             existing.clone()
         } else {
             if let Some(pot) = existing.as_any().downcast_ref::<DecoratedPotBlockEntity>() {
@@ -6648,6 +6650,9 @@ impl World {
             return Some(changed);
         }
 
+        if let Some(block) = auto_tick {
+            CommandBlock::enqueue_tick(self, block, pos);
+        }
         reloaded.on_nbt_loaded(self, Some(existing.as_ref()));
         if changed {
             reloaded.set_changed(self);

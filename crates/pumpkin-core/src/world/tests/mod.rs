@@ -4523,6 +4523,37 @@ async fn delayed_removal_drains_only_the_outgoing_furnace() -> Result<(), Box<dy
 }
 
 #[tokio::test]
+async fn command_reload_only_schedules_the_current_owner() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::block::entities::command_block::CommandBlockEntity;
+    use std::sync::atomic::Ordering;
+
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let pos = BlockPos::new(8, 64, 8);
+    let _chunk = load_test_chunk(&world, pos);
+    let block = &Block::COMMAND_BLOCK;
+    world.set_block_state(&pos, block.default_state.id, BlockFlags::NOTIFY_ALL);
+    let original = world.get_block_entity(&pos).unwrap();
+    let replacement = Arc::new(CommandBlockEntity::new(pos, false, false));
+    world.add_block_entity(replacement.clone());
+    let automatic = CommandBlockEntity::new(pos, false, false);
+    automatic.auto.store(true, Ordering::Relaxed);
+    let settings = super::block_entity_nbt(&automatic);
+    assert!(!world.is_block_tick_scheduled(&pos, block));
+
+    assert_eq!(world.load_nbt_into_block_entity(&original, &settings), None);
+    assert!(!world.is_block_tick_scheduled(&pos, block));
+    assert!(!replacement.auto.load(Ordering::Relaxed));
+
+    assert_eq!(world.load_block_entity_nbt(pos, &settings), Some(true));
+    assert!(replacement.condition_met.load(Ordering::Relaxed));
+    assert!(world.is_block_tick_scheduled(&pos, block));
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn replaced_placement_preserves_command_block_settings()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::block::entities::{BlockEntity, command_block::CommandBlockEntity};
