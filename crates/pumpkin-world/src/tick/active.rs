@@ -35,6 +35,11 @@ impl ActiveChunks {
     }
 
     #[must_use]
+    pub fn in_block_ticking_range(&self, pos: ChunkPos) -> bool {
+        (-1..=1).any(|dx| (-1..=1).any(|dz| self.contains(&pos.add_raw(dx, dz))))
+    }
+
+    #[must_use]
     pub fn len(&self) -> usize {
         self.positions.len()
     }
