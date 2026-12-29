@@ -582,13 +582,8 @@ impl Mob for StriderEntity {
             && !self.get_entity().has_passengers()
             && !player.get_entity().is_sneaking()
         {
-            let world = player.world();
-            let ent = &self.mob_entity.living_entity.entity;
-            if let Some(vehicle) = world.get_entity_by_id(ent.entity_id)
-                && let Some(passenger) = world.get_player_by_id(player.entity_id())
-            {
-                ent.try_add_passenger(vehicle, passenger as Arc<dyn EntityBase>);
-            }
+            self.get_entity()
+                .mount_vehicle_by_interaction(player, || self.is_saddled());
             return true;
         }
 

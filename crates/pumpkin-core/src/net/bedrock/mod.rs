@@ -181,6 +181,49 @@ pub fn split_raw_packet(packet_data: &Bytes) -> Option<(u16, Bytes)> {
 
 pub(crate) type TemporaryListEntries = std::sync::Mutex<HashMap<uuid::Uuid, Arc<()>>>;
 
+type LinkPublication = ((i64, i64), Arc<()>);
+
+// A nested link supersedes an in-flight unlink only once queued for this viewer.
+#[derive(Default)]
+pub(crate) struct PendingUnlinks(std::sync::Mutex<Vec<LinkPublication>>);
+
+pub(crate) struct PendingUnlink {
+    pending: Arc<PendingUnlinks>,
+    token: Arc<()>,
+}
+
+impl PendingUnlinks {
+    pub(crate) fn begin(self: &Arc<Self>, pair: (i64, i64)) -> PendingUnlink {
+        let token = Arc::new(());
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((pair, token.clone()));
+        PendingUnlink {
+            pending: self.clone(),
+            token,
+        }
+    }
+}
+
+impl PendingUnlink {
+    pub(crate) fn is_current(&self) -> bool {
+        Arc::strong_count(&self.token) == 2
+    }
+}
+
+impl Drop for PendingUnlink {
+    fn drop(&mut self) {
+        if self.is_current() {
+            self.pending
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|(_, token)| !Arc::ptr_eq(token, &self.token));
+        }
+    }
+}
+
 pub struct BedrockClient {
     pub id: u64,
     /// Sub-client slot (`Main` for the primary player, `SubClient0..=2` for split-screen players).
@@ -193,6 +236,7 @@ pub struct BedrockClient {
     saving_sub_clients: std::sync::Mutex<HashSet<uuid::Uuid>>,
     pending_actor_removals: std::sync::Mutex<HashSet<i32>>,
     pub(crate) temporary_list_entries: TemporaryListEntries,
+    pub(crate) pending_unlinks: Arc<PendingUnlinks>,
     /// Serializes sub-client admission (`can_complete_login` + `add_player`) on this connection.
     sub_client_login_lock: Mutex<()>,
     session: Arc<NetherNetSession>,
@@ -279,6 +323,7 @@ impl BedrockClient {
             saving_sub_clients: std::sync::Mutex::new(HashSet::new()),
             pending_actor_removals: std::sync::Mutex::default(),
             temporary_list_entries: std::sync::Mutex::default(),
+            pending_unlinks: Arc::default(),
             sub_client_login_lock: Mutex::new(()),
             session,
             player: ArcSwap::new(Arc::new(None)),
@@ -346,6 +391,7 @@ impl BedrockClient {
             saving_sub_clients: std::sync::Mutex::new(HashSet::new()),
             pending_actor_removals: std::sync::Mutex::default(),
             temporary_list_entries: std::sync::Mutex::default(),
+            pending_unlinks: Arc::default(),
             sub_client_login_lock: Mutex::new(()),
             session: self.session.clone(),
             player: ArcSwap::new(Arc::new(None)),
@@ -971,12 +1017,32 @@ impl BedrockClient {
     }
 
     fn queue_outgoing(&self, packet: OutgoingPacket, packet_len: usize) -> bool {
+        use pumpkin_protocol::{bedrock::client::CSetActorLink, codec::var_long::VarLong};
+
+        let link = if packet.data.first().copied() == Some(CSetActorLink::PACKET_ID as u8)
+            && self.is_current_protocol()
+        {
+            let mut payload = &packet.data[1..];
+            VarLong::read(&mut payload).ok().and_then(|vehicle| {
+                let rider = VarLong::read(&mut payload).ok()?;
+                Some((vehicle.0, rider.0))
+            })
+        } else {
+            None
+        };
         if let Err(err) = self.outgoing_packet_queue_send.send(packet) {
             decrement_pending_bytes(&self.pending_bytes, packet_len);
             if !self.is_closed() {
                 error!("Failed to add packet to the outgoing packet queue for client: {err}");
             }
             return false;
+        }
+        if let Some(pair) = link {
+            self.pending_unlinks
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|(pending, _)| *pending != pair);
         }
         true
     }

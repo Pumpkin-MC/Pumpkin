@@ -389,7 +389,9 @@ impl AbstractMinecart {
         let entity = &self.vehicle.entity;
         match &self.kind {
             MinecartKind::Rideable(_) if powered => {
-                RideableMinecart::eject_passengers(entity);
+                if !entity.eject_passengers() {
+                    return;
+                }
                 if self.vehicle.get_hurt_time() == 0 {
                     self.vehicle.wobble(50.0);
                 }
@@ -432,13 +434,13 @@ impl AbstractMinecart {
         );
     }
 
-    /// Vanilla `discard`.
-    fn discard(&self) {
-        self.vehicle.entity.remove();
-    }
-
     /// Vanilla `VehicleEntity.destroy(level, source)` and the `MinecartTNT` override.
-    fn destroy(&self, damage_type: &DamageType, source: Option<&dyn EntityBase>) {
+    fn destroy(
+        &self,
+        world: &Arc<World>,
+        damage_type: &DamageType,
+        source: Option<&dyn EntityBase>,
+    ) {
         let entity = &self.vehicle.entity;
         if let MinecartKind::Tnt(minecart) = &self.kind
             && (tnt::damage_source_ignites_tnt(damage_type, source)
@@ -452,27 +454,12 @@ impl AbstractMinecart {
             return;
         }
 
-        // `destroy(level, dropItem)`
-        if !self.vehicle.destroy_event_allows(source) {
-            return;
-        }
-        self.vehicle.kill();
-        let world = entity.world.load();
-        if world.level_info.load().game_rules.entity_drops {
-            let mut stack = ItemStack::new(1, self.minecart_type().drop_item());
-            if let Some(custom_name) = entity.custom_name.load().as_ref() {
-                stack.set_data_component(pumpkin_data::data_component_impl::CustomNameImpl {
-                    name: custom_name.clone(),
-                });
-            }
-            // Vanilla `spawnAtLocation`; `spawn_item_at` also keeps firing `ItemSpawnEvent`.
-            world.spawn_item_at(entity.pos.load(), stack);
-        }
-        if self.container().is_some()
-            && let Some(player) = source.and_then(EntityBase::get_player)
-        {
-            crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(&world, player, true);
-        }
+        self.vehicle.destroy(
+            world,
+            source,
+            Some(self.minecart_type().drop_item()),
+            self.container().is_some(),
+        );
     }
 }
 
@@ -507,11 +494,39 @@ impl EntityBase for AbstractMinecart {
     }
 
     fn dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Vector3<f64> {
-        crate::entity::dismount_helper::minecart_dismount_location(
-            &self.vehicle.entity,
-            self.motion_direction(),
-            passenger,
-        )
+        self.vehicle_dismount_position(passenger, &|| true)
+            .unwrap_or_else(|| crate::entity::dismount_helper::vehicle_top(self.get_entity()))
+    }
+
+    fn vehicle_dismount_position(
+        &self,
+        passenger: &dyn EntityBase,
+        still_current: &dyn Fn() -> bool,
+    ) -> Option<Vector3<f64>> {
+        let entity = self.get_entity();
+        for _ in 0..2 {
+            if !still_current()
+                || !Arc::ptr_eq(&entity.world.load(), &passenger.get_entity().world.load())
+            {
+                return None;
+            }
+            if let Some(position) =
+                crate::entity::dismount_helper::exceptional_exit(entity, passenger)
+            {
+                return Some(position);
+            }
+            let direction = self.motion_direction();
+            let position = crate::entity::dismount_helper::try_minecart_dismount_location(
+                entity,
+                direction,
+                passenger,
+                &|| still_current() && self.motion_direction() == direction,
+            );
+            if position.is_some() {
+                return position;
+            }
+        }
+        None
     }
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
@@ -716,6 +731,14 @@ impl EntityBase for AbstractMinecart {
         !self.vehicle.entity.is_removed()
     }
 
+    fn ignore_explosion(
+        &self,
+        explosion: &crate::world::Explosion<'_>,
+        world: &crate::world::World,
+    ) -> bool {
+        VehicleEntity::ignore_explosion(explosion, world)
+    }
+
     fn damage_with_context(
         &self,
         _caller: &dyn EntityBase,
@@ -730,8 +753,13 @@ impl EntityBase for AbstractMinecart {
             return true;
         }
         // Plugins cancel the hit before a TNT cart can prime or explode.
+        let world = entity.world.load_full();
         if !self.vehicle.damage_event_allows(amount, source) {
             return false;
+        }
+        if !self.vehicle.is_alive_in(&world) {
+            // A removed vehicle absorbed the hit. Returning false would deflect the arrow.
+            return self.vehicle.entity.is_removed();
         }
         // Vanilla `MinecartTNT.hurtServer`: a burning arrow sets the cart off even before the
         // invulnerability check. Only arrows do (MC-119000), whatever `mobGriefing` says
@@ -741,7 +769,6 @@ impl EntityBase for AbstractMinecart {
                 is_abstract_arrow(source.get_entity().entity_type) && source.is_on_fire()
             })
         {
-            let world = entity.world.load();
             let credit =
                 cause.and_then(|cause| world.get_entity_by_id(cause.get_entity().entity_id));
             minecart.explode(
@@ -749,7 +776,7 @@ impl EntityBase for AbstractMinecart {
                 arrow.get_entity().velocity.load().length_squared(),
                 credit,
             );
-            if entity.is_removed() {
+            if !self.vehicle.is_alive_in(&world) {
                 return true;
             }
         }
@@ -760,11 +787,15 @@ impl EntityBase for AbstractMinecart {
         // `MinecartTNT.shouldSourceDestroy`
         let should_source_destroy = matches!(self.kind, MinecartKind::Tnt(_))
             && tnt::damage_source_ignites_tnt(&damage_type, source);
-        if self.vehicle.hurt(amount, cause, should_source_destroy) {
-            self.destroy(&damage_type, source);
-        } else if creative_attacker(cause) && self.vehicle.destroy_event_allows(source) {
+        let destroys = self.vehicle.hurt(amount, cause, should_source_destroy);
+        if !self.vehicle.is_alive_in(&world) {
+            return self.get_entity().is_removed();
+        }
+        if destroys {
+            self.destroy(&world, &damage_type, source);
+        } else if creative_attacker(cause) {
             // A creative player's projectile discards the cart too (MC-21098).
-            self.discard();
+            self.vehicle.discard(&world, source);
         }
         true
     }

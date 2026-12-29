@@ -996,15 +996,24 @@ pub fn add_horse_behaviour_goals(horse: &dyn Mob) {
 }
 
 pub fn start_riding<H: AbstractHorse + ?Sized>(horse: &H, player: &Arc<Player>) {
+    start_riding_if(horse, player, || true);
+}
+
+pub(super) fn start_riding_if<H: AbstractHorse + ?Sized>(
+    horse: &H,
+    player: &Arc<Player>,
+    available: impl Fn() -> bool,
+) {
+    if !available() {
+        return;
+    }
     horse.set_eating(false);
     horse.clear_standing();
     let entity = horse.get_entity();
     player
         .get_entity()
         .set_rotation(entity.yaw.load(), entity.pitch.load());
-    if let Some(vehicle) = entity.world.load().get_entity_by_id(entity.entity_id) {
-        entity.add_passenger(vehicle, player.clone());
-    }
+    entity.mount_vehicle_by_interaction(player, || !horse.is_baby() && available());
 }
 
 fn is_holding(player: &Player, item: &Item) -> bool {

@@ -69,9 +69,11 @@ impl Player {
             return;
         }
 
-        self.last_input.store(input, Ordering::Relaxed);
-
+        let previous = self.last_input.swap(input, Ordering::Relaxed);
         let sneak = input & SPlayerInput::SNEAK != 0;
+        if (previous ^ input) & SPlayerInput::SNEAK != 0 {
+            self.denied_exit_revision.store(0, Ordering::Relaxed);
+        }
         if sneak
             && self.gamemode.load() == GameMode::Spectator
             && self.camera_target_id.load().is_some()
@@ -87,13 +89,26 @@ impl Player {
                 PlayerToggleSneakEvent::new(player, sneak);
                 'after: {
                     entity.set_sneaking(event.is_sneaking);
-                    if event.is_sneaking {
-                        dismount_if_riding(entity);
+                    if event.is_sneaking && self.client.bedrock().is_some() {
+                        self.stop_riding_by_sneaking();
                     }
                 }
             }}
-        } else if sneak {
-            dismount_if_riding(entity);
+        } else if sneak && self.client.bedrock().is_some() {
+            self.stop_riding_by_sneaking();
+        }
+    }
+
+    /// Vanilla retries every tick while Shift is held. After a plugin cancels the exit, wait for
+    /// a new key press or another ride so its events do not fire every tick.
+    pub(crate) fn stop_riding_by_sneaking(&self) {
+        let entity = self.get_entity();
+        let revision = entity.riding_revision();
+        if self.denied_exit_revision.load(Ordering::Relaxed) == revision {
+            return;
+        }
+        if !entity.stop_riding() && entity.riding_revision() == revision {
+            self.denied_exit_revision.store(revision, Ordering::Relaxed);
         }
     }
 
@@ -551,10 +566,4 @@ fn packed_delta(last_pos: Vector3<f64>, pos: Vector3<f64>) -> Vector3<i16> {
         pos.y.mul_add(4096.0, -(last_pos.y * 4096.0)) as i16,
         pos.z.mul_add(4096.0, -(last_pos.z * 4096.0)) as i16,
     )
-}
-
-fn dismount_if_riding(entity: &crate::entity::Entity) {
-    if let Some(vehicle) = entity.get_vehicle() {
-        vehicle.get_entity().remove_passenger(entity.entity_id);
-    }
 }

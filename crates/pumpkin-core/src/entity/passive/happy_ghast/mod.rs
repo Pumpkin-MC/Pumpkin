@@ -301,10 +301,9 @@ impl HappyGhastEntity {
     }
 
     pub fn do_player_ride(&self, player: &Arc<Player>) {
-        let entity = self.get_entity();
-        if let Some(vehicle) = entity.world.load().get_entity_by_id(entity.entity_id) {
-            entity.add_passenger(vehicle, player.clone());
-        }
+        self.get_entity().mount_vehicle_by_interaction(player, || {
+            !self.is_baby() && self.is_wearing_body_armor()
+        });
     }
 
     fn update_dimensions(&self) {
@@ -847,16 +846,22 @@ mod tests {
     async fn passenger_lifecycle_callbacks_and_leash_time() {
         let world = TestWorld::new();
         let ghast = test_happy_ghast(&world, 0);
-        let rider = test_happy_ghast(&world, 0);
+        let carrier = ghast.get_entity();
+        let rider = crate::entity::passive::cow::CowEntity::new(Entity::new(
+            carrier.world.load_full(),
+            carrier.pos.load(),
+            &EntityType::COW,
+        ));
 
-        ghast.on_passenger_added(rider.as_ref(), true);
+        ghast.set_server_still_timeout(5);
+        assert!(carrier.add_passenger(ghast.clone(), rider.clone()));
         // Since no player is standing above, timeout is reset to 0
         assert_eq!(ghast.server_still_timeout.load(Ordering::Relaxed), 0);
 
         ghast.mob_entity.set_home_to(BlockPos::new(0, 64, 0), 16);
         assert!(ghast.mob_entity.has_position_target());
 
-        ghast.on_passenger_removed(rider.as_ref(), true);
+        carrier.remove_passenger(rider.get_entity().entity_id);
         // Removing passenger sets still timeout to 10 and clears home when empty
         assert_eq!(ghast.server_still_timeout.load(Ordering::Relaxed), 10);
         assert!(!ghast.mob_entity.has_position_target());

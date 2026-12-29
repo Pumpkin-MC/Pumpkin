@@ -368,13 +368,8 @@ impl Mob for PigEntity {
             && !self.get_entity().has_passengers()
             && !player.get_entity().is_sneaking()
         {
-            let world = player.world();
-            if let Some(vehicle) = world.get_entity_by_id(self.get_entity().entity_id)
-                && let Some(passenger) = world.get_player_by_id(player.entity_id())
-            {
-                self.get_entity()
-                    .add_passenger(vehicle, passenger as Arc<dyn EntityBase>);
-            }
+            self.get_entity()
+                .mount_vehicle_by_interaction(player, || self.is_saddled());
             return true;
         }
         if self.animal_interact(player, item_stack) {
