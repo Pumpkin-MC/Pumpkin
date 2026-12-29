@@ -97,6 +97,26 @@ macro_rules! sdk_exports {
     (forms) => {
         sdk_exports!(types forms);
     };
+    (types screens) => {
+        pub use $crate::host::screens:: { Screen };
+    };
+    (screens) => {
+        sdk_exports!(types screens);
+    };
+    (types uuid) => {
+        pub use $crate::host::uuid:: { Uuid };
+    };
+    (uuid) => {
+        sdk_exports!(types uuid); pub use $crate::host::uuid:: { generate, parse,
+        to_string };
+    };
+    (types gui) => {
+        pub use $crate::host::gui:: { SlotAccess, SlotPolicy, DisplayItem, DisplayPatch,
+        SlotDisplayPatch, ViewError, ViewSlot, Gui, InventoryView };
+    };
+    (gui) => {
+        sdk_exports!(types gui);
+    };
     (types java_dialogs) => {
         pub use $crate::host::java_dialogs:: { DialogType, DialogBody, DialogInputBool,
         DialogInputText, DialogInputNumberRange, DialogInputSingleOption, DialogInput,
@@ -136,13 +156,6 @@ macro_rules! sdk_exports {
     };
     (status_effect) => {
         sdk_exports!(types status_effect);
-    };
-    (types uuid) => {
-        pub use $crate::host::uuid:: { Uuid };
-    };
-    (uuid) => {
-        sdk_exports!(types uuid); pub use $crate::host::uuid:: { generate, parse,
-        to_string };
     };
     (types biomes) => {
         pub use $crate::host::biomes:: { Biome };
@@ -192,19 +205,6 @@ macro_rules! sdk_exports {
         get_block_ids_in_tag, get_block_tags, is_entity_type_in_tag,
         get_entity_types_in_tag, get_entity_type_tags };
     };
-    (types screens) => {
-        pub use $crate::host::screens:: { Screen };
-    };
-    (screens) => {
-        sdk_exports!(types screens);
-    };
-    (types gui) => {
-        pub use $crate::host::gui:: { SlotAccess, SlotPolicy, DisplayItem, DisplayPatch,
-        SlotDisplayPatch, ViewError, ViewSlot, Gui, InventoryView };
-    };
-    (gui) => {
-        sdk_exports!(types gui);
-    };
     (types bedrock_packets) => {
         pub use $crate::host::bedrock_packets:: { ActorEventId, SActorEvent,
         AnimateAction, ActorSwingSource, SAnimate, SBlockActorData, SBlockPickRequest,
@@ -233,14 +233,15 @@ macro_rules! sdk_exports {
         CommandData, CAvailableCommands, SerializedAbilitiesDataSerializedLayer,
         SerializedAbilitiesData, ActorLink, CContainerOpen, CContainerSetData,
         CCorrectPlayerMovePrediction, RecipeItemDescriptorItem, RecipeItemDescriptor,
-        ItemDescriptorCount, RecipeUnlockRequirement, CreativeCategory, CDisconnect,
-        RuleValue, GameRule, CGamerulesChanged, ItemData, CItemRegistry,
-        ItemStackResponseSlotInfo, CLevelEvent, LevelEvent, CLevelSoundEvent,
-        MatchmakingState, MatchmakingStateOptions, CMatchmakingState, CMobEffect,
-        CModalFormRequest, CMoveActorAbsolute, CMoveActorDelta, CMovePlayer,
-        CNetworkChunkPublisherUpdate, CNetworkSettings, COpenSign, SoundAttachOptions,
-        AudioContentSound, CPlayAudioContent, CPlayStatus, CPlayerHotbar, SkinAnimation,
-        PersonaPiece, PieceTintColor, Skin, PlayerListEntry, CPlayerList, CRemoveActor,
+        ItemDescriptorCount, RecipeUnlockRequirement, BedrockSmithingTrimRecipe,
+        BedrockPotionMix, BedrockContainerMix, CreativeCategory, CDisconnect, RuleValue,
+        GameRule, CGamerulesChanged, ItemData, CItemRegistry, ItemStackResponseSlotInfo,
+        CLevelEvent, LevelEvent, CLevelSoundEvent, MatchmakingState,
+        MatchmakingStateOptions, CMatchmakingState, CMobEffect, CModalFormRequest,
+        CMoveActorAbsolute, CMoveActorDelta, CMovePlayer, CNetworkChunkPublisherUpdate,
+        CNetworkSettings, COpenSign, SoundAttachOptions, AudioContentSound,
+        CPlayAudioContent, CPlayStatus, CPlayerHotbar, SkinAnimation, PersonaPiece,
+        PieceTintColor, Skin, PlayerListEntry, CPlayerList, CRemoveActor,
         CRemoveObjective, CResourcePackChunkData, CResourcePackDataInfo, PackInstanceId,
         PackIdVersion, PackInfoData, CResourcePacksInfo, MetadataValue, PropertySyncData,
         CSetActorData, CSetActorLink, CSetActorMotion, CSetDifficulty,
@@ -256,17 +257,18 @@ macro_rules! sdk_exports {
         UseItemTransactionData, UseItemOnEntityTransactionData,
         ReleaseItemTransactionData, TransactionData, SInventoryTransaction,
         PlayerUseItemTransactionData, PlayerInventoryAction, BedrockShapelessRecipe,
-        BedrockShapedRecipe, BedrockRecipe, CCraftingData, CreativeGroupInfoPayload,
-        CreativeItemEntryPayload, CCreativeContent, ItemStackWrapper, CAddItemActor,
-        NetworkItemStackDescriptor, SMobEquipment, CAddPlayer, CMobArmorEquipment,
-        CMobEquipment, ContainerName, FullContainerName, ItemStackRequestSlotInfo,
-        ItemStackRequestActionTake, ItemStackRequestActionPlace,
-        ItemStackRequestActionSwap, ItemStackRequestActionDrop,
-        ItemStackRequestActionDestroy, ItemStackRequestActionConsume,
-        ItemStackRequestAction, ItemStackRequest, SItemStackRequest, SPlayerAuthInput,
-        CInventoryContent, CInventorySlot, ItemStackResponseContainerInfo,
-        ItemStackResponseInfo, CItemStackResponse, NetworkItemStack, ServerboundPacket,
-        ClientboundPacket };
+        BedrockShapedRecipe, BedrockRecipe, BedrockSmithingTransformRecipe,
+        BedrockDynamicRecipes, CCraftingDataFiltered, CCraftingData,
+        CreativeGroupInfoPayload, CreativeItemEntryPayload, CCreativeContent,
+        ItemStackWrapper, CAddItemActor, NetworkItemStackDescriptor, SMobEquipment,
+        CAddPlayer, CMobArmorEquipment, CMobEquipment, ContainerName, FullContainerName,
+        ItemStackRequestSlotInfo, ItemStackRequestActionTake,
+        ItemStackRequestActionPlace, ItemStackRequestActionSwap,
+        ItemStackRequestActionDrop, ItemStackRequestActionDestroy,
+        ItemStackRequestActionConsume, ItemStackRequestAction, ItemStackRequest,
+        SItemStackRequest, SPlayerAuthInput, CInventoryContent, CInventorySlot,
+        ItemStackResponseContainerInfo, ItemStackResponseInfo, CItemStackResponse,
+        NetworkItemStack, ServerboundPacket, ClientboundPacket };
     };
     (bedrock_packets) => {
         sdk_exports!(types bedrock_packets);
@@ -334,8 +336,8 @@ macro_rules! sdk_exports {
         CPlayerAbilities, InitChat, PreviousMessage, FilterType, CPlayerChatMessage,
         CPlayerLookAt, CPlayerPosition, CRemovePlayerInfo, CPlayerRotation,
         PlayerSpawnData, CLogin, CPlayerSpawnPosition, CPostEffects, CProjectilePower,
-        CRecipeBookAdd, CRecipeBookRemove, CRecipeBookSettings, CRemoveEntities,
-        CRemoveMobEffect, CRemoveResourcePack, CResetScore, CRespawn,
+        CRecipeBookAdd, CRecipeBookAddFiltered, CRecipeBookRemove, CRecipeBookSettings,
+        CRemoveEntities, CRemoveMobEffect, CRemoveResourcePack, CResetScore, CRespawn,
         CSelectAdvancementsTab, CServerData, CPlayServerLinks, CSetBorderCenter,
         CSetBorderLerpSize, CSetBorderSize, CSetBorderWarningDelay,
         CSetBorderWarningDistance, CSetCamera, CSetChunkCacheRadius,
@@ -359,15 +361,16 @@ macro_rules! sdk_exports {
         sdk_exports!(types java_packets);
     };
     (types player) => {
-        pub use $crate::host::player:: { PlayerWeather, ProjectileType, ClientGameEvent,
-        KnownServerLink, ServerLinkLabel, ServerLink, PlayerAbilities, PlayerSkin,
-        SkinParts, BedrockAbility, BedrockStatusFlag, JavaMinecraftVersion,
-        BedrockMinecraftVersion, CommandFailure, ChatError, ChatMode, JavaPlayerSettings,
-        BedrockDeviceOs, BedrockInputMode, BedrockUiProfile, BedrockGraphicsMode,
-        BedrockPlayerSettings, BedrockDisconnectReason, SocketTeardownPolicy,
-        JavaKickOptions, BedrockKickOptions, BanPlayerOptions, BanIpOptions,
-        JavaResourcePack, BedrockResourcePackEntry, BedrockResourcePacksInfo,
-        BedrockPlayer, JavaPlayer, Player };
+        pub use $crate::host::player:: { Workstation, MerchantOffer, PlayerWeather,
+        ProjectileType, ClientGameEvent, KnownServerLink, ServerLinkLabel, ServerLink,
+        PlayerAbilities, PlayerSkin, SkinParts, BedrockAbility, BedrockStatusFlag,
+        JavaMinecraftVersion, BedrockMinecraftVersion, CommandFailure, ChatError,
+        ChatMode, JavaPlayerSettings, BedrockDeviceOs, BedrockInputMode,
+        BedrockUiProfile, BedrockGraphicsMode, BedrockPlayerSettings,
+        BedrockDisconnectReason, SocketTeardownPolicy, JavaKickOptions,
+        BedrockKickOptions, BanPlayerOptions, BanIpOptions, JavaResourcePack,
+        BedrockResourcePackEntry, BedrockResourcePacksInfo, BedrockPlayer, JavaPlayer,
+        Player };
     };
     (player) => {
         sdk_exports!(types player); pub use $crate::host::player:: { get_world_players };
@@ -426,8 +429,9 @@ macro_rules! sdk_exports {
         FurnaceStartSmeltEvent, HopperInventorySearchEvent, InventoryCreativeEvent,
         InventoryInteractEvent, InventoryInteractDetails, InventoryMoveItemEvent,
         InventoryMoveItemDetails, InventoryPickupItemEvent, PrepareAnvilEvent,
-        PrepareGrindstoneEvent, PrepareInventoryResultEvent, PrepareItemCraftEvent,
-        PrepareSmithingEvent, SmithItemEvent, TradeSelectEvent,
+        PrepareAnvilDetails, PrepareGrindstoneEvent, PrepareInventoryResultEvent,
+        PrepareItemCraftEvent, PrepareItemCraftDetails, PrepareSmithingEvent,
+        PrepareSmithingDetails, SmithItemEvent, TradeSelectEvent,
         VehicleBlockCollisionEvent, VehicleCollisionEvent, VehicleCreateEvent,
         VehicleDamageEvent, VehicleDestroyEvent, VehicleEnterEvent,
         VehicleEntityCollisionEvent, VehicleExitEvent, VehicleMoveEvent,
@@ -438,22 +442,23 @@ macro_rules! sdk_exports {
         BlockDispenseLootEvent, BlockDropItemEvent, BlockExpEvent, BlockFertilizeEvent,
         BlockMultiPlaceEvent, BlockReceiveGameEvent, BlockShearEntityEvent,
         BlockSpreadEvent, BrewingStartEvent, CampfireStartEvent,
-        CauldronLevelChangeEvent, CrafterCraftEvent, EntityBlockFormEvent,
-        FluidLevelChangeEvent, InventoryBlockStartEvent, LeavesDecayEvent,
-        MoistureChangeEvent, SculkBloomEvent, VaultDisplayItemEvent, CreatureSpawnEvent,
-        EnderDragonChangePhaseEvent, EntityBreakDoorEvent, EntityChangeBlockEvent,
-        EntityDamageByBlockEvent, EntityDamageByEntityEvent, EntityDropItemEvent,
-        EntityEnterBlockEvent, EntityExhaustionEvent, EntityInteractEvent,
-        EntityKnockbackEvent, EntityPlaceEvent, EntityPoseChangeEvent,
-        EntityPotionEffectEvent, EntitySpellCastEvent, EntityTargetLivingEntityEvent,
-        EntityToggleSitEvent, EntityToggleSwimEvent, ExplosionPrimeEvent,
-        FireworkExplodeEvent, FoodLevelChangeEvent, ItemDespawnEvent, ItemMergeEvent,
-        ItemSpawnEvent, PiglinBarterEvent, ProjectileHitEvent, ProjectileLaunchEvent,
-        SheepDyeWoolEvent, SheepRegrowWoolEvent, SlimeSplitEvent,
-        StriderTemperatureChangeEvent, VillagerAcquireTradeEvent,
-        VillagerCareerChangeEvent, VillagerReplenishTradeEvent, WardenAngerChangeEvent,
-        AreaEffectCloudApplyEvent, ArrowBodyCountChangeEvent, BatToggleSleepEvent,
-        CreeperPowerEvent, EntityCombustByBlockEvent, EntityCombustByEntityEvent,
+        CauldronLevelChangeEvent, CrafterCraftEvent, CrafterCraftDetails,
+        EntityBlockFormEvent, FluidLevelChangeEvent, InventoryBlockStartEvent,
+        LeavesDecayEvent, MoistureChangeEvent, SculkBloomEvent, VaultDisplayItemEvent,
+        CreatureSpawnEvent, EnderDragonChangePhaseEvent, EntityBreakDoorEvent,
+        EntityChangeBlockEvent, EntityDamageByBlockEvent, EntityDamageByEntityEvent,
+        EntityDropItemEvent, EntityEnterBlockEvent, EntityExhaustionEvent,
+        EntityInteractEvent, EntityKnockbackEvent, EntityPlaceEvent,
+        EntityPoseChangeEvent, EntityPotionEffectEvent, EntitySpellCastEvent,
+        EntityTargetLivingEntityEvent, EntityToggleSitEvent, EntityToggleSwimEvent,
+        ExplosionPrimeEvent, FireworkExplodeEvent, FoodLevelChangeEvent,
+        ItemDespawnEvent, ItemMergeEvent, ItemSpawnEvent, PiglinBarterEvent,
+        ProjectileHitEvent, ProjectileLaunchEvent, SheepDyeWoolEvent,
+        SheepRegrowWoolEvent, SlimeSplitEvent, StriderTemperatureChangeEvent,
+        VillagerAcquireTradeEvent, VillagerCareerChangeEvent,
+        VillagerReplenishTradeEvent, WardenAngerChangeEvent, AreaEffectCloudApplyEvent,
+        ArrowBodyCountChangeEvent, BatToggleSleepEvent, CreeperPowerEvent,
+        EntityCombustByBlockEvent, EntityCombustByEntityEvent,
         EntityKnockbackByEntityEvent, EntityPortalEnterEvent, EntityPortalExitEvent,
         EntityRemoveEvent, EntityTargetBlockEvent, EntityUnleashEvent, ExpBottleEvent,
         HorseJumpEvent, LingeringPotionSplashEvent, PigZapEvent, PigZombieAngerEvent,
@@ -491,8 +496,12 @@ macro_rules! sdk_exports {
         sdk_exports!(types datapack);
     };
     (types recipe) => {
-        pub use $crate::host::recipe:: { RecipeCategory, Ingredient, ShapedRecipe,
-        ShapelessRecipe, CookingRecipe, CookingType, RecipeManager };
+        pub use $crate::host::recipe:: { RecipeCategory, Ingredient,
+        CustomDataIngredient, RecipeIngredient, CraftingRemainder, CraftingIngredient,
+        ShapedRecipe, ShapedCraftingRecipe, ShapelessRecipe, ShapelessCraftingRecipe,
+        CookingRecipe, StonecuttingRecipe, SmithingTransformRecipe, SmithingTrimRecipe,
+        BrewingRecipe, TransmuteRecipe, RecipeKind, RecipeInfo, RecipeError, CookingType,
+        CookingRecipeEntry, Recipe, RecipeManager };
     };
     (recipe) => {
         sdk_exports!(types recipe);

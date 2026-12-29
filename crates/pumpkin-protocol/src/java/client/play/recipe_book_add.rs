@@ -258,10 +258,7 @@ fn write_any_fuel_slot_display(
     Ok(())
 }
 
-pub(super) fn resolve_item_tag(
-    tag: &str,
-    _version: JavaMinecraftVersion,
-) -> Option<Vec<&'static Item>> {
+pub(super) fn resolve_item_tag(tag: &str) -> Option<Vec<&'static Item>> {
     let tag = tag.strip_prefix('#').unwrap_or(tag);
     let full_tag = if tag.contains(':') {
         Cow::Borrowed(tag)
@@ -1188,8 +1185,8 @@ fn write_dynamic_crafting_entry(
 
             write.write_bool(true)?;
             write.write_var_int(&VarInt(2))?;
-            write_dynamic_ingredient_holderset(write, input, version)?;
-            write_dynamic_ingredient_holderset(write, material, version)?;
+            write_dynamic_ingredient_holderset(write, input)?;
+            write_dynamic_ingredient_holderset(write, material)?;
             write.write_u8(flags)?;
         }
     }

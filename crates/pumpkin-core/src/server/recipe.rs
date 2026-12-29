@@ -312,6 +312,7 @@ struct PluginFuelEntry {
 }
 
 struct RecipeStore {
+    loaded_datapack_recipes: Vec<DynamicRecipe>,
     datapack_recipes: Vec<DynamicRecipe>,
     plugin_recipes: Vec<PluginRecipeEntry>,
     combined: Arc<[DynamicRecipe]>,
@@ -325,6 +326,7 @@ struct RecipeStore {
 impl Default for RecipeStore {
     fn default() -> Self {
         Self {
+            loaded_datapack_recipes: Vec::new(),
             datapack_recipes: Vec::new(),
             plugin_recipes: Vec::new(),
             combined: Arc::from([]),
@@ -429,11 +431,12 @@ impl RecipeManager {
             .store
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(new_id) = recipe.recipe_id()
-            && let Some(existing) = store
-                .plugin_recipes
-                .iter_mut()
-                .find(|entry| entry.owner == owner && entry.recipe.recipe_id() == Some(new_id))
+        if let Some(new_id) = recipe.recipe_id().map(normalize_recipe_id)
+            && let Some(existing) = store.plugin_recipes.iter_mut().find(|entry| {
+                entry.owner == owner
+                    && entry.recipe.recipe_id().map(normalize_recipe_id).as_deref()
+                        == Some(new_id.as_str())
+            })
         {
             existing.recipe = recipe;
             store.rebuild();
@@ -465,6 +468,7 @@ impl RecipeManager {
             .store
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        store.loaded_datapack_recipes.clone_from(&new_recipes);
         store.datapack_recipes = new_recipes;
         store.rebuild();
     }
@@ -477,13 +481,17 @@ impl RecipeManager {
     /// Removes a single plugin recipe matching `recipe_id` and `owner`.
     #[must_use]
     pub fn remove_plugin_recipe(&self, owner: Option<&str>, recipe_id: &str) -> bool {
+        let normalized = normalize_recipe_id(recipe_id);
         let mut store = self
             .store
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = store.plugin_recipes.len();
         store.plugin_recipes.retain(|entry| {
-            let id_matches = entry.recipe.recipe_id() == Some(recipe_id);
+            let id_matches = entry
+                .recipe
+                .recipe_id()
+                .is_some_and(|rid| normalize_recipe_id(rid) == normalized);
             let owner_matches = owner.is_none_or(|o| entry.owner.as_deref() == Some(o));
             !(id_matches && owner_matches)
         });
@@ -682,14 +690,19 @@ impl RecipeManager {
         store.rebuild_disabled_vanilla();
     }
 
-    /// Re-enables all vanilla recipes (clears the disabled vanilla mask).
+    /// Re-enables all vanilla recipes and restores the loaded datapack recipes.
     pub fn reset_vanilla_recipes(&self) {
-        let mut store = self
+        let mut guard = self
             .store
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let store = &mut *guard;
+        store
+            .datapack_recipes
+            .clone_from(&store.loaded_datapack_recipes);
         store.disabled_vanilla.clear();
         store.all_vanilla_disabled = false;
+        store.rebuild();
         store.rebuild_disabled_vanilla();
     }
 
@@ -742,17 +755,25 @@ impl RecipeManager {
     /// Looks up a single registered dynamic recipe by its ID.
     #[must_use]
     pub fn get_recipe_info(&self, id: &str) -> Option<DynamicRecipeInfo> {
+        let normalized = normalize_recipe_id(id);
         let store = self
             .store
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for entry in &store.plugin_recipes {
-            if entry.recipe.recipe_id() == Some(id) {
+            if entry
+                .recipe
+                .recipe_id()
+                .is_some_and(|rid| normalize_recipe_id(rid) == normalized)
+            {
                 return DynamicRecipeInfo::from_dynamic(entry.owner.clone(), &entry.recipe);
             }
         }
         for recipe in &store.datapack_recipes {
-            if recipe.recipe_id() == Some(id) {
+            if recipe
+                .recipe_id()
+                .is_some_and(|rid| normalize_recipe_id(rid) == normalized)
+            {
                 return DynamicRecipeInfo::from_dynamic(None, recipe);
             }
         }

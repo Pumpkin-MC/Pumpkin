@@ -254,7 +254,7 @@ fn ingredient_variants(options: &[Vec<ItemDescriptorCount>]) -> Vec<Vec<ItemDesc
             variants.len().max(list.len()),
             variants.len().min(list.len()),
         );
-        let count = (long * short).min(MAX_INGREDIENT_VARIANTS);
+        let count = long.saturating_mul(short).min(MAX_INGREDIENT_VARIANTS);
         let combined = (0..count)
             .map(|i| {
                 let (long_index, short_index) = (i % long, (i / long + i % long) % short);
@@ -330,6 +330,12 @@ fn owned_output_descriptor(result: &OwnedRecipeResult) -> Option<NetworkItemDesc
     })
 }
 
+fn next_network_id(network_id: &mut u32) -> Option<u32> {
+    let current = *network_id;
+    *network_id = current.checked_add(1)?;
+    Some(current)
+}
+
 fn variant_recipe_id(base_id: Option<&str>, network_id: u32, expanded: bool) -> String {
     match base_id {
         Some(id) if expanded => format!("{id}_{network_id}"),
@@ -338,6 +344,10 @@ fn variant_recipe_id(base_id: Option<&str>, network_id: u32, expanded: bool) -> 
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "handles shaped, shapeless, and transmute crafting variants in one match"
+)]
 fn append_dynamic_crafting_recipe(
     out: &mut BedrockDynamicRecipes,
     recipe: &OwnedCraftingRecipe,
@@ -388,21 +398,23 @@ fn append_dynamic_crafting_recipe(
             let variants = ingredient_variants(&options);
             let expanded = variants.len() > 1;
             for input in variants {
-                let id_str = variant_recipe_id(recipe_id.as_deref(), *network_id, expanded);
+                let Some(net_id) = next_network_id(network_id) else {
+                    break;
+                };
+                let id_str = variant_recipe_id(recipe_id.as_deref(), net_id, expanded);
                 out.shaped.push(BedrockShapedRecipe {
                     recipe_id: id_str,
                     width: VarInt(width),
                     height: VarInt(height),
                     input,
                     output: vec![output.clone()],
-                    uuid: Uuid::from_u128(u128::from(*network_id)),
+                    uuid: Uuid::from_u128(u128::from(net_id)),
                     block: "crafting_table".to_string(),
                     priority: VarInt(1),
                     assume_symmetry: true,
                     unlock_requirement: RecipeUnlockRequirement { context: 1 },
-                    recipe_network_id: VarUInt(*network_id),
+                    recipe_network_id: VarUInt(net_id),
                 });
-                *network_id += 1;
             }
         }
         OwnedCraftingRecipe::Shapeless {
@@ -458,18 +470,20 @@ fn append_dynamic_shapeless_entries(
     let variants = ingredient_variants(options);
     let expanded = variants.len() > 1;
     for input in variants {
-        let id_str = variant_recipe_id(recipe_id, *network_id, expanded);
+        let Some(net_id) = next_network_id(network_id) else {
+            break;
+        };
+        let id_str = variant_recipe_id(recipe_id, net_id, expanded);
         recipes.push(BedrockShapelessRecipe {
             recipe_id: id_str,
             input,
             output: vec![output.clone()],
-            uuid: Uuid::from_u128(u128::from(*network_id)),
+            uuid: Uuid::from_u128(u128::from(net_id)),
             block: "crafting_table".to_string(),
             priority: VarInt(1),
             unlock_requirement: RecipeUnlockRequirement { context: 1 },
-            recipe_network_id: VarUInt(*network_id),
+            recipe_network_id: VarUInt(net_id),
         });
-        *network_id += 1;
     }
 }
 
@@ -485,17 +499,19 @@ fn append_dynamic_stonecutter_recipe(
     let variants = ingredient_variants(&[options]);
     let expanded = variants.len() > 1;
     for input in variants {
+        let Some(net_id) = next_network_id(network_id) else {
+            break;
+        };
         recipes.push(BedrockShapelessRecipe {
-            recipe_id: variant_recipe_id(Some(&recipe.recipe_id), *network_id, expanded),
+            recipe_id: variant_recipe_id(Some(&recipe.recipe_id), net_id, expanded),
             input,
             output: vec![output.clone()],
-            uuid: Uuid::from_u128(u128::from(*network_id)),
+            uuid: Uuid::from_u128(u128::from(net_id)),
             block: "stonecutter".to_string(),
             priority: VarInt(1),
             unlock_requirement: RecipeUnlockRequirement { context: 1 },
-            recipe_network_id: VarUInt(*network_id),
+            recipe_network_id: VarUInt(net_id),
         });
-        *network_id += 1;
     }
 }
 
@@ -518,17 +534,19 @@ fn append_dynamic_cooking_recipe(
     let expanded = blocks.len().saturating_mul(variants.len()) > 1;
     for &block in blocks {
         for input in &variants {
+            let Some(net_id) = next_network_id(network_id) else {
+                return;
+            };
             recipes.push(BedrockShapelessRecipe {
-                recipe_id: variant_recipe_id(Some(&inner.recipe_id), *network_id, expanded),
+                recipe_id: variant_recipe_id(Some(&inner.recipe_id), net_id, expanded),
                 input: input.clone(),
                 output: vec![output.clone()],
-                uuid: Uuid::from_u128(u128::from(*network_id)),
+                uuid: Uuid::from_u128(u128::from(net_id)),
                 block: block.to_string(),
                 priority: VarInt(0),
                 unlock_requirement: RecipeUnlockRequirement { context: 1 },
-                recipe_network_id: VarUInt(*network_id),
+                recipe_network_id: VarUInt(net_id),
             });
-            *network_id += 1;
         }
     }
 }
@@ -552,16 +570,18 @@ fn append_dynamic_smithing_transform_recipe(
         let [template, base, addition] = variant.as_slice() else {
             continue;
         };
+        let Some(net_id) = next_network_id(network_id) else {
+            break;
+        };
         recipes.push(BedrockSmithingTransformRecipe {
-            recipe_id: variant_recipe_id(Some(&recipe.recipe_id), *network_id, expanded),
+            recipe_id: variant_recipe_id(Some(&recipe.recipe_id), net_id, expanded),
             template: template.clone(),
             base: base.clone(),
             addition: addition.clone(),
             output: output.clone(),
             block: "smithing_table".to_string(),
-            recipe_network_id: VarUInt(*network_id),
+            recipe_network_id: VarUInt(net_id),
         });
-        *network_id += 1;
     }
 }
 
@@ -581,15 +601,17 @@ fn append_dynamic_smithing_trim_recipe(
         let [template, base, addition] = variant.as_slice() else {
             continue;
         };
+        let Some(net_id) = next_network_id(network_id) else {
+            break;
+        };
         recipes.push(BedrockSmithingTrimRecipe {
-            recipe_id: variant_recipe_id(Some(&recipe.recipe_id), *network_id, expanded),
+            recipe_id: variant_recipe_id(Some(&recipe.recipe_id), net_id, expanded),
             template: template.clone(),
             base: base.clone(),
             addition: addition.clone(),
             block: "smithing_table".to_string(),
-            recipe_network_id: VarUInt(*network_id),
+            recipe_network_id: VarUInt(net_id),
         });
-        *network_id += 1;
     }
 }
 
@@ -620,9 +642,9 @@ fn expand_brewing_reagents(ingredient: &OwnedRecipeIngredient) -> Vec<(i32, i32)
         }
         OwnedRecipeIngredient::Tagged(tag) => {
             let tag = tag.strip_prefix('#').unwrap_or(tag);
-            for &id in pumpkin_data::tag::get_tag_ids(pumpkin_data::tag::RegistryKey::Item, tag)
-                .into_iter()
-                .flatten()
+            for &id in loaded_tags::ids(RegistryKey::Item, tag)
+                .unwrap_or_default()
+                .iter()
             {
                 if let Some(item) = Item::from_id(id)
                     && let Some(pair) = bedrock_item_id_meta(item.registry_key)
@@ -765,9 +787,7 @@ mod tests {
 
     use pumpkin_protocol::{
         bedrock::client::{ItemDescriptorCount, RecipeItemDescriptor},
-        codec::recipe::{
-            DynamicRecipe, OwnedRecipeIngredient, OwnedRecipeResult, OwnedStonecutterRecipe,
-        },
+        codec::recipe::OwnedRecipeIngredient,
     };
 
     use super::{

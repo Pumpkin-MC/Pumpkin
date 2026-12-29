@@ -8899,11 +8899,11 @@ impl Player {
     fn restore_bedrock_virtual_block(&self) {
         if let Some(fake_pos) = self.bedrock_virtual_block.swap(None)
             && let ClientPlatform::Bedrock(be) = self.client.as_ref()
+            && let Some(state_id) = self.world().get_block_state_id_if_loaded(&fake_pos)
         {
-            let world = self.world();
             be.try_enqueue_client_packet(&CUpdateBlock::new(
                 fake_pos,
-                BlockState::to_be_network_id(world.get_block_state_id(&fake_pos)),
+                BlockState::to_be_network_id(state_id),
             ));
         }
     }
@@ -9487,7 +9487,12 @@ impl Player {
             let pos = self.living_entity.entity.block_pos.load();
             let min_y = world.dimension.min_y;
             let max_y = min_y + world.dimension.height - 1;
-            let fake_pos = BlockPos::new(pos.0.x, (pos.0.y + 3).clamp(min_y, max_y), pos.0.z);
+            let fake_y = if pos.0.y.saturating_add(3) <= max_y {
+                pos.0.y.saturating_add(3).clamp(min_y, max_y)
+            } else {
+                pos.0.y.saturating_sub(3).clamp(min_y, max_y)
+            };
+            let fake_pos = BlockPos::new(pos.0.x, fake_y, pos.0.z);
             be.try_enqueue_client_packet(&CUpdateBlock::new(
                 fake_pos,
                 BlockState::to_be_network_id(vblock.default_state.id),

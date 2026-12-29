@@ -1483,6 +1483,54 @@ interface bedrock-packets {
     shapeless(bedrock-shapeless-recipe),
     shaped(bedrock-shaped-recipe),
   }
+  record bedrock-smithing-transform-recipe {
+    recipe-id: string,
+    template: item-descriptor-count,
+    base: item-descriptor-count,
+    addition: item-descriptor-count,
+    output: network-item-descriptor,
+    block: string,
+    recipe-network-id: s32,
+  }
+  record bedrock-smithing-trim-recipe {
+    recipe-id: string,
+    template: item-descriptor-count,
+    base: item-descriptor-count,
+    addition: item-descriptor-count,
+    block: string,
+    recipe-network-id: s32,
+  }
+  record bedrock-potion-mix {
+    input-id: s32,
+    input-meta: s32,
+    reagent-id: s32,
+    reagent-meta: s32,
+    output-id: s32,
+    output-meta: s32,
+  }
+  record bedrock-container-mix {
+    input-id: s32,
+    reagent-id: s32,
+    output-id: s32,
+  }
+  /// Collection of dynamic Bedrock recipes across all `CCraftingData` sections.
+  record bedrock-dynamic-recipes {
+    shaped: list<bedrock-shaped-recipe>,
+    shapeless: list<bedrock-shapeless-recipe>,
+    smithing-transform: list<bedrock-smithing-transform-recipe>,
+    smithing-trim: list<bedrock-smithing-trim-recipe>,
+    potion-mixes: list<bedrock-potion-mix>,
+    container-mixes: list<bedrock-container-mix>,
+  }
+  /// Full-featured variant of [`CCraftingData`] (packet ID 52) supporting dynamic smithing and
+  /// brewing recipes as well as omitting disabled vanilla recipes.
+  record c-crafting-data-filtered {
+    dynamic: bedrock-dynamic-recipes,
+    clean-recipes: bool,
+    all-vanilla-disabled: bool,
+    /// WARNING: Could not fully translate type `Option < & 'a (dyn Fn (& str) -> bool + Sync) >` to WIT
+    is-vanilla-disabled: option<inexpressible-host-type>,
+  }
   /// Sent by the server to send all crafting and smelting recipes available in the world.
   record c-crafting-data {
     /// Additional shaped and shapeless recipes (or incremental recipes when `clean_recipes` is false).

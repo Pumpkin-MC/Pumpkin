@@ -1113,15 +1113,9 @@ impl Server {
         RecipeSyncBatchGuard { server: self }
     }
 
-    /// Re-enables all vanilla recipes, reloads datapacks, and resyncs connected players.
-    pub fn reset_recipes(&self, server: &Arc<Self>) {
+    /// Re-enables all vanilla recipes, restores loaded datapack recipes, and resyncs connected players.
+    pub fn reset_recipes(&self) {
         self.recipe_manager.reset_vanilla_recipes();
-        self.reload_datapacks(server);
-    }
-
-    /// Broadcasts the updated recipe state to online Java (`replace = true`) and Bedrock
-    /// (`clean_recipes = true`) players after a vanilla recipe is disabled.
-    pub fn notify_vanilla_recipe_disabled(&self, _id: &str) {
         self.sync_dynamic_recipes_to_players();
     }
 
@@ -1239,14 +1233,6 @@ impl Server {
             self.datapack_manager.get_all_synced_registries(),
             pumpkin_data::loaded_tags::snapshot(),
         )
-    }
-
-    /// The data pack recipes a joining Bedrock client gets, with the tags of the same load.
-    pub(crate) fn bedrock_crafting_data(
-        &self,
-    ) -> Vec<pumpkin_protocol::bedrock::client::BedrockRecipe> {
-        let _reloading = lock_off_worker(&self.datapack_reload);
-        crate::net::bedrock::recipe::crafting_data(&self.recipe_manager)
     }
 
     /// Sends the loaded tags to a joining client, never after those of a newer load.

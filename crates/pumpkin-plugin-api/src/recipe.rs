@@ -804,14 +804,6 @@ impl ShapelessRecipeBuilder {
     /// # Errors
     /// Returns [`RecipeError`] if validation fails.
     pub fn build(self) -> Result<(String, ShapelessCraftingRecipe), RecipeError> {
-        self.build_v3()
-    }
-
-    /// Builds the v0.3 shapeless crafting recipe structure (including `show_notification`, remainders, and `permission`).
-    ///
-    /// # Errors
-    /// Returns [`RecipeError`] if validation fails.
-    pub fn build_v3(self) -> Result<(String, ShapelessCraftingRecipe), RecipeError> {
         self.validate()?;
         let ingredients: Vec<CraftingIngredient> = self
             .ingredients
@@ -1450,7 +1442,7 @@ impl RegistrableRecipe for ShapedRecipeBuilder {
 
 impl RegistrableRecipe for ShapelessRecipeBuilder {
     async fn register(self, manager: &RecipeManager) -> Result<(), RecipeError> {
-        let (id, recipe) = self.build_v3()?;
+        let (id, recipe) = self.build()?;
         manager.register(id, Recipe::Shapeless(recipe)).await?;
         Ok(())
     }

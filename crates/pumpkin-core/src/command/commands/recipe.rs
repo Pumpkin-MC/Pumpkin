@@ -29,6 +29,10 @@ const PERMISSION: &str = "minecraft:command.recipe";
 
 static ERROR_RECIPE_NOT_FOUND: CommandErrorType<1> =
     CommandErrorType::new(translation::java::RECIPE_NOTFOUND, "Unknown recipe: %s");
+static ERROR_GIVE_FAILED: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::COMMANDS_RECIPE_GIVE_FAILED,
+    "Nothing changed. The player already has those recipes",
+);
 
 fn get_recipe_id(recipe: &DynamicRecipe) -> String {
     recipe.recipe_id().map_or_else(
@@ -147,6 +151,10 @@ impl CommandExecutor for RecipeGiveExecutor {
                 .cloned()
                 .collect();
             total_given += player.discover_recipes(server, &allowed_ids) as usize;
+        }
+
+        if total_given == 0 {
+            return Err(ERROR_GIVE_FAILED.create_without_context());
         }
 
         let recipe_count_str = total_given.to_string();

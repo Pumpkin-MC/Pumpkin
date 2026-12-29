@@ -910,9 +910,9 @@ fn execute_bedrock_request(
                         break;
                     }
 
-                    let max_crafts = repetitions
-                        .max(1)
-                        .min(output_stack.get_max_stack_size() / output_stack.item_count.max(1));
+                    let max_crafts = repetitions.max(1).min(
+                        (output_stack.get_max_stack_size() / output_stack.item_count.max(1)).max(1),
+                    );
                     let mut crafted = 0u8;
                     for _ in 0..max_crafts {
                         let current = output_slot.get_cloned_stack();

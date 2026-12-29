@@ -376,6 +376,7 @@ impl RecipeManager {
         recipe: Recipe,
     ) -> Result<(), RecipeError> {
         validate_resource_id(&id)?;
+        let id = pumpkin_core::server::recipe::normalize_recipe_id(&id);
         let dynamic_recipe = match recipe {
             Recipe::Shaped(shaped) => build_validated_shaped(id, shaped).await?,
             Recipe::Shapeless(shapeless) => build_validated_shapeless(id, shapeless).await?,
@@ -610,7 +611,7 @@ impl RecipeManager {
     pub fn disable_vanilla_recipe(&self, ctx: &HostContext<'_>, id: &str) -> bool {
         let disabled = self.0.disable_vanilla_recipe(id);
         if disabled && let Some(server) = ctx.server {
-            server.notify_vanilla_recipe_disabled(id);
+            server.sync_dynamic_recipes_to_players();
         }
         disabled
     }
@@ -648,7 +649,7 @@ impl RecipeManager {
     #[api(blocking, since = "0.3.0")]
     pub fn reset_recipes(&self, ctx: &HostContext<'_>) {
         if let Some(server) = ctx.server {
-            server.reset_recipes(server);
+            server.reset_recipes();
         } else {
             self.0.reset_vanilla_recipes();
         }

@@ -71,17 +71,17 @@ impl<'a> CUpdateRecipes<'a> {
             if is_vanilla_disabled(recipe.recipe_id) {
                 continue;
             }
-            collect_static_ingredient(&recipe.template, version, &mut smithing_template);
-            collect_static_ingredient(&recipe.base, version, &mut smithing_base);
-            collect_static_ingredient(&recipe.addition, version, &mut smithing_addition);
+            collect_static_ingredient(&recipe.template, &mut smithing_template);
+            collect_static_ingredient(&recipe.base, &mut smithing_base);
+            collect_static_ingredient(&recipe.addition, &mut smithing_addition);
         }
         for recipe in RECIPES_SMITHING_TRIM {
             if is_vanilla_disabled(recipe.recipe_id) {
                 continue;
             }
-            collect_static_ingredient(&recipe.template, version, &mut smithing_template);
-            collect_static_ingredient(&recipe.base, version, &mut smithing_base);
-            collect_static_ingredient(&recipe.addition, version, &mut smithing_addition);
+            collect_static_ingredient(&recipe.template, &mut smithing_template);
+            collect_static_ingredient(&recipe.base, &mut smithing_base);
+            collect_static_ingredient(&recipe.addition, &mut smithing_addition);
         }
         for recipe in RECIPES_COOKING {
             if is_vanilla_disabled(recipe.recipe_id()) {
@@ -89,16 +89,16 @@ impl<'a> CUpdateRecipes<'a> {
             }
             match recipe {
                 CookingRecipeType::Smelting(r) => {
-                    collect_static_ingredient(&r.ingredient, version, &mut furnace_input);
+                    collect_static_ingredient(&r.ingredient, &mut furnace_input);
                 }
                 CookingRecipeType::Blasting(r) => {
-                    collect_static_ingredient(&r.ingredient, version, &mut blast_furnace_input);
+                    collect_static_ingredient(&r.ingredient, &mut blast_furnace_input);
                 }
                 CookingRecipeType::Smoking(r) => {
-                    collect_static_ingredient(&r.ingredient, version, &mut smoker_input);
+                    collect_static_ingredient(&r.ingredient, &mut smoker_input);
                 }
                 CookingRecipeType::CampfireCooking(r) => {
-                    collect_static_ingredient(&r.ingredient, version, &mut campfire_input);
+                    collect_static_ingredient(&r.ingredient, &mut campfire_input);
                 }
             }
         }
@@ -108,26 +108,26 @@ impl<'a> CUpdateRecipes<'a> {
             match recipe {
                 DynamicRecipe::Stonecutting(r) => dynamic_stonecutting.push(r),
                 DynamicRecipe::SmithingTransform(r) => {
-                    collect_dynamic_ingredient(&r.template, version, &mut smithing_template);
-                    collect_dynamic_ingredient(&r.base, version, &mut smithing_base);
-                    collect_dynamic_ingredient(&r.addition, version, &mut smithing_addition);
+                    collect_dynamic_ingredient(&r.template, &mut smithing_template);
+                    collect_dynamic_ingredient(&r.base, &mut smithing_base);
+                    collect_dynamic_ingredient(&r.addition, &mut smithing_addition);
                 }
                 DynamicRecipe::SmithingTrim(r) => {
-                    collect_dynamic_ingredient(&r.template, version, &mut smithing_template);
-                    collect_dynamic_ingredient(&r.base, version, &mut smithing_base);
-                    collect_dynamic_ingredient(&r.addition, version, &mut smithing_addition);
+                    collect_dynamic_ingredient(&r.template, &mut smithing_template);
+                    collect_dynamic_ingredient(&r.base, &mut smithing_base);
+                    collect_dynamic_ingredient(&r.addition, &mut smithing_addition);
                 }
                 DynamicRecipe::Cooking(OwnedCookingRecipeType::Smelting(r)) => {
-                    collect_dynamic_ingredient(&r.ingredient, version, &mut furnace_input);
+                    collect_dynamic_ingredient(&r.ingredient, &mut furnace_input);
                 }
                 DynamicRecipe::Cooking(OwnedCookingRecipeType::Blasting(r)) => {
-                    collect_dynamic_ingredient(&r.ingredient, version, &mut blast_furnace_input);
+                    collect_dynamic_ingredient(&r.ingredient, &mut blast_furnace_input);
                 }
                 DynamicRecipe::Cooking(OwnedCookingRecipeType::Smoking(r)) => {
-                    collect_dynamic_ingredient(&r.ingredient, version, &mut smoker_input);
+                    collect_dynamic_ingredient(&r.ingredient, &mut smoker_input);
                 }
                 DynamicRecipe::Cooking(OwnedCookingRecipeType::CampfireCooking(r)) => {
-                    collect_dynamic_ingredient(&r.ingredient, version, &mut campfire_input);
+                    collect_dynamic_ingredient(&r.ingredient, &mut campfire_input);
                 }
                 DynamicRecipe::Crafting(_)
                 | DynamicRecipe::Brewing(_)
@@ -165,11 +165,11 @@ impl<'a> CUpdateRecipes<'a> {
             if is_vanilla_disabled(recipe.recipe_id) {
                 continue;
             }
-            write_ingredient_holderset(&mut buf, &recipe.ingredient, version)?;
+            write_ingredient_holderset(&mut buf, &recipe.ingredient)?;
             write_result_slot_display(&mut buf, &recipe.result, version)?;
         }
         for recipe in dynamic_stonecutting {
-            write_dynamic_ingredient_holderset(&mut buf, &recipe.ingredient, version)?;
+            write_dynamic_ingredient_holderset(&mut buf, &recipe.ingredient)?;
             write_dynamic_result_slot_display(&mut buf, &recipe.result, version)?;
         }
 
@@ -177,11 +177,7 @@ impl<'a> CUpdateRecipes<'a> {
     }
 }
 
-fn collect_static_ingredient(
-    ingredient: &RecipeIngredientTypes,
-    version: JavaMinecraftVersion,
-    out: &mut BTreeSet<u16>,
-) {
+fn collect_static_ingredient(ingredient: &RecipeIngredientTypes, out: &mut BTreeSet<u16>) {
     match ingredient {
         RecipeIngredientTypes::Simple(id) => {
             let key = id.strip_prefix("minecraft:").unwrap_or(id);
@@ -190,7 +186,7 @@ fn collect_static_ingredient(
             }
         }
         RecipeIngredientTypes::Tagged(tag) => {
-            if let Some(items) = resolve_item_tag(tag, version) {
+            if let Some(items) = resolve_item_tag(tag) {
                 for item in items {
                     out.insert(item.id);
                 }
@@ -207,11 +203,7 @@ fn collect_static_ingredient(
     }
 }
 
-fn collect_dynamic_ingredient(
-    ingredient: &OwnedRecipeIngredient,
-    version: JavaMinecraftVersion,
-    out: &mut BTreeSet<u16>,
-) {
+fn collect_dynamic_ingredient(ingredient: &OwnedRecipeIngredient, out: &mut BTreeSet<u16>) {
     match ingredient {
         OwnedRecipeIngredient::Simple(id) | OwnedRecipeIngredient::CustomData { item: id, .. } => {
             let key = id.strip_prefix("minecraft:").unwrap_or(id);
@@ -220,7 +212,7 @@ fn collect_dynamic_ingredient(
             }
         }
         OwnedRecipeIngredient::Tagged(tag) => {
-            if let Some(items) = resolve_item_tag(tag, version) {
+            if let Some(items) = resolve_item_tag(tag) {
                 for item in items {
                     out.insert(item.id);
                 }
