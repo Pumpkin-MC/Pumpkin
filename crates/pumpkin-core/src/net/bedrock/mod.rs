@@ -2019,7 +2019,7 @@ mod tests {
     #[test]
     fn write_raw_packet_preserves_multi_byte_packet_ids() {
         let mut buf = Vec::new();
-        BedrockClient::write_raw_packet(&CBiomeDefinitionList, &mut buf).unwrap();
+        BedrockClient::write_raw_packet(&CBiomeDefinitionList::vanilla(), &mut buf).unwrap();
         let bytes = Bytes::from(buf);
         let (packet_id, _) = split_raw_packet(&bytes).expect("split CBiomeDefinitionList");
         assert_eq!(i32::from(packet_id), CBiomeDefinitionList::PACKET_ID);

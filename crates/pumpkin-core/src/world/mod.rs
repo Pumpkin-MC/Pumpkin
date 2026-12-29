@@ -2804,7 +2804,7 @@ impl World {
             client.send_game_packet(data).await;
         }
 
-        if let Ok(data) = client.serialize_packet(&CBiomeDefinitionList) {
+        if let Ok(data) = client.serialize_packet(&CBiomeDefinitionList::vanilla()) {
             client.send_game_packet(data).await;
         }
 
