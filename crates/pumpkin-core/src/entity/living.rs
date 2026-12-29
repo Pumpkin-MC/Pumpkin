@@ -942,6 +942,8 @@ impl LivingEntity {
     }
 
     fn drain_location_refresh(&self) {
+        use crate::enchantment::EnchantmentHelper;
+
         let caller = self
             .entity
             .world
@@ -962,17 +964,19 @@ impl LivingEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(&slot)
                 .cloned();
-            crate::enchantment::EnchantmentHelper::stop_location_based_effects_in_slot(self, &slot);
-            if let Some(caller) = &caller
-                && let Some(stack) = stack.filter(|stack| !stack.is_empty() && !stack.is_broken())
-            {
-                crate::enchantment::EnchantmentHelper::run_location_changed_effects_in_slot(
-                    caller.as_ref(),
-                    self,
-                    &slot,
-                    &stack,
-                );
-            }
+            EnchantmentHelper::restart_location_effects_in_slot(self, &slot, || {
+                if let Some(caller) = &caller
+                    && let Some(stack) =
+                        stack.filter(|stack| !stack.is_empty() && !stack.is_broken())
+                {
+                    EnchantmentHelper::run_location_changed_effects_in_slot(
+                        caller.as_ref(),
+                        self,
+                        &slot,
+                        &stack,
+                    );
+                }
+            });
         }
         self.refreshing_location_effects.store(false, Relaxed);
     }

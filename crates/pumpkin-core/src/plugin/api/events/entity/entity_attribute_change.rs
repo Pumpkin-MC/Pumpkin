@@ -57,8 +57,8 @@ pub enum AttributeMobCause {
 ///
 /// Status effects do not fire it yet when they add or remove their modifiers.
 ///
-/// Loading a saved entity or respawning after death, which keeps only base values, does not
-/// fire it either.
+/// Neither does loading a saved entity, nor the loss of all modifiers on a respawn after death;
+/// items kept with `keepInventory` then ask for theirs again.
 ///
 /// A Wasm plugin is usually not asked about changes its own calls make, as the call waits for
 /// the event.
