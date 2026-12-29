@@ -14,13 +14,14 @@ use pumpkin_util::math::{
 };
 use pumpkin_world::{
     chunk::{
-        ChunkData, ChunkHeightmapType,
+        ChunkHeightmapType,
         io::{FileIO, LoadedData},
     },
+    level::UnloadHold,
     world::BlockFlags,
 };
-use rustc_hash::FxHashSet;
-use std::{convert::Infallible, sync::Arc};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::Arc;
 
 use crate::{
     entity::EntityBase,
@@ -42,27 +43,38 @@ pub struct PortalSearchResult {
 impl PortalSearchResult {
     /// The largest rectangle of the portal block at `pos`, vanilla
     /// `BlockUtil.getLargestRectangleAround`. `None` if `pos` holds no portal.
-    #[must_use]
-    pub fn around(world: &World, pos: BlockPos) -> Option<Self> {
-        Self::around_with(pos, |pos| {
-            Ok::<_, Infallible>(world.get_block_state_id(pos))
-        })
-        .unwrap_or_else(|err| match err {})
+    pub(super) async fn load_around(
+        world: &World,
+        pos: BlockPos,
+    ) -> Result<Option<Self>, Vector2<i32>> {
+        // The rectangle only reaches along the portal axis. Fetch exactly the missing
+        // columns and abort if a previously fetched chunk disappears during a later load.
+        let mut fetched = FxHashSet::default();
+        loop {
+            let missing = {
+                let _hold = world.level.hold_unloads();
+                match Self::around_loaded(world, pos) {
+                    Ok(portal) => return Ok(portal),
+                    Err(chunk) => chunk,
+                }
+            };
+            if !fetched.insert(missing) {
+                return Err(missing);
+            }
+            world
+                .level
+                .try_get_or_fetch_chunk(missing, |_| ())
+                .await
+                .ok_or(missing)?;
+        }
     }
 
-    // A chunk can unload between the lookup's preload and a rectangle probe.
     fn around_loaded(world: &World, pos: BlockPos) -> Result<Option<Self>, Vector2<i32>> {
-        Self::around_with(pos, |pos| match world.get_block_state_id_if_loaded(pos) {
+        let get_state = |pos: &BlockPos| match world.get_block_state_id_if_loaded(pos) {
             Some(state) => Ok(state),
             None if world.is_in_build_limit(*pos) => Err(pos.chunk_position()),
             None => Ok(BlockStateId::AIR),
-        })
-    }
-
-    fn around_with<E>(
-        pos: BlockPos,
-        get_state: impl Fn(&BlockPos) -> Result<BlockStateId, E>,
-    ) -> Result<Option<Self>, E> {
+        };
         let state = get_state(&pos)?;
         if state.to_block() != &Block::NETHER_PORTAL {
             return Ok(None);
@@ -229,19 +241,9 @@ impl PortalSearchResult {
         let portal_height = f64::from(self.height) - f64::from(dimensions.height);
         let lower = self.lower_corner.0;
 
-        let axis_offset = if portal_width > 0.0 {
-            relative_pos
-                .x
-                .mul_add(portal_width, f64::from(dimensions.width) / 2.0)
-        } else {
-            f64::from(self.width) / 2.0
-        };
-
-        let y_offset = if portal_height > 0.0 {
-            relative_pos.y * portal_height
-        } else {
-            0.0
-        };
+        // Vanilla keeps the signed difference even when the entity is larger than the exit.
+        let axis_offset = f64::from(dimensions.width) / 2.0 + portal_width * relative_pos.x;
+        let y_offset = portal_height * relative_pos.y;
 
         match self.axis {
             HorizontalAxis::X => Vector3::new(
@@ -258,14 +260,14 @@ impl PortalSearchResult {
     }
 
     /// Vanilla `PortalShape.findCollisionFreePosition`.
-    pub fn find_collision_free_position(
+    pub async fn find_collision_free_position(
         world: &World,
         entity: &dyn EntityBase,
         bottom_center: Vector3<f64>,
         dimensions: &EntityDimensions,
-    ) -> Vector3<f64> {
+    ) -> Option<Vector3<f64>> {
         if dimensions.width > 4.0 || dimensions.height > 4.0 {
-            return bottom_center;
+            return Some(bottom_center);
         }
         let width = f64::from(dimensions.width);
         let height = f64::from(dimensions.height);
@@ -273,16 +275,15 @@ impl PortalSearchResult {
         let allowed_centers = BoundingBox::of_size(center, width, 0.0, width)
             .expand_towards(0.0, 1.0, 0.0)
             .expand_all(1.0e-6);
-        world
-            .find_free_position(
-                entity,
-                &allowed_centers,
-                center,
-                Vector3::new(width, height, width),
-            )
-            .map_or(bottom_center, |position| {
-                position.add_raw(0.0, -height / 2.0, 0.0)
-            })
+        let size = Vector3::new(width, height, width);
+        let bounds = allowed_centers.expand(size.x, size.y, size.z);
+        let _hold =
+            NetherPortal::load_chunks(world, bounds.min_block_pos(), bounds.max_block_pos())
+                .await?;
+        let free = world.find_free_position(entity, &allowed_centers, center, size);
+        Some(free.map_or(bottom_center, |position| {
+            position.add_raw(0.0, -height / 2.0, 0.0)
+        }))
     }
 }
 
@@ -538,24 +539,9 @@ impl NetherPortal {
             OVERWORLD_PORTAL_RADIUS
         };
 
-        Self::rebuild_records(world, target_pos, radius, checked_chunks).await?;
-
-        let mut candidates = world
-            .portal_poi
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_in_square(target_pos, radius, Some(poi::POI_TYPE_NETHER_PORTAL));
+        let mut candidates =
+            Self::portal_candidates(world, target_pos, radius, checked_chunks).await?;
         candidates.retain(|pos| world.is_in_build_limit(*pos) && Self::is_in_border(world, pos));
-
-        let chunks: FxHashSet<Vector2<i32>> =
-            candidates.iter().map(BlockPos::chunk_position).collect();
-        for chunk in chunks {
-            world
-                .level
-                .try_get_or_fetch_chunk(chunk, |_| ())
-                .await
-                .ok_or(chunk)?;
-        }
 
         candidates.sort_by_key(|pos| {
             let chunk = pos.chunk_position();
@@ -569,16 +555,8 @@ impl NetherPortal {
             )
         });
 
-        let reach = Self::MAX_WIDTH as i32;
         for pos in candidates {
-            let chunk = pos.chunk_position();
-            let state = world.get_block_state_id_if_loaded(&pos).ok_or(chunk)?;
-            if state.to_block() != &Block::NETHER_PORTAL || !Self::is_in_border(world, &pos) {
-                continue;
-            }
-            // The rectangle can reach into chunks that hold no candidate.
-            Self::load_chunks(world, pos, reach, reach).await?;
-            if let Some(portal) = PortalSearchResult::around_loaded(world, pos)?
+            if let Some(portal) = PortalSearchResult::load_around(world, pos).await?
                 && Self::is_in_border(world, &pos)
             {
                 return Ok(Some((pos, portal)));
@@ -589,93 +567,99 @@ impl NetherPortal {
 
     /// Scans the saved chunks around `center` for points of interest, once per session. Worlds
     /// from elsewhere can lack the records. Reads from disk, so no chunk is generated.
-    async fn rebuild_records(
+    async fn portal_candidates(
         world: &Arc<World>,
         center: BlockPos,
         radius: i32,
         checked_chunks: &mut FxHashSet<Vector2<i32>>,
-    ) -> Result<(), Vector2<i32>> {
+    ) -> Result<Vec<BlockPos>, Vector2<i32>> {
         let level = &world.level;
-        let scan = |chunk: &ChunkData| {
-            let mut storage = world
-                .portal_poi
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            poi_scan::scan_chunk(&mut storage, chunk);
-        };
-
-        let chunk_radius = radius.div_euclid(16);
-        let center = center.chunk_position();
-        let mut saved = Vec::new();
-        for x in -chunk_radius..=chunk_radius {
-            for z in -chunk_radius..=chunk_radius {
-                let pos = center.add_raw(x, z);
-                if checked_chunks.insert(pos)
-                    && level.read_chunk_sync(&pos, |chunk| scan(chunk)).is_none()
-                {
-                    saved.push(pos);
-                }
-            }
-        }
-        if saved.is_empty() {
-            return Ok(());
-        }
-
-        let (sender, mut receiver) = tokio::sync::mpsc::channel(saved.len());
-        let fetch = level
-            .chunk_saver
-            .fetch_chunks(&level.level_folder, &saved, sender);
-        let receive = async {
-            let mut failed_chunk = None;
-            while let Some(result) = receiver.recv().await {
-                match result {
-                    // A chunk loaded in the meantime is newer than the saved one.
-                    LoadedData::Loaded(chunk) => {
-                        let pos = Vector2::new(chunk.x, chunk.z);
-                        if level.read_chunk_sync(&pos, |chunk| scan(chunk)).is_none() {
-                            scan(&chunk);
-                        }
-                    }
-                    LoadedData::Missing(_) => {}
+        let unchecked: Vec<_> = Self::chunks_between(
+            center.add(-radius, 0, -radius),
+            center.add(radius, 0, radius),
+        )
+        .filter(|pos| !checked_chunks.contains(pos))
+        .collect();
+        let saved: Vec<_> = unchecked
+            .iter()
+            .copied()
+            .filter(|pos| !level.is_chunk_loaded(pos))
+            .collect();
+        let mut records = FxHashMap::default();
+        if !saved.is_empty() {
+            // fetch_chunks emits one reply per requested position. A failed I/O task
+            // can drop a reply, which must not be mistaken for an absent chunk.
+            let (sender, mut receiver) = tokio::sync::mpsc::channel(saved.len());
+            level
+                .chunk_saver
+                .fetch_chunks(&level.level_folder, &saved, sender)
+                .await;
+            while let Ok(result) = receiver.try_recv() {
+                let (pos, chunk) = match result {
+                    LoadedData::Loaded(chunk) => (Vector2::new(chunk.x, chunk.z), Some(chunk)),
+                    LoadedData::Missing(pos) => (pos, None),
                     LoadedData::Error((pos, error)) => {
                         tracing::warn!("Failed to read chunk {pos:?} for portals: {error}");
-                        checked_chunks.remove(&pos);
-                        failed_chunk.get_or_insert(pos);
+                        return Err(pos);
+                    }
+                };
+                records.insert(pos, chunk);
+            }
+            if let Some(pos) = saved.into_iter().find(|pos| !records.contains_key(pos)) {
+                return Err(pos);
+            }
+        }
+        // Both scanning palettes and looking up cold POI regions can block a runtime worker.
+        let world = Arc::clone(world);
+        let (checked, candidates) = tokio::task::spawn_blocking(move || {
+            for &pos in &unchecked {
+                let mut storage = world
+                    .portal_poi
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // Scan the current chunk if loaded, even when it was absent on disk.
+                if world
+                    .level
+                    .read_chunk_sync(&pos, |chunk| poi_scan::scan_chunk(&mut storage, chunk))
+                    .is_none()
+                {
+                    // A previously loaded chunk disappeared with no saved copy to scan.
+                    if let Some(chunk) = records.remove(&pos).ok_or(pos)? {
+                        poi_scan::scan_chunk(&mut storage, &chunk);
                     }
                 }
             }
-            failed_chunk.map_or(Ok(()), Err)
-        };
-        let ((), result) = tokio::join!(fetch, receive);
-        result
-    }
-
-    /// Loads every chunk from `center - before` to `center + after` on both horizontal axes.
-    async fn load_chunks(
-        world: &Arc<World>,
-        center: BlockPos,
-        before: i32,
-        after: i32,
-    ) -> Result<(), Vector2<i32>> {
-        for chunk in Self::chunks_around(center, before, after) {
-            world
-                .level
-                .try_get_or_fetch_chunk(chunk, |_| ())
-                .await
-                .ok_or(chunk)?;
-        }
-        Ok(())
-    }
-
-    fn chunks_around(
-        center: BlockPos,
-        before: i32,
-        after: i32,
-    ) -> impl Iterator<Item = Vector2<i32>> {
-        ((center.0.x - before) >> 4..=(center.0.x + after) >> 4).flat_map(move |x| {
-            ((center.0.z - before) >> 4..=(center.0.z + after) >> 4)
-                .map(move |z| Vector2::new(x, z))
+            let candidates = world
+                .portal_poi
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_in_square(center, radius, Some(poi::POI_TYPE_NETHER_PORTAL));
+            Ok::<_, Vector2<i32>>((unchecked, candidates))
         })
+        .await
+        .map_err(|error| {
+            tracing::warn!("Failed to scan portal records near {center:?}: {error}");
+            center.chunk_position()
+        })??;
+        checked_chunks.extend(checked);
+        Ok(candidates)
+    }
+
+    async fn load_chunks(world: &World, min: BlockPos, max: BlockPos) -> Option<UnloadHold<'_>> {
+        for chunk in Self::chunks_between(min, max) {
+            world.level.try_get_or_fetch_chunk(chunk, |_| ()).await?;
+        }
+        // Earlier chunks may have unloaded while a later fetch was pending.
+        let hold = world.level.hold_unloads();
+        world
+            .has_chunks_at(min.0.x, min.0.z, max.0.x, max.0.z)
+            .then_some(hold)
+    }
+
+    fn chunks_between(min: BlockPos, max: BlockPos) -> impl Iterator<Item = Vector2<i32>> {
+        let min = min.chunk_position();
+        let max = max.chunk_position();
+        (min.x..=max.x).flat_map(move |x| (min.y..=max.y).map(move |z| Vector2::new(x, z)))
     }
 
     fn is_in_border(world: &World, pos: &BlockPos) -> bool {
@@ -694,10 +678,12 @@ impl NetherPortal {
     ) -> Option<PortalSearchResult> {
         // A frame reaches one block before its column and up to two after it.
         let (before, after) = (CREATE_PORTAL_RADIUS + 1, CREATE_PORTAL_RADIUS + 2);
-        let loaded_chunks = Self::chunks_around(origin, before, after)
+        let min = origin.add(-before, 0, -before);
+        let max = origin.add(after, 0, after);
+        let loaded_chunks = Self::chunks_between(min, max)
             .filter(|chunk| world.level.is_chunk_loaded(chunk))
             .collect();
-        Self::load_chunks(world, origin, before, after).await.ok()?;
+        let _hold = Self::load_chunks(world, min, max).await?;
 
         let min_y = world.dimension.min_y;
         let max_placeable_y =
@@ -730,6 +716,11 @@ impl NetherPortal {
                 origin.0.y.clamp(min_start_y, max_start_y),
                 z.floor() as i32,
             );
+            // The border may have moved the fallback beyond the preloaded search area.
+            let end = pos.offset(direction);
+            if !world.has_chunks_at(pos.0.x - 1, pos.0.z - 1, end.0.x + 1, end.0.z + 1) {
+                return None;
+            }
             Self::build_platform(world, pos, direction, clockwise);
             pos
         };
@@ -936,6 +927,9 @@ mod tests {
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::entity::EntityType;
     use pumpkin_util::math::boundingbox::EntityDimensions;
+    use pumpkin_world::chunk::ChunkData;
+
+    type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
     #[test]
     fn portal_teleport_position_x_axis() {
@@ -1026,6 +1020,26 @@ mod tests {
     }
 
     #[test]
+    fn oversized_entity_keeps_its_relative_position_at_a_smaller_exit() {
+        let exit = PortalSearchResult {
+            lower_corner: BlockPos::new(10, 64, 5),
+            axis: HorizontalAxis::X,
+            width: 2,
+            height: 3,
+        };
+        let dimensions = EntityDimensions {
+            width: 4.0,
+            height: 4.0,
+            eye_height: 2.6,
+        };
+        let offset = Vector3::new(0.0, 1.0, 0.0);
+        assert_eq!(
+            exit.calculate_exit_position(offset, &dimensions),
+            Vector3::new(12.0, 63.0, 5.5)
+        );
+    }
+
+    #[test]
     fn portal_yaw_rotation() {
         let x_portal = PortalSearchResult {
             lower_corner: BlockPos::new(0, 64, 0),
@@ -1110,10 +1124,7 @@ mod tests {
         assert_eq!(found, north);
     }
 
-    fn write_unreadable_chunk(
-        world: &World,
-        pos: Vector2<i32>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn write_unreadable_chunk(world: &World, pos: Vector2<i32>) -> TestResult<()> {
         use pumpkin_nbt::{Nbt, compound::NbtCompound};
         use pumpkin_world::chunk::{
             format::pump::PumpFile,
@@ -1137,8 +1148,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unreadable_chunk_leaves_portal_records_unchecked()
-    -> Result<(), Box<dyn std::error::Error>> {
+    async fn an_unreadable_chunk_leaves_portal_records_unchecked() -> TestResult<()> {
         let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let unreadable = Vector2::new(2, 0);
@@ -1154,9 +1164,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn an_unreadable_exit_chunk_aborts_travel_without_creating_a_portal()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn portal_worlds() -> TestResult<(TestServer, Arc<World>, Arc<World>)> {
         let server = TestServer::start(async |folder| {
             let server = crate::entity::ai::test_support::server(folder).await?;
             server
@@ -1167,6 +1175,55 @@ mod tests {
         let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let nether = server.get_world_from_dimension(&Dimension::THE_NETHER);
         load_empty_chunks(&nether);
+        load_empty_chunks(&overworld);
+        Ok((server, overworld, nether))
+    }
+
+    #[tokio::test]
+    async fn living_entities_reset_portal_depth_but_items_keep_it() -> TestResult<()> {
+        use crate::world::portal::{PortalDestination, PortalType};
+
+        let (_server, overworld, nether) = portal_worlds()?;
+        let entry = BlockPos::new(8, 64, 8);
+        NetherPortal::build_portal_frame(&overworld, entry, HorizontalAxis::X);
+        NetherPortal::build_portal_frame(&nether, BlockPos::new(1, 64, 1), HorizontalAxis::Z);
+        for (kind, expected_x) in [(&EntityType::COW, 1.5), (&EntityType::ITEM, 1.8)] {
+            let entity = from_type(
+                kind,
+                Vector3::new(9.0, 64.0, 8.8),
+                &overworld,
+                uuid::Uuid::new_v4(),
+            );
+            let Some(PortalDestination::Ready(exit)) = PortalType::Nether
+                .get_portal_destination(&overworld, nether.clone(), entity.as_ref(), entry, None)
+                .await
+            else {
+                return Err("missing portal destination".into());
+            };
+            assert!((exit.position.x - expected_x).abs() < 1e-6);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_diagonal_chunk_does_not_hide_a_valid_portal() -> TestResult<()> {
+        let (_server, _, nether) = portal_worlds()?;
+        let entry = BlockPos::new(15, 64, 15);
+        NetherPortal::build_portal_frame(&nether, entry, HorizontalAxis::X);
+        write_unreadable_chunk(&nether, Vector2::new(2, 2))?;
+
+        let (found, _) =
+            NetherPortal::find_closest_portal(&nether, entry, true, &mut FxHashSet::default())
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(found, entry);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_exit_chunk_aborts_travel_without_creating_a_portal() -> TestResult<()> {
+        let (_server, overworld, nether) = portal_worlds()?;
         for pos in BlockPos::iterate(BlockPos::new(15, 64, 0), BlockPos::new(32, 66, 0)) {
             nether.set_block_state(
                 &pos,
@@ -1279,7 +1336,9 @@ mod tests {
             BlockFlags::NOTIFY_ALL,
         );
 
-        let portal = PortalSearchResult::around(&world, BlockPos::new(8, 67, 6)).unwrap();
+        let portal = PortalSearchResult::around_loaded(&world, BlockPos::new(8, 67, 6))
+            .unwrap()
+            .unwrap();
         assert_eq!(portal.lower_corner, BlockPos::new(8, 65, 5));
         assert_eq!(portal.axis, HorizontalAxis::Z);
         assert_eq!((portal.width, portal.height), (2, 3));
@@ -1334,7 +1393,9 @@ mod tests {
             cow.as_ref(),
             start,
             &dimensions,
-        );
+        )
+        .await
+        .unwrap();
         assert!((free.y - 64.5).abs() < 1.0e-5, "{free:?}");
         assert!((free.x - start.x).abs() < 1.0e-5 && (free.z - start.z).abs() < 1.0e-5);
     }

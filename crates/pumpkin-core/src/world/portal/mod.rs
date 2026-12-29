@@ -177,7 +177,14 @@ impl PortalType {
 
                 // Vanilla `getExitPortal`: the axis of the block the entity entered by,
                 // as it is now, or X if that is no longer a portal.
-                let source_portal = PortalSearchResult::around(current_level, entry_pos);
+                let source_portal = PortalSearchResult::load_around(current_level, entry_pos)
+                    .await
+                    .inspect_err(|chunk| {
+                        tracing::warn!(
+                            "Could not load chunk {chunk:?} for the Nether portal at {entry_pos:?}"
+                        );
+                    })
+                    .ok()?;
                 let source_portal_axis = source_portal
                     .as_ref()
                     .map_or(HorizontalAxis::X, |portal| portal.axis);
@@ -219,17 +226,22 @@ impl PortalType {
                     }
                 };
 
-                let relative_offset = source_portal.map_or_else(
+                let mut relative_offset = source_portal.map_or_else(
                     || Vector3::new(0.5, 0.0, 0.0),
                     |source| source.entity_pos_in_portal(pos, &dimensions),
                 );
+                // LivingEntity, AbstractBoat and AbstractMinecart reset the forward offset.
+                if caller.is_living_or_vehicle() {
+                    relative_offset.z = 0.0;
+                }
                 let target_pos = exit_portal.calculate_exit_position(relative_offset, &dimensions);
                 let final_pos = PortalSearchResult::find_collision_free_position(
                     &dest_world,
                     caller,
                     target_pos,
                     &dimensions,
-                );
+                )
+                .await?;
                 let yaw = Some(exit_portal.teleport_yaw_turn(source_portal_axis));
 
                 Some(PortalDestination::Ready(TeleportTransition {

@@ -637,6 +637,70 @@ mod view_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn nether_rider_keeps_the_portal_ticket_and_relative_turn() -> TestResult<()> {
+        use crate::entity::{Entity, r#type::from_type};
+        use crate::plugin::player::player_teleport::TeleportCause;
+        use crate::world::portal::TeleportTransition;
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_protocol::PositionFlag;
+
+        let (server, world, player, peer) =
+            java_player_in_with_nether(&Dimension::OVERWORLD, true)?;
+        let nether = server.get_world_from_dimension(&Dimension::THE_NETHER);
+        nether
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(1, 0), ChunkData::empty_sync(1, 0));
+        let rider = player.get_entity();
+        rider.set_rotation(30.0, 0.0);
+        let boat = from_type(
+            &EntityType::OAK_BOAT,
+            rider.pos.load(),
+            &world,
+            Uuid::new_v4(),
+        );
+        assert!(world.add_entity_silent(boat.clone()));
+        boat.get_entity()
+            .add_passenger_silently(boat.clone(), player.clone());
+        let mut transition = TeleportTransition::absolute(
+            nether.clone(),
+            Vector3::new(16.5, 64.0, 8.0),
+            Some(90.0),
+            None,
+        );
+        transition.relative_rotation = true;
+        transition.portal_ticket = Some(BlockPos::new(15, 64, 8));
+        Entity::complete_portal_teleport(&world, &boat, TeleportCause::NetherPortal, transition);
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let packets =
+            packets_through(&mut decoder, CPlayerPosition::to_id(CURRENT_MC_VERSION)).await?;
+        let (_, bytes) = packets.last().ok_or("missing passenger teleport")?;
+        let mut payload = bytes.as_slice();
+        payload.get_var_int()?;
+        for _ in 0..6 {
+            payload.get_f64_be()?;
+        }
+        assert_eq!(payload.get_f32_be()?, 90.0);
+        assert_eq!(payload.get_f32_be()?, 0.0);
+        assert_eq!(
+            payload.get_i32_be()?,
+            PositionFlag::get_bitfield(&[
+                PositionFlag::YRot,
+                PositionFlag::XRot,
+                PositionFlag::DeltaX,
+                PositionFlag::DeltaY,
+                PositionFlag::DeltaZ,
+                PositionFlag::RotateDelta,
+            ])
+        );
+        assert_eq!(rider.yaw.load(), 120.0);
+        // Only the POI in chunk zero should keep its 3x3 neighborhood loaded.
+        assert!(nether.has_portal_ticket(Vector2::new(-1, 0)));
+        assert!(!nether.has_portal_ticket(Vector2::new(2, 0)));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_nether_portal_in_the_end_rolls_no_credits() -> TestResult<()> {
         let (server, _end, player, _peer) = java_player_in(&Dimension::THE_END)?;
 
