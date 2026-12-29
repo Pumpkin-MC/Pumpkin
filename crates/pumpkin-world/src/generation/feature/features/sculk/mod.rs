@@ -48,6 +48,14 @@ pub const NON_CORNER_NEIGHBOURS: [Vector3<i32>; 18] = [
     Vector3::new(0, 1, 1),
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SpreadResult {
+    Rejected,
+    /// A plugin changed the target. Stop this search without running placement effects.
+    Replaced,
+    Placed,
+}
+
 /// Abstraction over the level that the sculk spreader reads and writes.
 ///
 /// Implemented for both regional and single-chunk generation caches.
@@ -59,6 +67,21 @@ pub trait SculkLevel {
 
     /// Sets the block state at `pos`. No-op if the position is unwritable.
     fn sculk_set(&mut self, pos: BlockPos, state: &'static BlockState);
+
+    /// Runtime implementations recheck placement conditions after a plugin callback.
+    fn sculk_spread(
+        &mut self,
+        pos: BlockPos,
+        state: &'static BlockState,
+        _still_valid: &dyn Fn(&dyn SculkLevel) -> bool,
+    ) -> SpreadResult {
+        self.sculk_set(pos, state);
+        SpreadResult::Placed
+    }
+
+    fn sculk_spread_sound(&self, _pos: BlockPos) {}
+
+    fn sculk_charge_event(&self, _pos: BlockPos, _data: i32) {}
 
     /// Recheck a spread face once neighboring chunks have finished decoration.
     fn sculk_mark_vein(&mut self, _pos: BlockPos) {}
@@ -147,17 +170,7 @@ impl<T: GenerationCache> SculkLevel for T {
     }
 
     fn sculk_set(&mut self, pos: BlockPos, state: &'static BlockState) {
-        if self.contains_feature_position(pos) {
-            GenerationCache::set_block_state(self, &pos.0, state);
-            if matches!(
-                state.id.to_block_id(),
-                BlockId::SCULK_SENSOR | BlockId::SCULK_SHRIEKER | BlockId::SCULK_CATALYST
-            ) && let Some(chunk) = self.get_chunk_mut(pos.0.x >> 4, pos.0.z >> 4)
-                && chunk.get_block_state(&pos.0) == state.id
-            {
-                chunk.ensure_sculk_block_entity(pos, state);
-            }
-        }
+        self.set_feature_block(pos, state);
     }
 
     fn sculk_mark_vein(&mut self, pos: BlockPos) {

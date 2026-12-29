@@ -65,6 +65,7 @@ use crate::{
     generation::{biome, positions::chunk_pos},
     world::{BlockAccessor, WorldPortalExt},
 };
+use pumpkin_data::loaded_tags::Ids;
 use pumpkin_data::tag::get_tag_ids;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -92,6 +93,39 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
     fn get_sky_light_level(&self, pos: &BlockPos) -> u8;
     fn get_block_light_level(&self, pos: &BlockPos) -> u8;
     fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState);
+    fn schedule_block_tick(&mut self, pos: BlockPos, block: &'static Block) {
+        if let Some(chunk) = self.get_chunk_mut(pos.0.x >> 4, pos.0.z >> 4)
+            && chunk.contains_feature_position(pos)
+        {
+            chunk.schedule_block_tick(pos, block);
+        }
+    }
+
+    fn mark_above_for_post_processing(&mut self, mut pos: BlockPos) {
+        let Some(chunk) = self.get_chunk_mut(pos.0.x >> 4, pos.0.z >> 4) else {
+            return;
+        };
+        for _ in 0..2 {
+            pos = pos.up();
+            if chunk.is_air(&pos.0) {
+                break;
+            }
+            chunk.post_processing.push(pos.as_long());
+        }
+    }
+
+    fn set_feature_block(&mut self, pos: BlockPos, state: &BlockState) {
+        if self.contains_feature_position(pos) {
+            GenerationCache::set_block_state(self, &pos.0, state);
+            if state.has_block_entity()
+                && let Some(chunk) = self.get_chunk_mut(pos.0.x >> 4, pos.0.z >> 4)
+                && chunk.get_block_state(&pos.0) == state.id
+            {
+                chunk.ensure_block_entity(pos, state);
+            }
+        }
+    }
+
     fn add_block_entity(&mut self, pos: &Vector3<i32>, nbt: NbtCompound);
     fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32;
     fn top_motion_blocking_block_no_leaves_height_exclusive(&self, x: i32, z: i32) -> i32;
@@ -184,6 +218,8 @@ pub struct ProtoChunk {
     pub pending_block_entities: Vec<NbtCompound>,
     pending_structure_entities: Vec<NbtCompound>,
     pending_template_entities: Vec<(NbtCompound, bool)>,
+    pub block_ticks: Vec<ScheduledTick<&'static Block>>,
+    pub(super) post_processing: Vec<i64>,
     pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
     pub sky_light_height: u32,
     /// `PumpkinCustomData` carried through generation so a chunk that is loaded, demoted
@@ -192,6 +228,7 @@ pub struct ProtoChunk {
     pub custom_data: NbtCompound,
     /// Root tags Pumpkin does not model, carried for the same reason as `custom_data`.
     pub preserved_tags: NbtCompound,
+    pub(crate) unload_generator: Option<Arc<crate::coordination::GeneratorSnapshot>>,
     pub(crate) surface_height_cache: FxHashMap<u64, i32>,
     pub(crate) aquifer_sampler:
         Option<Box<crate::generation::noise::aquifer_sampler::WorldAquiferSampler>>,
@@ -205,6 +242,8 @@ pub struct WorldgenPhaseSnapshot {
     stage: StagedChunkEnum,
     block_entity_count: usize,
     entity_count: usize,
+    block_tick_count: usize,
+    post_processing_count: usize,
     fluid_tick_count: usize,
     vanilla_cache: Option<VanillaPhaseCache>,
 }
@@ -219,6 +258,8 @@ pub struct VanillaFeatureEdits {
     blocks: Vec<((i32, i32, i32), BlockStateId)>,
     block_entities: Vec<NbtCompound>,
     entities: Vec<NbtCompound>,
+    block_ticks: Vec<ScheduledTick<&'static Block>>,
+    post_processing: Vec<i64>,
     fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
     stage: StagedChunkEnum,
 }
@@ -241,6 +282,8 @@ impl WorldgenPhaseSnapshot {
             stage: chunk.stage,
             block_entity_count: chunk.pending_block_entities.len(),
             entity_count: chunk.pending_structure_entities.len(),
+            block_tick_count: chunk.block_ticks.len(),
+            post_processing_count: chunk.post_processing.len(),
             fluid_tick_count: chunk.fluid_ticks.len(),
             vanilla_cache: None,
         }
@@ -291,6 +334,8 @@ impl WorldgenPhaseSnapshot {
         VanillaFeatureCheckpoint {
             block_entities: block_entity_count,
             entities: chunk.pending_structure_entities.len(),
+            block_ticks: chunk.block_ticks.len(),
+            post_processing: chunk.post_processing.len(),
             fluid_ticks: chunk.fluid_ticks.len(),
         }
     }
@@ -325,6 +370,8 @@ impl WorldgenPhaseSnapshot {
             .pending_block_entities
             .truncate(self.block_entity_count);
         chunk.pending_structure_entities.truncate(self.entity_count);
+        chunk.block_ticks.truncate(self.block_tick_count);
+        chunk.post_processing.truncate(self.post_processing_count);
         chunk.fluid_ticks.truncate(self.fluid_tick_count);
         if let Some(cache) = self.vanilla_cache {
             chunk.surface_height_cache = cache.surface_height_cache;
@@ -341,6 +388,8 @@ impl WorldgenPhaseSnapshot {
             }
             chunk.pending_block_entities.extend(vanilla.block_entities);
             chunk.pending_structure_entities.extend(vanilla.entities);
+            chunk.block_ticks.extend(vanilla.block_ticks);
+            chunk.post_processing.extend(vanilla.post_processing);
             chunk.fluid_ticks.extend(vanilla.fluid_ticks);
             chunk.stage = vanilla.stage;
         }
@@ -359,6 +408,8 @@ struct VanillaFeatureWrites {
 pub struct VanillaFeatureCheckpoint {
     block_entities: usize,
     entities: usize,
+    block_ticks: usize,
+    post_processing: usize,
     fluid_ticks: usize,
 }
 
@@ -382,6 +433,8 @@ impl VanillaFeatureCheckpoint {
                 .collect(),
             block_entities,
             entities: chunk.pending_structure_entities[self.entities..].to_vec(),
+            block_ticks: chunk.block_ticks[self.block_ticks..].to_vec(),
+            post_processing: chunk.post_processing[self.post_processing..].to_vec(),
             fluid_ticks: chunk.fluid_ticks[self.fluid_ticks..].to_vec(),
             stage: chunk.stage,
         }
@@ -526,16 +579,32 @@ impl ProtoChunk {
             pending_block_entities: Vec::new(),
             pending_structure_entities: Vec::new(),
             pending_template_entities: Vec::new(),
+            block_ticks: Vec::new(),
+            post_processing: Vec::new(),
             fluid_ticks: Vec::new(),
             sky_light_height: 0,
             custom_data: NbtCompound::new(),
             preserved_tags: NbtCompound::new(),
+            unload_generator: None,
             surface_height_cache: FxHashMap::default(),
             aquifer_sampler: None,
         }
     }
 
+    pub(crate) const GENERATOR_ID: &str = "PumpkinGeneratorId";
+    pub const POST_PROCESSING: &str = "pumpkin:post_processing";
+
     pub(crate) fn store_generation_metadata(&mut self) {
+        if let Some(snapshot) = &self.unload_generator {
+            self.preserved_tags
+                .put_uuid(Self::GENERATOR_ID, snapshot.id);
+        }
+        if !self.post_processing.is_empty() {
+            self.custom_data.put(
+                Self::POST_PROCESSING,
+                NbtTag::LongArray(std::mem::take(&mut self.post_processing)),
+            );
+        }
         // Vanilla groups these stages under Terrain. Both disk formats retain extra root tags.
         let stage = match self.stage {
             StagedChunkEnum::Surface => Some("surface"),
@@ -578,6 +647,14 @@ impl ProtoChunk {
         crate::lighting::SkyLightHeightMigration::persist_locked(chunk_data, &mut custom_data);
         proto_chunk.custom_data = custom_data.clone();
         drop(custom_data);
+        proto_chunk.block_ticks = chunk_data.block_ticks.to_vec();
+        if let Some(NbtTag::LongArray(positions)) = proto_chunk
+            .custom_data
+            .child_tags
+            .remove(Self::POST_PROCESSING)
+        {
+            proto_chunk.post_processing = positions;
+        }
         proto_chunk.preserved_tags = chunk_data
             .preserved_tags
             .lock()
@@ -785,21 +862,24 @@ impl ProtoChunk {
         self.pending_block_entities.push(nbt);
     }
 
-    pub(super) fn ensure_sculk_block_entity(&mut self, pos: BlockPos, state: &BlockState) {
+    pub(super) fn ensure_block_entity(&mut self, pos: BlockPos, state: &BlockState) {
         let Some(id) =
             crate::generation::structure::template::get_block_entity_id(state.id.to_block().name)
         else {
             return;
         };
         let mut found = false;
-        self.pending_block_entities.retain(|nbt| {
-            if !Self::entity_at(nbt, pos) {
-                return true;
-            }
-            let keep = !found && nbt.get_string("id") == Some(id);
-            found |= keep;
-            keep
-        });
+        // Delegated decoration must append its own entry after the guest checkpoint.
+        if self.feature_writes.is_none() {
+            self.pending_block_entities.retain(|nbt| {
+                if !Self::entity_at(nbt, pos) {
+                    return true;
+                }
+                let keep = !found && nbt.get_string("id") == Some(id);
+                found |= keep;
+                keep
+            });
+        }
         if !found {
             let mut nbt = NbtCompound::new();
             nbt.put_string("id", id.to_owned());
@@ -853,7 +933,22 @@ impl ProtoChunk {
     }
 
     pub fn take_pending_block_entities(&mut self) -> Vec<NbtCompound> {
-        std::mem::take(&mut self.pending_block_entities)
+        // Wasm rollback relies on stable indices until decoration has finished.
+        let mut pending = std::mem::take(&mut self.pending_block_entities);
+        pending.retain(|nbt| {
+            if nbt.get_string("id") != Some("minecraft:potent_sulfur") {
+                return true;
+            }
+            let (Some(x), Some(y), Some(z)) =
+                (nbt.get_int("x"), nbt.get_int("y"), nbt.get_int("z"))
+            else {
+                return false;
+            };
+            let pos = BlockPos::new(x, y, z);
+            self.contains_feature_position(pos)
+                && self.get_block_state(&pos.0).to_block_id() == BlockId::POTENT_SULFUR
+        });
+        pending
     }
 
     pub fn add_structure_entity(&mut self, nbt: NbtCompound) {
@@ -870,6 +965,15 @@ impl ProtoChunk {
 
     pub fn take_pending_template_entities(&mut self) -> Vec<(NbtCompound, bool)> {
         std::mem::take(&mut self.pending_template_entities)
+    }
+
+    pub fn schedule_block_tick(&mut self, position: BlockPos, value: &'static Block) {
+        self.block_ticks.push(ScheduledTick {
+            delay: 0,
+            priority: TickPriority::Normal,
+            position,
+            value,
+        });
     }
 
     pub fn schedule_fluid_tick(&mut self, x: i32, y: i32, z: i32, fluid: &'static Fluid) {
@@ -2056,14 +2160,14 @@ impl ProtoChunk {
     pub fn get_allowed_biomes(set: &StructureSet) -> Vec<u16> {
         let mut allowed_biomes = Vec::new();
         for entry in set.structures {
-            allowed_biomes.extend_from_slice(Self::structure_biomes(entry.structure));
+            allowed_biomes.extend_from_slice(&Self::structure_biomes(entry.structure));
         }
         allowed_biomes
     }
 
     /// The biomes a structure may start in (vanilla `Structure.biomes()`).
     #[must_use]
-    pub fn structure_biomes(key: StructureKeys) -> &'static [u16] {
+    pub fn structure_biomes(key: StructureKeys) -> Ids {
         let structure = Structure::get(&key);
         get_tag_ids(
             RegistryKey::WorldgenBiome,
@@ -2483,9 +2587,10 @@ impl BlockPlacer for ProtoChunk {
 
 impl GenerationCache for ProtoChunk {
     fn contains_feature_position(&self, pos: BlockPos) -> bool {
+        let bottom = i32::from(self.bottom_y());
         pos.0.x >> 4 == self.x
             && pos.0.z >> 4 == self.z
-            && (0..i32::from(self.height())).contains(&(pos.0.y - i32::from(self.bottom_y())))
+            && (bottom..bottom + i32::from(self.height())).contains(&pos.0.y)
     }
 
     fn get_center_chunk_mut(&mut self) -> &mut ProtoChunk {

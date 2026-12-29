@@ -186,7 +186,7 @@ impl FallingEntity {
 
     fn on_broken_after_fall(&self, world: &World, block: &Block, pos: BlockPos) {
         let silent = self.entity.is_silent();
-        if block.has_tag(&tag::Block::MINECRAFT_ANVIL) {
+        if block.has_built_in_tag(&tag::Block::MINECRAFT_ANVIL) {
             if !silent {
                 world.sync_world_event(WorldEvent::SoundAnvilBroken, pos, 0);
             }
@@ -203,7 +203,11 @@ impl FallingEntity {
                 center_pos,
                 i32::from(self.block_state_id.load().as_u16()),
             );
-            world.emit_game_event(GameEvent::BlockDestroy.name(), center);
+            world.emit_game_event_with_context(
+                GameEvent::BlockDestroy.name(),
+                center,
+                &crate::world::game_event::GameEventContext::new(Some(self), None),
+            );
         } else if let Some(event) = speleothem::stalactite_landing_sound(block)
             && !silent
         {
@@ -212,7 +216,7 @@ impl FallingEntity {
     }
 
     fn on_land(&self, world: &World, block: &Block, pos: BlockPos) {
-        if block.has_tag(&tag::Block::MINECRAFT_ANVIL) && !self.entity.is_silent() {
+        if block.has_built_in_tag(&tag::Block::MINECRAFT_ANVIL) && !self.entity.is_silent() {
             world.sync_world_event(WorldEvent::SoundAnvilLand, pos, 0);
         }
     }
@@ -348,7 +352,7 @@ impl EntityBase for FallingEntity {
         }
 
         let block = Block::from_state_id(self.block_state_id.load());
-        let damage_type = if block.has_tag(&tag::Block::MINECRAFT_SPELEOTHEMS) {
+        let damage_type = if block.has_built_in_tag(&tag::Block::MINECRAFT_SPELEOTHEMS) {
             DamageType::FALLING_STALACTITE
         } else {
             DamageType::FALLING_BLOCK

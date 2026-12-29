@@ -5,13 +5,12 @@ use crate::{ClientPacket, WritingError, ser::NetworkWriteExt};
 
 use crate::codec::var_int::VarInt;
 use pumpkin_data::{
-    packet::clientbound::play::UPDATE_TAGS,
-    tag::{RegistryKey, get_registry_key_tags},
+    loaded_tags::Snapshot, packet::clientbound::play::UPDATE_TAGS, tag::RegistryKey,
 };
 use pumpkin_util::version::JavaMinecraftVersion;
 
 pub struct CUpdateTagsPlay<'a> {
-    pub tags: &'a [pumpkin_data::tag::RegistryKey],
+    pub tags: &'a Snapshot,
 }
 
 impl MultiVersionJavaPacket for CUpdateTagsPlay<'_> {
@@ -54,7 +53,7 @@ impl MultiVersionJavaPacket for CUpdateTagsPlay<'_> {
 
 impl<'a> CUpdateTagsPlay<'a> {
     #[must_use]
-    pub const fn new(tags: &'a [RegistryKey]) -> Self {
+    pub const fn new(tags: &'a Snapshot) -> Self {
         Self { tags }
     }
 }
@@ -85,46 +84,36 @@ impl ClientPacket for CUpdateTagsPlay<'_> {
             };
 
             for &key in categories {
-                let Some(values) = get_registry_key_tags(*version, key) else {
-                    write.write_var_int(&VarInt::from(0))?;
-                    continue;
-                };
+                let values = self.tags.all(key);
                 write.write_var_int(&VarInt(values.len() as i32))?;
-                for (tag_name, tag_val) in values.entries() {
+                for (tag_name, ids) in values {
                     write.write_string_bounded(tag_name, u16::MAX as usize)?;
-                    write.write_list(tag_val.1, |p, &id| p.write_var_int(&VarInt::from(id)))?;
+                    write.write_list(ids, |p, &id| p.write_var_int(&VarInt::from(id)))?;
                 }
             }
             return Ok(());
         }
 
-        let valid_keys: Vec<_> = self
-            .tags
-            .iter()
-            .copied()
-            .filter(|key| key.is_valid_for_version(*version))
-            .collect();
+        write.write_list(
+            &self.tags.network_tags(*version),
+            |p, (registry_key, values)| {
+                p.write_string(&format!("minecraft:{}", registry_key.identifier_string()))?;
 
-        write.write_list(&valid_keys, |p, &registry_key| {
-            p.write_string(&format!("minecraft:{}", registry_key.identifier_string()))?;
+                p.write_var_int(&values.len().try_into().map_err(|_| {
+                    WritingError::Message(format!(
+                        "{} isn't representable as a VarInt",
+                        values.len()
+                    ))
+                })?)?;
 
-            let Some(values) = get_registry_key_tags(*version, registry_key) else {
-                // no tags defined for that registry key in this version
-                // write an empty list and continue
-                p.write_var_int(&VarInt::from(0))?;
-                return Ok(());
-            };
-            p.write_var_int(&values.len().try_into().map_err(|_| {
-                WritingError::Message(format!("{} isn't representable as a VarInt", values.len()))
-            })?)?;
+                for (key, ids) in values {
+                    // This is technically a `ResourceLocation` but same thing
+                    p.write_string_bounded(key, u16::MAX as usize)?;
+                    p.write_list(ids, |p, &id| p.write_var_int(&VarInt::from(id)))?;
+                }
 
-            for (key, values) in values.entries() {
-                // This is technically a `ResourceLocation` but same thing
-                p.write_string_bounded(key, u16::MAX as usize)?;
-                p.write_list(values.1, |p, &id| p.write_var_int(&VarInt::from(id)))?;
-            }
-
-            Ok(())
-        })
+                Ok(())
+            },
+        )
     }
 }

@@ -9,6 +9,7 @@ use crate::entity::player::CustomScoreboard;
 use crate::entity::player::simulated_player::SimulatedPlayer;
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
+use crate::net::java::JavaClient;
 use crate::net::{ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig};
 use crate::plugin::PluginManager;
 use crate::plugin::loader::PluginLoader;
@@ -17,7 +18,7 @@ use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
 use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
-use crate::world::scoreboard::Scoreboard;
+use crate::world::scoreboard::{Scoreboard, TrackedCriteria};
 use crate::{
     command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
     world::map::MapManager,
@@ -148,6 +149,8 @@ pub struct Server {
     container_id: AtomicU32,
     pub recipe_manager: Arc<recipe::RecipeManager>,
     pub datapack_manager: Arc<crate::data::datapack::DatapackManager>,
+    /// Held while the enabled packs are loaded and sent out, or read for a joining client.
+    datapack_reload: std::sync::Mutex<()>,
     game_test_state: server_test_manager::GameTestServerState,
     game_test_driver: server_test_manager::GameTestDriver,
     pub enchantment_manager: Arc<enchantment::EnchantmentManager>,
@@ -158,6 +161,7 @@ pub struct Server {
     pub bossbars: std::sync::Mutex<CustomBossbars>,
     /// The scoreboard of the whole server. Every world holds this one.
     pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
+    pub(crate) tracked_criteria: Arc<TrackedCriteria>,
     /// Scoreboard recipients, whichever world holds them. A player that changes worlds is in
     /// neither world's list for a moment, and scoreboard packets must still reach it, as
     /// vanilla sends them to every player of its `PlayerList`.
@@ -201,9 +205,15 @@ pub struct Server {
     tasks: TaskTracker,
     pub runtime: tokio::runtime::Handle,
     /// Dedicated Rayon thread pool for synchronous world and entity simulation (ticks).
+    #[cfg(not(test))]
     pub simulation_pool: Arc<rayon::ThreadPool>,
+    #[cfg(test)]
+    pub simulation_pool: std::sync::LazyLock<Arc<rayon::ThreadPool>>,
     /// Dedicated Rayon thread pool for background CPU computation (RSA, Bedrock crypto, compression).
+    #[cfg(not(test))]
     pub compute_pool: Arc<rayon::ThreadPool>,
+    #[cfg(test)]
+    pub compute_pool: std::sync::LazyLock<Arc<rayon::ThreadPool>>,
     pub management_hub: Arc<crate::net::management::hub::ManagementHub>,
     /// Cancelled when this server should stop. A child of [`crate::STOP_INTERRUPT`], so a
     /// process-wide stop reaches it, while an integrated server can stop without ending the
@@ -217,6 +227,57 @@ pub struct Server {
     // world stuff which maybe should be put into a struct
     pub level_info: Arc<ArcSwap<LevelData>>,
     world_info_writer: Arc<dyn WorldInfoWriter>,
+}
+
+fn worker_pool(
+    name: &'static str,
+    threads: usize,
+) -> Result<Arc<rayon::ThreadPool>, WorldInfoError> {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(move |i| format!("{name}-{i}"))
+        .build()
+        .map(Arc::new)
+        .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))
+}
+
+/// Unload events can reenter the guest that requested the unload. Poll them
+/// in the caller's task so they inherit its admission. If the caller leaves,
+/// the server finishes the same tracked future instead of restarting cleanup.
+struct PendingWorldUnload<'a> {
+    runtime: &'a tokio::runtime::Handle,
+    pending: Option<crate::plugin::BoxFuture<'static, Result<(), String>>>,
+}
+
+impl Future for PendingWorldUnload<'_> {
+    type Output = Result<(), String>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        // Never resume a completed or panicking callback on another task.
+        let Some(mut unload) = self.pending.take() else {
+            return std::task::Poll::Pending;
+        };
+        let result = unload.as_mut().poll(cx);
+        if result.is_pending() {
+            self.pending = Some(unload);
+        }
+        result
+    }
+}
+
+impl Drop for PendingWorldUnload<'_> {
+    fn drop(&mut self) {
+        if let Some(unload) = self.pending.take() {
+            self.runtime.spawn(async move {
+                if let Err(error) = unload.await {
+                    error!("Failed to complete world unload: {error}");
+                }
+            });
+        }
+    }
 }
 
 impl Server {
@@ -268,8 +329,7 @@ impl Server {
                 let mut default_data =
                     LevelData::from_world_generator(basic_config.seed, &overworld_gen);
                 if basic_config.hardcore {
-                    default_data.difficulty = Difficulty::Hard;
-                    default_data.difficulty_locked = true;
+                    default_data.enable_hardcore();
                 }
                 default_data.data_packs = DataPacks {
                     enabled: basic_config.initial_enabled_packs.clone(),
@@ -301,8 +361,7 @@ impl Server {
 
         let mut level_info = level_info;
         if basic_config.hardcore {
-            level_info.difficulty = Difficulty::Hard;
-            level_info.difficulty_locked = true;
+            level_info.enable_hardcore();
             if let Err(err) = AnvilLevelInfo.write_world_info(&level_info, &world_path) {
                 error!("Failed to persist hardcore difficulty fix: {err}");
             }
@@ -361,22 +420,34 @@ impl Server {
             management_settings,
         ));
 
-        let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        let simulation_pool = Arc::new(
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(cpus)
-                .thread_name(|i| format!("Simulation-{i}"))
-                .build()
-                .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))?,
-        );
-        let compute_threads = (cpus / 2).clamp(2, 8);
-        let compute_pool = Arc::new(
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(compute_threads)
-                .thread_name(|i| format!("Compute-{i}"))
-                .build()
-                .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))?,
-        );
+        #[cfg(not(test))]
+        let (simulation_pool, compute_pool) = {
+            let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+            (
+                worker_pool("Simulation", cpus)?,
+                worker_pool("Compute", (cpus / 2).clamp(2, 8))?,
+            )
+        };
+        #[cfg(test)]
+        let (simulation_pool, compute_pool) = {
+            use crate::test_support::worker_count;
+            use std::sync::LazyLock;
+
+            // Create workers only on demand. Simulation carries thread-local tick state,
+            // while independent compute jobs can share workers across test servers.
+            static COMPUTE: LazyLock<Arc<rayon::ThreadPool>> = LazyLock::new(|| {
+                worker_pool("Compute", worker_count()).expect("test compute pool")
+            });
+            let simulation: LazyLock<_> = LazyLock::new(|| {
+                worker_pool("Simulation", worker_count()).expect("test simulation pool")
+            });
+            let compute: LazyLock<_> = LazyLock::new(|| Arc::clone(&COMPUTE));
+            (simulation, compute)
+        };
+
+        let mut scoreboard =
+            Scoreboard::load_or_set_aside(&world_path).track_displayed_objectives();
+        let tracked_criteria = scoreboard.track_criteria();
 
         let server = Self {
             basic_config,
@@ -389,6 +460,7 @@ impl Server {
             container_id: 0.into(),
             recipe_manager: Arc::new(recipe::RecipeManager::new()),
             datapack_manager: Arc::new(crate::data::datapack::DatapackManager::new()),
+            datapack_reload: std::sync::Mutex::new(()),
             game_test_state: server_test_manager::GameTestServerState::default(),
             game_test_driver: server_test_manager::GameTestDriver::default(),
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
@@ -404,7 +476,8 @@ impl Server {
             listing,
             branding: CachedBranding::new(),
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
-            scoreboard: Arc::default(),
+            scoreboard: Arc::new(std::sync::Mutex::new(scoreboard)),
+            tracked_criteria,
             players: ArcSwap::default(),
             map_manager: Arc::new(MapManager::new(
                 world_path.clone(),
@@ -443,9 +516,13 @@ impl Server {
         let server = Arc::new(server);
 
         // Fetch / generate keys in background tasks to avoid blocking startup
-        let server_clone = server.clone();
-        server.spawn_task(async move {
-            server_clone.get_or_init_key_store().await;
+        // Unit tests that need a key store initialize it through the login path.
+        #[cfg(not(test))]
+        server.spawn_task({
+            let server = Arc::clone(&server);
+            async move {
+                server.get_or_init_key_store().await;
+            }
         });
 
         if server.basic_config.allow_chat_reports {
@@ -547,17 +624,14 @@ impl Server {
                 }
                 other => WorldInfoError::DeserializationError(other.to_string()),
             })?;
-            let world = Arc::new(World::load(
-                level.clone(),
+            let world = World::load(
+                level,
                 server.level_info.clone(),
                 dim,
                 block_registry.clone(),
                 Arc::downgrade(&server),
-            ));
-            let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
-            level.world_portal.store(Arc::new(Some(portal)));
-            world.attach_level_hooks();
-            worlds_vec.push(world);
+            );
+            worlds_vec.push(Self::prepare_world(world));
         }
 
         // TODO: Refactor startup to share the resolved Overworld generator with these callbacks
@@ -678,6 +752,9 @@ impl Server {
             } else {
                 let primary = self.level_info.load();
                 let mut info = LevelData::default(Seed(primary.world_gen_settings.seed as u64));
+                if self.basic_config.hardcore {
+                    info.enable_hardcore();
+                }
                 if let Some(custom_seed) = seed {
                     if std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_some()) {
                         warn!(
@@ -785,6 +862,9 @@ impl Server {
                 info
             } else {
                 let mut info = LevelData::default(Seed(seed as u64));
+                if self.basic_config.hardcore {
+                    info.enable_hardcore();
+                }
                 if initialize {
                     let spawn = world_gen.find_spawn_position();
                     info.spawn_dimension = dimension.minecraft_name.to_string();
@@ -831,6 +911,9 @@ impl Server {
                     return Ok(None);
                 };
                 let mut info = LevelData::default(Seed(settings.seed as u64));
+                if self.basic_config.hardcore {
+                    info.enable_hardcore();
+                }
                 info.world_gen_settings = settings;
                 info
             }
@@ -853,6 +936,20 @@ impl Server {
             .cloned()
     }
 
+    fn prepare_world(world: World) -> Arc<World> {
+        // A ring search can outlive a short-lived test world. Tests start it on first lookup.
+        #[cfg(not(test))]
+        if let Some(cache) = world.level.world_gen().global_structure_cache() {
+            cache.ensure_strongholds_generated();
+        }
+
+        let world = Arc::new(world);
+        let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
+        world.level.world_portal.store(Arc::new(Some(portal)));
+        world.attach_level_hooks();
+        world
+    }
+
     /// Publishes a world under the creation lock. Fire `WorldInitEvent` after releasing it.
     fn publish_world(
         self: &Arc<Self>,
@@ -870,11 +967,14 @@ impl Server {
             .find(|other| Arc::ptr_eq(&other.level_info, &world.level_info))
         {
             world.metadata_save = sibling.metadata_save.clone();
+            // A dimension loaded later shares the running clock, not the startup snapshot.
+            world
+                .level_time
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .world_age = sibling.get_world_age();
         }
-        let world = Arc::new(world);
-        let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
-        world.level.world_portal.store(Arc::new(Some(portal)));
-        world.attach_level_hooks();
+        let world = Self::prepare_world(world);
         self.worlds.rcu(|worlds| {
             let mut new_worlds = (**worlds).clone();
             new_worlds.push(world.clone());
@@ -916,6 +1016,11 @@ impl Server {
     }
 
     pub async fn unload_world(&self, name: &str) -> Result<(), String> {
+        if pumpkin_world::region::RegionDirectory::check_can_drain().is_err() {
+            return Err(format!(
+                "Cannot unload world '{name}' from a region operation"
+            ));
+        }
         let world_to_unload = self
             .get_world_by_name(name)
             .ok_or_else(|| format!("World '{name}' not found"))?;
@@ -935,20 +1040,46 @@ impl Server {
             ));
         }
 
+        let mut unloading = world_to_unload
+            .unloading
+            .try_lock()
+            .map_err(|_| format!("World '{name}' is already unloading"))?;
+        if *unloading {
+            return Err(format!("World '{name}' is already unloading"));
+        }
         // A live unload can be requested from inside an arena callback. Leave
         // the world usable if the final snapshot cannot be taken yet.
         world_to_unload
             .save_for_shutdown()
             .await
             .map_err(|err| format!("Cannot unload world '{name}': {err}"))?;
-        world_to_unload.close_storage().await;
+        // Closing storage retires owners permanently. Once started, finish removing
+        // the world even if the command or plugin waiting for it is cancelled.
+        let server = world_to_unload.server.upgrade().ok_or("Server stopped")?;
+        *unloading = true;
+        drop(unloading);
+        let unload = self
+            .tasks
+            .track_future(async move { server.finish_unload(world_to_unload).await });
+        PendingWorldUnload {
+            runtime: &self.runtime,
+            pending: Some(Box::pin(unload)),
+        }
+        .await
+    }
+
+    async fn finish_unload(&self, world_to_unload: Arc<World>) -> Result<(), String> {
+        world_to_unload.close_storage().await?;
         world_to_unload.unload().await;
         // Unload handlers can reopen regions after shutdown flushed them.
         world_to_unload.level.flush_all_regions().await;
         if !Arc::ptr_eq(&world_to_unload.level_info, &self.level_info)
             && let Err(err) = self.save_world_spawn(&world_to_unload)
         {
-            error!("Failed to save level.dat for {name}: {err}");
+            error!(
+                "Failed to save level.dat for {}: {err}",
+                world_to_unload.level.level_folder.root_folder.display()
+            );
         }
         // Break the Level-to-World reference after the last unload callback.
         world_to_unload.level.world_portal.store(Arc::new(None));
@@ -970,10 +1101,9 @@ impl Server {
             .metadata_save
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        AnvilLevelInfo::write_spawn(
-            &world.level_info.load(),
-            &world.level.level_folder.root_folder,
-        )
+        let mut info = (**world.level_info.load()).clone();
+        info.time = world.get_world_age();
+        AnvilLevelInfo::write_spawn(&info, &world.level.level_folder.root_folder)
     }
 
     fn save_all_world_info(&self) -> Result<(), WorldInfoError> {
@@ -998,25 +1128,40 @@ impl Server {
             world.dimension == Dimension::OVERWORLD
                 && Arc::ptr_eq(&world.level_info, &self.level_info)
         }) {
-            level_data.day_time = world.get_time_of_day();
+            let time = world
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            level_data.day_time = time.time_of_day;
+            level_data.time = time.world_age;
         }
         self.world_info_writer
             .write_world_info(&level_data, &self.basic_config.get_world_path())
     }
 
+    // TODO: load off this thread into new state and swap it in at once, like vanilla
+    // `MinecraftServer.reloadResources`; meanwhile readers can see a half reloaded state.
     pub fn reload_datapacks(&self, server: &Arc<Self>) {
-        let enabled_packs = self.level_info.load().data_packs.enabled.clone();
-        let world_path = self.basic_config.get_world_path();
-        self.datapack_manager
-            .load_all(&world_path, &enabled_packs, &self.recipe_manager);
+        self.load_datapacks();
 
         let source = crate::command::CommandSender::Console.into_source(server);
         let _ = self
             .datapack_manager
             .execute_function(server, &source, "#minecraft:load");
+    }
+
+    /// Loads the packs enabled now and sends them out. One reload at a time, so the last one
+    /// to finish is the one for the last selection.
+    fn load_datapacks(&self) {
+        let _reloading = lock_off_worker(&self.datapack_reload);
+        let enabled_packs = self.level_info.load().data_packs.enabled.clone();
+        let world_path = self.basic_config.get_world_path();
+        self.datapack_manager
+            .load_all(&world_path, &enabled_packs, &self.recipe_manager);
+        self.broadcast_tags();
 
         let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
-        for player in self.get_all_players() {
+        for player in self.player_list() {
             if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
                 let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
                     true,
@@ -1025,6 +1170,52 @@ impl Server {
                 if let Ok(data) = java_client.serialize_packet(&add_packet) {
                     java_client.try_enqueue_packet(data);
                 }
+            }
+        }
+    }
+
+    /// The registries and tags a client is configured with, both of the same load: the tags
+    /// name elements by their id in those registries.
+    pub(crate) fn synced_registries_and_tags(
+        &self,
+    ) -> (
+        Vec<pumpkin_data::registry::Registry>,
+        pumpkin_data::loaded_tags::Snapshot,
+    ) {
+        let _reloading = lock_off_worker(&self.datapack_reload);
+        (
+            self.datapack_manager.get_all_synced_registries(),
+            pumpkin_data::loaded_tags::snapshot(),
+        )
+    }
+
+    /// The data pack recipes a joining Bedrock client gets, with the tags of the same load.
+    pub(crate) fn bedrock_crafting_data(
+        &self,
+    ) -> Vec<pumpkin_protocol::bedrock::client::BedrockRecipe> {
+        let _reloading = lock_off_worker(&self.datapack_reload);
+        crate::net::bedrock::recipe::crafting_data(&self.recipe_manager)
+    }
+
+    /// Sends the loaded tags to a joining client, never after those of a newer load.
+    pub(crate) fn send_tags(&self, client: &JavaClient) {
+        let _reloading = lock_off_worker(&self.datapack_reload);
+        let tags = pumpkin_data::loaded_tags::snapshot();
+        client.try_send_packet(&pumpkin_protocol::java::client::play::CUpdateTagsPlay::new(
+            &tags,
+        ));
+    }
+
+    /// Sends the loaded tags to every Java player (vanilla `PlayerList.reloadResources`).
+    fn broadcast_tags(&self) {
+        let tags = pumpkin_data::loaded_tags::snapshot();
+        let packet = pumpkin_protocol::java::client::play::CUpdateTagsPlay::new(&tags);
+        let Ok(data) = JavaClient::encode_packet(&packet) else {
+            return;
+        };
+        for player in self.player_list() {
+            if let ClientPlatform::Java(java_client) = player.client.as_ref() {
+                java_client.try_enqueue_packet(data.clone());
             }
         }
     }
@@ -1089,6 +1280,19 @@ impl Server {
             if let Err(err) = world.save().await {
                 error!("{err}");
                 result = result.and(Err(err));
+            }
+        }
+
+        let overworld = self.get_world_from_dimension(&Dimension::OVERWORLD);
+        match tokio::task::spawn_blocking(move || overworld.save_scoreboard()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                error!("Failed to save scoreboard: {err}");
+                result = result.and(Err(format!("Failed to save scoreboard: {err}")));
+            }
+            Err(err) => {
+                error!("Failed to join scoreboard save task: {err}");
+                result = result.and(Err(format!("Failed to join scoreboard save task: {err}")));
             }
         }
 
@@ -1401,11 +1605,6 @@ impl Server {
         );
         self.management_hub.broadcast_player_left(&player_dto);
 
-        player.increment_stat(
-            pumpkin_data::statistic::StatisticCategory::Custom,
-            pumpkin_data::statistic::CustomStatistic::LeaveGame as i32,
-            1,
-        );
         // TODO: Config if we want decrease online
         self.listing
             .lock()
@@ -2018,6 +2217,14 @@ impl Server {
 
         let worlds = self.worlds.load();
         worlds.par_iter().for_each(|world| {
+            // A busy owner can defer publication until the next tick.
+            if world.level.regions().needs_maintenance()
+                && let Some(Err(err)) =
+                    futures::FutureExt::now_or_never(world.level.maintain_regions())
+                && !world.level.regions().is_closed()
+            {
+                warn!("Failed to maintain regions: {err}");
+            }
             world.tick(self);
         });
 
@@ -2188,6 +2395,26 @@ fn world_folder(name: &Path) -> PathBuf {
         }
     }
     folder
+}
+
+/// Locks `mutex`. A tokio worker that has to wait hands its other tasks to another thread.
+fn lock_off_worker<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+
+    if let Ok(guard) = mutex.try_lock() {
+        return guard;
+    }
+    let lock = || {
+        mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    // The other runtimes have no thread to hand them to, and `block_in_place` panics there.
+    if Handle::try_current().is_ok_and(|h| h.runtime_flavor() == RuntimeFlavor::MultiThread) {
+        tokio::task::block_in_place(lock)
+    } else {
+        lock()
+    }
 }
 
 #[cfg(test)]
@@ -2415,12 +2642,18 @@ mod worldgen_tests {
         let saved = AnvilLevelInfo.read_world_info(&path)?;
         assert_eq!((saved.spawn_x, saved.spawn_y, saved.spawn_z), (42, 80, -10));
         assert_eq!(saved.spawn_dimension, Dimension::THE_NETHER.minecraft_name);
+        world
+            .level_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .tick(false);
         let overworld = tokio::task::spawn_blocking({
             let server = server.clone();
             move || server.create_world("worker".into(), Dimension::OVERWORLD)
         })
         .await?;
         assert!(Arc::ptr_eq(&overworld.level_info, &world.level_info));
+        assert_eq!(overworld.get_world_age(), 1);
         let conflict = server.create_world_with_generator(
             "worker".into(),
             Dimension::THE_END,
@@ -2443,7 +2676,9 @@ mod worldgen_tests {
         changed.game_rules.mob_griefing = false;
         world.level_info.store(Arc::new(changed));
         server.save_all_world_info()?;
-        assert_eq!(AnvilLevelInfo.read_world_info(&path)?.spawn_x, 100);
+        let saved = AnvilLevelInfo.read_world_info(&path)?;
+        assert_eq!(saved.spawn_x, 100);
+        assert_eq!(saved.time, 1);
         let mut changed = (*world.level_info.load_full()).clone();
         changed.spawn_x = 101;
         changed.spawn_dimension = Dimension::OVERWORLD.minecraft_name.to_string();
@@ -2456,6 +2691,79 @@ mod worldgen_tests {
         assert_eq!(server.level_info.load().spawn_x, primary.spawn_x);
         server.shutdown().await;
         Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn world_unload_inherits_guest_context_and_finishes_on_cancellation() {
+        use crate::plugin::{
+            BoxFuture, EventRoHandler,
+            api::events::{EventPriority, world::world_load::WorldUnloadEvent},
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        use tokio::sync::Notify;
+
+        tokio::task_local! { static GUEST: (); }
+        #[derive(Default)]
+        struct Handler {
+            started: Notify,
+            resume: Notify,
+            inherited: AtomicBool,
+            finished: AtomicBool,
+        }
+        impl EventRoHandler<WorldUnloadEvent> for Handler {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<super::Server>,
+                _event: &'a WorldUnloadEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    self.inherited
+                        .store(GUEST.try_with(|()| ()).is_ok(), Ordering::Release);
+                    self.started.notify_one();
+                    self.resume.notified().await;
+                    self.finished.store(true, Ordering::Release);
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir().unwrap();
+        let server = crate::entity::ai::test_support::server(&folder)
+            .await
+            .unwrap();
+        let handler = Arc::new(Handler::default());
+        server
+            .plugin_manager
+            .register_nonblocking::<WorldUnloadEvent, _>(
+                handler.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        let world = server.create_world("arena".to_owned(), super::Dimension::OVERWORLD);
+        let mut unload = Box::pin(GUEST.scope((), server.unload_world("arena")));
+        tokio::select! {
+            () = handler.started.notified() => (),
+            result = &mut unload => panic!("Unload returned before the handler ran: {result:?}"),
+            () = tokio::time::sleep(std::time::Duration::from_secs(15)) => panic!("Unload stalled"),
+        }
+        assert!(handler.inherited.load(Ordering::Acquire));
+        drop(unload);
+        let retry = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            server.unload_world("arena"),
+        )
+        .await
+        .expect("A second unload waited for the first unload handler");
+        assert!(retry.unwrap_err().contains("already unloading"));
+        handler.resume.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(15), server.shutdown())
+            .await
+            .unwrap();
+        assert!(handler.finished.load(Ordering::Acquire));
+        assert!(server.get_world_by_name("arena").is_none());
+        assert!(world.level.world_portal.load().is_none());
     }
 
     #[test]
@@ -2618,5 +2926,36 @@ mod tests {
             fs::remove_dir_all(&root).unwrap();
         }
         server.shutdown().await;
+    }
+
+    #[test]
+    fn waiting_for_a_lock_leaves_the_worker_to_other_tasks() -> std::io::Result<()> {
+        use std::sync::{Arc, Mutex, PoisonError, mpsc};
+        use std::time::Duration;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .build()?;
+        let mutex = Arc::new(Mutex::new(()));
+        // Released before the runtime, which waits for its worker when it is dropped.
+        let held = mutex.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let (started, waits) = mpsc::channel();
+        let waiting = mutex.clone();
+        let waiter = runtime.spawn(async move {
+            let _ = started.send(());
+            drop(super::lock_off_worker(&waiting));
+        });
+        assert!(waits.recv_timeout(Duration::from_secs(10)).is_ok());
+        let (ran, other) = mpsc::channel();
+        runtime.spawn(async move {
+            let _ = ran.send(());
+        });
+        assert!(other.recv_timeout(Duration::from_secs(10)).is_ok());
+
+        assert!(!waiter.is_finished());
+        drop(held);
+        assert!(runtime.block_on(waiter).is_ok());
+        Ok(())
     }
 }

@@ -174,6 +174,66 @@ pub(super) async fn test_hopper_unlocked_resumes_transfer(
     Ok(())
 }
 
+pub(super) async fn test_hopper_shelf_transfers(test: GameTestContext) -> GameTestResult<()> {
+    test.set_dimensions(7, 5, 5).await?;
+    test.build_floor(7, 4, &Block::STONE).await?;
+
+    // Pulls every slot out of a shelf.
+    let source = BlockPos::new(1, 2, 1);
+    test.set_block_default(&source, &Block::OAK_SHELF).await?;
+    test.set_container_item(&source, 0, "minecraft:diamond", 2)
+        .await?;
+    test.set_container_item(&source, 2, "minecraft:emerald", 1)
+        .await?;
+
+    // Pushes into the first shelf slot with room.
+    let target = BlockPos::new(3, 1, 1);
+    test.set_block_default(&target, &Block::OAK_SHELF).await?;
+    test.set_container_item(&target, 0, "minecraft:emerald", 1)
+        .await?;
+
+    // No slot of this hopper fits the shelf items, so they go back.
+    let blocked = BlockPos::new(5, 2, 1);
+    test.set_block_default(&blocked, &Block::OAK_SHELF).await?;
+    test.set_container_item(&blocked, 0, "minecraft:diamond", 1)
+        .await?;
+    test.set_container_item(&blocked, 1, "minecraft:emerald", 10)
+        .await?;
+
+    for hopper in [source.down(), target.up(), blocked.down()] {
+        test.set_block(&hopper, hopper_state(FacingHopper::Down, true))
+            .await?;
+    }
+    test.set_container_item(&target.up(), 0, "minecraft:diamond", 3)
+        .await?;
+    for slot in 0..5 {
+        test.set_container_item(&blocked.down(), slot, "minecraft:cobblestone", 1)
+            .await?;
+    }
+
+    test.start_sequence()
+        .then_idle(40)
+        .then_execute(move |test| async move {
+            test.assert_container_empty(&source).await?;
+            test.assert_container_empty(&target.up()).await?;
+            for (pos, item, count) in [
+                (source.down(), "minecraft:diamond", 2),
+                (source.down(), "minecraft:emerald", 1),
+                (target, "minecraft:emerald", 1),
+                (target, "minecraft:diamond", 3),
+                (blocked, "minecraft:diamond", 1),
+                (blocked, "minecraft:emerald", 10),
+                (blocked.down(), "minecraft:cobblestone", 5),
+            ] {
+                test.assert_container_contains_count(&pos, item, count)
+                    .await?;
+            }
+            Ok(())
+        })
+        .then_succeed();
+    Ok(())
+}
+
 pub(super) async fn test_hopper_feeds_furnace_top_and_side(
     test: GameTestContext,
 ) -> GameTestResult<()> {

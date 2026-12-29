@@ -73,14 +73,14 @@ Regenerate with `cargo run --locked -p pumpkin-codegen` and never edit `crates/p
 
 Paths are under `crates/pumpkin-core/src/`. Forgetting to register a new implementation is a common mistake, so copy the wiring of the closest existing example.
 
-| Adding          | Example to follow                | Register in                                                                  |
-| :-------------- | :------------------------------- | :--------------------------------------------------------------------------- |
-| Block behaviour | `block/blocks/dirt_path.rs`      | `block/blocks/mod.rs`, `block/registry.rs`                                   |
-| Block entity    | `block/entities/campfire.rs`     | `block_entity_from_nbt()` in `block/entities/mod.rs`                         |
-| Item behaviour  | `item/items/bucket.rs`           | `default_registry()` in `item/items/mod.rs`                                  |
-| Mob             | `entity/mob/bat.rs`              | `from_type()` in `entity/type.rs`, spawn rules in `world/natural_spawner.rs` |
-| AI goal         | `entity/ai/goal/melee_attack.rs` | `add_goal` / `add_target_goal` on `MobEntity`                                |
-| Command         | `command/commands/time.rs`       | `default_dispatcher()` in `command/commands/mod.rs`                          |
+| Adding          | Example to follow                | Register in                                                                          |
+| :-------------- | :------------------------------- | :----------------------------------------------------------------------------------- |
+| Block behaviour | `block/blocks/dirt_path.rs`      | `block/blocks/mod.rs`, `block/registry.rs`                                           |
+| Block entity    | `block/entities/campfire.rs`     | `block_entity_from_nbt()` in `block/entities/mod.rs`                                 |
+| Item behaviour  | `item/items/bucket.rs`           | `default_registry()` in `item/items/mod.rs`                                          |
+| Mob             | `entity/mob/bat.rs`              | `from_type()` in `entity/type.rs`, spawn rules in `world/spawner/natural_spawner.rs` |
+| AI goal         | `entity/ai/goal/melee_attack.rs` | `add_goal` / `add_target_goal` on `MobEntity`                                        |
+| Command         | `command/commands/time.rs`       | `default_dispatcher()` in `command/commands/mod.rs`                                  |
 
 Things that aren't obvious from the code:
 

@@ -442,7 +442,7 @@ impl JukeboxBlockEntity {
             && world
                 .get_block_entity(&above)
                 .is_some_and(|entity| entity.get_inventory().is_some())
-            && (!block_above.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS)
+            && (!block_above.has_built_in_tag(&tag::Block::MINECRAFT_COPPER_CHESTS)
                 && block_above != &Block::CHEST
                 && block_above != &Block::TRAPPED_CHEST
                 || ChestLikeProperties::from_state_id(state_above).r#type == ChestType::Single)

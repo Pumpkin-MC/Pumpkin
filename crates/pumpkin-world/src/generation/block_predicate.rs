@@ -180,31 +180,25 @@ impl BelowHeightmapBlockPredicate {
 pub struct MatchingFluidsBlockPredicate {
     pub offset: OffsetBlocksBlockPredicate,
     pub fluids: MatchingBlocksWrapper,
+    pub source: Option<bool>,
 }
 
 impl MatchingFluidsBlockPredicate {
     pub fn test<T: GenerationCache>(&self, chunk: &T, pos: &BlockPos) -> bool {
-        let (fluid, _) = self.offset.get_fluid_and_fluid_state(chunk, pos);
-        match &self.fluids {
-            MatchingBlocksWrapper::Single(single_block) => {
-                single_block
-                    .strip_prefix("minecraft:")
-                    .unwrap_or(single_block)
-                    == fluid.name
-            }
-            MatchingBlocksWrapper::Multiple(blocks) => blocks
-                .iter()
-                .any(|s| s.strip_prefix("minecraft:").unwrap_or(s) == fluid.name),
-        }
+        let (fluid, state) = self.offset.get_fluid_and_fluid_state(chunk, pos);
+        self.matches(fluid, &state)
     }
 
     pub fn test_world(&self, world: &dyn BlockAccessor, pos: &BlockPos) -> bool {
-        let block = self.offset.get_block_world(world, pos);
-        let fluid_name = match block.name {
-            "water" | "flowing_water" => "water",
-            "lava" | "flowing_lava" => "lava",
-            _ => "empty",
-        };
+        let (fluid, state) = Fluid::fluid_state_of(self.offset.get_state_world(world, pos).id);
+        self.matches(fluid, &state)
+    }
+
+    fn matches(&self, fluid: &Fluid, state: &FluidState) -> bool {
+        if self.source.is_some_and(|source| source != state.is_source) {
+            return false;
+        }
+        let fluid_name = fluid.name;
         match &self.fluids {
             MatchingBlocksWrapper::Single(single_block) => {
                 single_block

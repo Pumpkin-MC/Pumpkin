@@ -500,3 +500,58 @@ pub(super) async fn test_beacon_payment(test: GameTestContext) -> GameTestResult
         .then_succeed();
     Ok(())
 }
+
+pub(super) async fn test_spawner_egg_and_mining(test: GameTestContext) -> GameTestResult<()> {
+    test.set_dimensions(5, 4, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let pos = BlockPos::new(2, 1, 2);
+    let absolute = test.absolute_pos(&pos);
+    let miner = test
+        .spawn_simulated_player(
+            "SpawnerMiner",
+            Vector3::new(1.5, 1.0, 2.5),
+            GameMode::Survival,
+        )
+        .await?;
+    miner.set_permission_level(PermissionLvl::Four)?;
+    let world = server_world(&test)?;
+    let player = world
+        .get_player_by_id(miner.entity_id())
+        .ok_or_else(|| test.fail("Missing miner"))?;
+
+    test.set_block_default(&pos, &Block::SPAWNER).await?;
+    miner.set_held_item(Hand::Right, ItemStack::new(2, &Item::PIG_SPAWN_EGG))?;
+    miner.use_block(&absolute, Hand::Right)?;
+    let nbt = world
+        .get_block_entity_nbt(&absolute)
+        .ok_or_else(|| test.fail("Missing spawner"))?;
+    test.assert_true(
+        nbt.get_compound("SpawnData")
+            .and_then(|data| data.get_compound("entity"))
+            .and_then(|tag| tag.get_string("id"))
+            == Some("minecraft:pig")
+            && miner.held_item(Hand::Right).item_count == 1,
+        "Using an egg should change the spawner and consume one egg",
+    )?;
+    test.assert_true(
+        player.break_block(&world, &absolute),
+        "Mining without a pickaxe failed",
+    )?;
+    test.assert_entity_not_present("minecraft:experience_orb")
+        .await?;
+
+    test.set_block_default(&pos, &Block::SPAWNER).await?;
+    let mut pickaxe = ItemStack::new(1, &Item::IRON_PICKAXE);
+    pickaxe.add_enchantment(&Enchantment::SILK_TOUCH, 1);
+    miner.set_held_item(Hand::Right, pickaxe)?;
+    test.assert_true(
+        player.break_block(&world, &absolute),
+        "Silk Touch mining failed",
+    )?;
+    test.assert_entity_present("minecraft:experience_orb")
+        .await?;
+    test.assert_item_entity_count("minecraft:spawner", &pos, 1.0, 0)
+        .await?;
+    test.succeed();
+    Ok(())
+}

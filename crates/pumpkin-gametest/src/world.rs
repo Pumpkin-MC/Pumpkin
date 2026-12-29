@@ -1,7 +1,7 @@
 use std::any::Any;
 
 use async_trait::async_trait;
-use pumpkin_data::{BlockStateId, item::Item, item_stack::ItemStack};
+use pumpkin_data::{BlockDirection, BlockStateId, item::Item, item_stack::ItemStack};
 use pumpkin_nbt::NbtCompound;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_util::{GameMode, Hand, PermissionLvl};
@@ -55,7 +55,18 @@ pub trait SimulatedPlayer: Send + Sync {
         hand: Hand,
     ) -> GameTestResult<()>;
 
-    fn use_block(&self, position: &BlockPos, hand: Hand) -> GameTestResult<()>;
+    /// Uses the center of the block's north face.
+    fn use_block(&self, position: &BlockPos, hand: Hand) -> GameTestResult<()> {
+        self.use_block_face(position, BlockDirection::North, hand)
+    }
+
+    /// Uses the center of the given block face.
+    fn use_block_face(
+        &self,
+        position: &BlockPos,
+        face: BlockDirection,
+        hand: Hand,
+    ) -> GameTestResult<()>;
 
     fn break_block(&self, position: &BlockPos) -> GameTestResult<bool>;
 

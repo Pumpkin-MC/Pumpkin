@@ -616,6 +616,7 @@ impl Mob for AxolotlEntity {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::TestWorld;
 
     use pumpkin_data::environment_attribute::Activity;
     use pumpkin_util::math::vector3::Vector3;
@@ -635,8 +636,7 @@ mod tests {
 
     #[tokio::test]
     async fn variant_and_from_bucket_round_trip_through_nbt() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let saved = axolotl(&world);
         saved.set_variant(AxolotlVariant::Gold);
         saved.set_from_bucket(true);

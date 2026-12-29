@@ -17,6 +17,11 @@ impl EndIslandFeature {
         random: &mut RandomGenerator,
         pos: BlockPos,
     ) -> bool {
+        Self::place(chunk, random, pos);
+        true
+    }
+
+    pub fn place<T: GenerationCache>(chunk: &mut T, random: &mut RandomGenerator, pos: BlockPos) {
         let mut size = random.next_bounded_i32(3) as f32 + 4.0;
 
         let mut dy = 0i32;
@@ -37,7 +42,5 @@ impl EndIslandFeature {
             size -= random.next_bounded_i32(2) as f32 + 0.5;
             dy -= 1;
         }
-
-        true
     }
 }

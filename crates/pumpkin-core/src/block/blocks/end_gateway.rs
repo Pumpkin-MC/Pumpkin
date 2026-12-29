@@ -1,5 +1,3 @@
-use crate::plugin::api::events::player::player_teleport::TeleportCause;
-
 use pumpkin_macros::pumpkin_block;
 
 use crate::block::entities::end_gateway::EndGatewayBlockEntity;
@@ -10,15 +8,15 @@ pub struct EndGatewayBlock;
 
 impl BlockBehaviour for EndGatewayBlock {
     fn on_entity_collision(&self, args: OnEntityCollisionArgs<'_>) {
-        let entity = args.entity.get_entity();
-        if entity
-            .portal_cooldown
-            .load(std::sync::atomic::Ordering::Relaxed)
-            > 0
+        if let Some(player) = args.entity.get_player() {
+            player.on_inside_end_portal(args.block);
+        } else if args.entity.get_entity().entity_type
+            == &pumpkin_data::entity::EntityType::ENDER_PEARL
+            && let Some(owner) = args.entity.get_owner_entity()
+            && let Some(player) = owner.get_player()
         {
-            return;
+            player.on_inside_end_portal(args.block);
         }
-
         let Some(block_entity) = args.world.get_block_entity(args.position) else {
             return;
         };
@@ -33,18 +31,13 @@ impl BlockBehaviour for EndGatewayBlock {
             return;
         }
 
-        end_gateway.trigger_cooldown(args.world, *args.position);
-
-        if let Some(destination) = end_gateway.get_portal_position(args.world, *args.position) {
-            let yaw = entity.yaw.load();
-            let pitch = entity.pitch.load();
-            args.entity.teleport_with_cause(
-                destination,
-                Some(yaw),
-                Some(pitch),
-                args.world.clone(),
-                TeleportCause::EndGateway,
-            );
+        if args.entity.get_entity().try_use_portal(
+            args.entity,
+            args.world.clone(),
+            *args.position,
+            crate::world::portal::PortalType::EndGateway,
+        ) {
+            end_gateway.trigger_cooldown(args.world, *args.position);
         }
     }
 

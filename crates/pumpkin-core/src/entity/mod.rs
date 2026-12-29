@@ -12,7 +12,7 @@ use crate::{
     server::Server,
     world::{
         Explosion, World,
-        portal::{NetherPortal, PortalProcessor, PortalType, SourcePortalInfo},
+        portal::{PortalProcessor, PortalType, TeleportTransition},
     },
 };
 use arc_swap::ArcSwap;
@@ -225,6 +225,13 @@ pub const fn equipment_break_status(slot: &EquipmentSlot) -> EntityStatus {
 }
 
 impl dyn EntityBase + '_ {
+    pub(crate) fn is_living_or_vehicle(&self) -> bool {
+        let kind = self.get_entity().entity_type;
+        self.get_living_entity().is_some()
+            || kind.boat.is_some()
+            || vehicle::minecart::is_minecart(kind)
+    }
+
     pub(crate) fn is_client_authoritative(&self) -> bool {
         self.get_entity().entity_type == &EntityType::PLAYER
             || self
@@ -653,6 +660,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if let Some(player) = self.get_player() {
             return player.get_team();
         }
+        self.get_shared_team()
+    }
+
+    /// The team on the server's scoreboard, ignoring any scoreboard a plugin gave the player.
+    fn get_shared_team(&self) -> Option<crate::world::scoreboard::Team> {
         let world = self.get_entity().world.load();
         let scoreboard = world
             .scoreboard
@@ -673,6 +685,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if let Some(player) = self.get_player() {
             return player.get_team_name();
         }
+        self.get_shared_team_name()
+    }
+
+    fn get_shared_team_name(&self) -> Option<String> {
         let world = self.get_entity().world.load();
         let scoreboard = world
             .scoreboard
@@ -1535,32 +1551,33 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             .load()
             .as_ref()
             .clone()
-            .unwrap_or(TextComponent::translate_cross(
-                format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                [],
-            ))
+            .unwrap_or_else(|| self.get_type_name())
+    }
+
+    /// The name of an entity without a custom name.
+    fn get_type_name(&self) -> TextComponent {
+        let key = format!(
+            "entity.minecraft.{}",
+            self.get_entity().entity_type.resource_name
+        );
+        TextComponent::translate_cross(key.clone(), key, [])
     }
 
     fn get_display_name(&self) -> TextComponent {
-        // TODO: team color
+        self.get_display_name_with_team(self.get_team().as_ref())
+    }
+
+    fn get_display_name_with_team(
+        &self,
+        team: Option<&crate::world::scoreboard::Team>,
+    ) -> TextComponent {
         let entity = self.get_entity();
-        let mut name =
-            entity
-                .custom_name
-                .load()
-                .as_ref()
-                .clone()
-                .unwrap_or(TextComponent::translate_cross(
-                    format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                    format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                    [],
-                ));
-        let name_clone = name.clone();
+        let raw_name = self.get_name();
+        let mut name = crate::world::scoreboard::Team::format_member_name(team, raw_name.clone());
         name = name.hover_event(HoverEvent::show_entity(
             entity.entity_uuid.to_string(),
             entity.entity_type.resource_name.into(),
-            Some(name_clone),
+            Some(raw_name),
         ));
         name = name.insertion(entity.entity_uuid.to_string());
         name
@@ -1948,8 +1965,11 @@ pub struct Entity {
     // The passengers that entity has
     pub passengers: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
     pub(crate) tracking_pairing_lock: std::sync::Mutex<()>,
-    /// The vehicle that entity is in
-    pub vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
+    /// The vehicle that entity is in. Write it through `set_vehicle`, which keeps `riding` in step.
+    vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
+    /// Whether `vehicle` is set. Sits with the other flags each tick reads, so an entity without
+    /// a vehicle never loads the cache line of the mutex.
+    riding: AtomicBool,
     /// The entity this entity is attached/leashed to (if any)
     pub leashed_to: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
     // Saving can happen after the weak holder expires. Read this UUID under `leashed_to`.
@@ -2328,6 +2348,7 @@ impl Entity {
             passengers: std::sync::Mutex::new(Vec::new()),
             tracking_pairing_lock: std::sync::Mutex::new(()),
             vehicle: std::sync::Mutex::new(None),
+            riding: AtomicBool::new(false),
             leashed_to: std::sync::Mutex::new(None),
             saved_leash_holder: std::sync::Mutex::new(None),
             delayed_leash: std::sync::Mutex::new(None),
@@ -2854,7 +2875,15 @@ impl Entity {
     }
 
     fn default_portal_cooldown(&self) -> u32 {
-        if self.entity_type == &EntityType::PLAYER {
+        // Entity.getDimensionChangingDelay uses the first passenger's delay for a player.
+        if self.entity_type == &EntityType::PLAYER
+            || self
+                .passengers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .first()
+                .is_some_and(|passenger| passenger.get_player().is_some())
+        {
             10
         } else {
             300
@@ -3668,7 +3697,7 @@ impl Entity {
             let below = self.world.load().get_block(&supporting);
             if (offset <= 0.5 && below.has_tag(&tag::Block::MINECRAFT_FENCES))
                 || below.has_tag(&tag::Block::MINECRAFT_WALLS)
-                || below.has_tag(&tag::Block::MINECRAFT_FENCE_GATES)
+                || below.has_built_in_tag(&tag::Block::MINECRAFT_FENCE_GATES)
             {
                 return supporting;
             }
@@ -4117,11 +4146,9 @@ impl Entity {
 
     /// Vanilla `gameEvent(event)`: at the entity, with itself as the source.
     pub(crate) fn emit_own_game_event(&self, caller: &dyn EntityBase, event: GameEvent) {
-        self.world.load().emit_game_event_with_context(
-            event.name(),
-            self.pos.load(),
-            &crate::world::game_event::GameEventContext::new(Some(caller), None),
-        );
+        self.world
+            .load()
+            .game_event(Some(caller), event, self.pos.load());
     }
 
     pub fn push_out_of_blocks(&self, center_pos: Vector3<f64>) {
@@ -4180,6 +4207,13 @@ impl Entity {
         self.velocity.store(velo);
     }
 
+    fn cancel_gateway(&self) {
+        self.portal_manager
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take_if(|portal| portal.portal_type == PortalType::EndGateway);
+    }
+
     /// Advances the portal timer and, once it completes, teleports the entity and its passengers.
     fn tick_portal(&self, caller: &dyn EntityBase) {
         if self.portal_cooldown.load(Ordering::Relaxed) > 0 {
@@ -4190,6 +4224,10 @@ impl Entity {
         };
         let mut should_remove = false;
         if let Some(portal_processor) = manager_guard.as_mut() {
+            // Keep the accepted use alive across ticks until the world drains its result.
+            if portal_processor.gateway_request.is_some() {
+                return;
+            }
             if portal_processor.process_portal_teleportation(
                 &self.world.load(),
                 caller,
@@ -4201,27 +4239,38 @@ impl Entity {
                 let world_clone = self.world.load_full();
                 let portal_type = portal_processor.portal_type;
                 let dest_world_opt = portal_processor.destination_world.clone();
-                let src_portal = portal_processor.source_portal.clone();
                 let entry_pos = portal_processor.entry_position;
                 let entity_id = self.entity_id;
 
                 if let Some(server) = world_clone.server.upgrade() {
+                    let gateway_request =
+                        (portal_type == PortalType::EndGateway).then(|| Arc::new(()));
+                    portal_processor
+                        .gateway_request
+                        .clone_from(&gateway_request);
                     server.spawn_task(async move {
-                        let Some(entity_arc) = world_clone.get_entity_by_id(entity_id) else {
+                        let entity = world_clone.get_entity_by_id(entity_id);
+                        let Some(entity_arc) = entity.filter(|entity| {
+                            entity.can_use_portal()
+                                && Arc::ptr_eq(&entity.get_entity().world.load(), &world_clone)
+                        }) else {
+                            // A suspended pearl also needs completion on an aborted lookup.
+                            if let Some(request) = gateway_request {
+                                world_clone.queue_portal_teleport(
+                                    entity_id,
+                                    TeleportCause::EndGateway,
+                                    crate::world::portal::PortalDestination::Gateway(request, None),
+                                );
+                            }
                             return;
                         };
-                        if !entity_arc.can_use_portal()
-                            || !Arc::ptr_eq(&entity_arc.get_entity().world.load(), &world_clone)
-                        {
-                            return;
-                        }
                         let transition = portal_type
                             .get_portal_destination(
                                 &world_clone,
                                 dest_world_opt,
                                 entity_arc.as_ref(),
                                 entry_pos,
-                                src_portal.as_ref(),
+                                gateway_request,
                             )
                             .await;
 
@@ -4229,6 +4278,7 @@ impl Entity {
                             let cause = match portal_type {
                                 PortalType::Nether => TeleportCause::NetherPortal,
                                 PortalType::End => TeleportCause::EndPortal,
+                                PortalType::EndGateway => TeleportCause::EndGateway,
                             };
                             world_clone.queue_portal_teleport(entity_id, cause, transition);
                         }
@@ -4243,6 +4293,39 @@ impl Entity {
         }
     }
 
+    fn prepare_end_platform(&self, world: &Arc<World>, position: Vector3<f64>) -> bool {
+        // A plugin can protect part of the platform without blocking the landing.
+        crate::world::portal::end::EndPortal::create_platform(world)
+            || world.no_block_collision(
+                self.current_bounding_box(position, &self.entity_dimension.load()),
+            )
+    }
+
+    /// Vanilla `Entity.canTeleport`: no way out of the End for a player who has not seen the credits.
+    fn can_teleport(entity_arc: &Arc<dyn EntityBase>, from: &World, to: &World) -> bool {
+        if from.dimension != Dimension::THE_END || to.dimension != Dimension::OVERWORLD {
+            return true;
+        }
+        let needs_credits = |passenger: &Arc<dyn EntityBase>| {
+            passenger
+                .get_player()
+                .is_some_and(|player| !player.seen_credits.load(Ordering::Relaxed))
+        };
+        let entity = entity_arc.get_entity();
+        let carries_player = entity
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(needs_credits);
+        let thrown_by_player = entity.entity_type == &EntityType::ENDER_PEARL
+            && entity_arc
+                .get_owner_entity()
+                .as_ref()
+                .is_some_and(needs_credits);
+        !carries_player && !thrown_by_player
+    }
+
     /// Runs a resolved portal transition synchronously on `source_world`'s tick, like
     /// vanilla `handlePortal` -> `teleport`. A non-player changing world takes its
     /// passengers along (`teleportCrossDimension`); a player leaves them behind.
@@ -4250,17 +4333,36 @@ impl Entity {
         source_world: &Arc<World>,
         entity_arc: &Arc<dyn EntityBase>,
         cause: TeleportCause,
-        transition: crate::world::portal::TeleportTransition,
+        transition: TeleportTransition,
     ) {
         if !entity_arc.can_use_portal()
             || !Arc::ptr_eq(&entity_arc.get_entity().world.load(), source_world)
         {
             return;
         }
-        let dest_world = transition.new_world;
-
-        // after the lookup, so passengers don't get the movement during it
+        if !source_world.is_allowed_to_enter_portal(&transition.new_world)
+            || !Self::can_teleport(entity_arc, source_world, &transition.new_world)
+        {
+            return;
+        }
         let entity = entity_arc.get_entity();
+        if cause == TeleportCause::EndPortal
+            && source_world.dimension != Dimension::THE_END
+            && !entity_arc.is_spectator()
+            && !entity.prepare_end_platform(&transition.new_world, transition.position)
+        {
+            return;
+        }
+
+        if let Some(player) = entity_arc.get_player()
+            && !Arc::ptr_eq(source_world, &transition.new_world)
+        {
+            player.schedule_world_teleport(transition, cause, None);
+            return;
+        }
+
+        let dest_world = transition.new_world;
+        // after the lookup, so passengers don't get the movement during it
         let old_yaw = entity.yaw.load();
         let old_pitch = entity.pitch.load();
         let old_pos = entity.pos.load();
@@ -4281,22 +4383,23 @@ impl Entity {
             )
         };
 
-        if let Some(player) = entity_arc.get_player()
+        // Preserve the chosen portal POI through a vehicle's recursive passenger transfer.
+        if let Some(ticket) = transition.portal_ticket
             && !Arc::ptr_eq(source_world, &dest_world)
+            && entity.has_passengers()
+            && entity_arc.is_living_or_vehicle()
         {
-            if let Some(player_arc) = source_world.get_player_by_uuid(player.gameprofile.id) {
-                let destination = crate::world::portal::TeleportTransition {
-                    new_world: dest_world,
-                    yaw,
-                    pitch,
-                    relative_rotation: false,
-                    ..transition
-                };
-                player.spawn_task(async move {
-                    player_arc
-                        .teleport_world_with_vehicle(destination, cause, None)
-                        .await;
-                });
+            let Some(position) = entity.fire_teleport_event(transition.position) else {
+                return;
+            };
+            let mut destination =
+                TeleportTransition::absolute(dest_world.clone(), position, yaw, pitch);
+            destination.portal_ticket = Some(ticket);
+            if entity
+                .transfer_to_world(source_world, &destination, cause, false)
+                .is_some()
+            {
+                dest_world.place_portal_ticket(ticket);
             }
             return;
         }
@@ -4310,6 +4413,18 @@ impl Entity {
         ) else {
             return;
         };
+
+        if matches!(
+            cause,
+            TeleportCause::NetherPortal | TeleportCause::EndPortal | TeleportCause::EndGateway
+        ) && entity_arc.get_player().is_none()
+        {
+            dest_world.place_portal_ticket(
+                transition
+                    .portal_ticket
+                    .unwrap_or_else(|| BlockPos::floored_v(position)),
+            );
+        }
 
         // Vanilla `teleportSameDimension`. A player's riders stay seated and follow it,
         // as vanilla `ServerPlayer.teleport` leaves them be.
@@ -4373,9 +4488,15 @@ impl Entity {
         }
     }
 
-    pub fn try_use_portal(&self, caller: &dyn EntityBase, portal_world: Arc<World>, pos: BlockPos) {
+    pub fn try_use_portal(
+        &self,
+        caller: &dyn EntityBase,
+        portal_world: Arc<World>,
+        pos: BlockPos,
+        portal_type: PortalType,
+    ) -> bool {
         if !caller.can_use_portal() {
-            return;
+            return false;
         }
         let mut portal_event =
             crate::plugin::api::events::entity::entity_portal::EntityPortalEvent::new(
@@ -4386,96 +4507,54 @@ impl Entity {
             portal_event = server.plugin_manager.fire_blocking(&server, portal_event);
         }
         if portal_event.cancelled {
-            return;
+            return false;
         }
 
         // Vanilla `EndPortalBlock.entityInside`: the End's exit portal rolls the
         // credits for a player who has not seen them, before any cooldown. A Nether
         // portal in the End does not.
-        // TODO: such a Nether portal also gets `PortalType::End` below; vanilla
-        // `NetherPortalBlock.getPortalDestination` sends it to the Nether.
         let world = self.world.load();
         if world.dimension == Dimension::THE_END
-            && portal_world.dimension != Dimension::THE_END
-            && world.get_block(&pos) == &pumpkin_data::Block::END_PORTAL
+            && portal_type == PortalType::End
             && let Some(player) = caller.get_player()
             && let Some(player) = self.world.load().get_player_by_uuid(player.gameprofile.id)
             && player.start_end_credits()
         {
-            return;
+            return true;
         }
 
         if self.portal_cooldown.load(Ordering::Relaxed) > 0 {
             self.portal_cooldown
                 .store(self.default_portal_cooldown(), Ordering::Relaxed);
-            return;
+            return true;
         }
 
         let Some(server) = portal_world.server.upgrade() else {
-            return;
+            return false;
         };
 
         if (portal_world.dimension == Dimension::THE_NETHER && !server.basic_config.allow_nether)
             || (portal_world.dimension == Dimension::THE_END && !server.basic_config.allow_end)
         {
-            return;
+            return false;
         }
 
         let mut manager = self
             .portal_manager
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let world = self.world.load();
-        if manager.is_none() {
-            let portal_type = if portal_world.dimension == Dimension::THE_END
-                || self.world.load().dimension == Dimension::THE_END
-            {
-                PortalType::End
-            } else {
-                PortalType::Nether
-            };
-
-            let mut new_manager = PortalProcessor::new(portal_type, pos, portal_world);
-
-            let (block, state) = world.get_block_and_state(&pos);
-            let source_axis = (block == &pumpkin_data::Block::NETHER_PORTAL).then(|| {
-                let props = <pumpkin_data::block_properties::NetherPortalLikeProperties as pumpkin_data::block_properties::BlockProperties>::from_state_id(state.id, block);
-                props.axis
-            });
-
-            if let Some(axis) = source_axis
-                && let Some(portal) = NetherPortal::get_on_axis(&world, &pos, axis)
-                && portal.was_already_valid()
-            {
-                new_manager.set_source_portal(SourcePortalInfo {
-                    lower_corner: portal.lower_corner(),
-                    axis: portal.axis(),
-                    width: portal.width(),
-                    height: portal.height(),
-                });
+        if manager.as_ref().is_none_or(|current| {
+            current.portal_type != portal_type || current.gateway_request.is_some()
+        }) {
+            *manager = Some(PortalProcessor::new(portal_type, pos, portal_world));
+        } else if let Some(current) = manager.as_mut() {
+            if current.inside_portal_this_tick {
+                return true;
             }
-
-            *manager = Some(new_manager);
-        } else if let Some(manager) = manager.as_mut() {
-            manager.entry_position = pos;
-            manager.inside_portal_this_tick = true;
-            if manager.source_portal.is_none() {
-                let (block, state) = world.get_block_and_state(&pos);
-                if block == &pumpkin_data::Block::NETHER_PORTAL {
-                    let props = <pumpkin_data::block_properties::NetherPortalLikeProperties as pumpkin_data::block_properties::BlockProperties>::from_state_id(state.id, block);
-                    if let Some(portal) = NetherPortal::get_on_axis(&world, &pos, props.axis)
-                        && portal.was_already_valid()
-                    {
-                        manager.set_source_portal(SourcePortalInfo {
-                            lower_corner: portal.lower_corner(),
-                            axis: portal.axis(),
-                            width: portal.width(),
-                            height: portal.height(),
-                        });
-                    }
-                }
-            }
+            current.entry_position = pos;
+            current.inside_portal_this_tick = true;
         }
+        true
     }
 
     /// Extinguishes this entity.
@@ -4860,14 +4939,18 @@ impl Entity {
         }
     }
 
-    pub fn get_rotation_16(&self) -> u8 {
-        let adjusted_yaw = self.yaw.load().rem_euclid(360.0);
+    fn rotation_segment(yaw: f32) -> u8 {
+        // SegmentedAnglePrecision rounds the f32 product toward positive infinity on ties.
+        let turns = yaw * (16.0 / 360.0);
+        ((f64::from(turns) + 0.5).floor() as i32 & 15) as u8
+    }
 
-        ((adjusted_yaw / 22.5).round() as u8) % 16
+    pub fn get_rotation_16(&self) -> u8 {
+        Self::rotation_segment(self.yaw.load())
     }
 
     pub fn get_flipped_rotation_16(&self) -> u8 {
-        (self.get_rotation_16() + 8) % 16
+        Self::rotation_segment(self.yaw.load() + 180.0)
     }
 
     pub fn get_facing(&self) -> Facing {
@@ -4900,10 +4983,11 @@ impl Entity {
         let pitch = self.pitch.load().to_radians();
         let yaw = -self.yaw.load().to_radians();
 
-        let sin_p = pitch.sin();
-        let cos_p = pitch.cos();
-        let sin_y = yaw.sin();
-        let cos_y = yaw.cos();
+        // Direction.orderedByNearest uses the vanilla table, including exact cardinal zeros.
+        let sin_p = pumpkin_util::math::sin(pitch);
+        let cos_p = pumpkin_util::math::cos(pitch);
+        let sin_y = pumpkin_util::math::sin(yaw);
+        let cos_y = pumpkin_util::math::cos(yaw);
 
         let east_west = if sin_y > 0.0 {
             Facing::East
@@ -5557,11 +5641,19 @@ impl Entity {
     ) -> Option<Teleported> {
         let current_world = self.world.load_full();
         if !Arc::ptr_eq(&current_world, world) {
+            let transition = TeleportTransition::absolute(world.clone(), position, yaw, pitch);
             return self
-                .transfer_to_world(&current_world, world, position, yaw, pitch, cause, false)
+                .transfer_to_world(&current_world, &transition, cause, false)
                 .map(Teleported::ToWorld);
         }
 
+        if cause == TeleportCause::EndGateway && self.entity_type == &EntityType::ENDER_PEARL {
+            self.set_velocity(Vector3::default());
+        } else if cause == TeleportCause::NetherPortal {
+            self.velocity
+                .store(self.nether_portal_velocity(self.known_movement(), yaw));
+        }
+        self.cancel_gateway();
         self.apply_teleport_transform(position, yaw, pitch);
         // Vanilla `ClientboundEntityPositionSyncPacket.of`: the tracking position, which
         // for a hanging entity is its block.
@@ -5583,6 +5675,13 @@ impl Entity {
             ),
         );
         Some(Teleported::WithinWorld)
+    }
+
+    // PositionMoveRotation.calculateAbsolute rotates the incoming motion by old yaw minus new.
+    fn nether_portal_velocity(&self, movement: Vector3<f64>, yaw: Option<f32>) -> Vector3<f64> {
+        yaw.map_or(movement, |yaw| {
+            y_rot(movement, (self.yaw.load() - yaw).to_radians())
+        })
     }
 
     fn apply_teleport_transform(
@@ -5619,17 +5718,22 @@ impl Entity {
     /// Vanilla `Entity.teleportCrossDimension`: clones this non-player entity into `dest_world`
     /// from NBT, marks the old instance removed with `RemovalReason::ChangedDimension`, and
     /// recursively transfers any passengers.
-    #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
+    #[expect(clippy::too_many_lines)]
     fn transfer_to_world(
         &self,
         source_world: &Arc<World>,
-        dest_world: &Arc<World>,
-        position: Vector3<f64>,
-        yaw: Option<f32>,
-        pitch: Option<f32>,
+        transition: &TeleportTransition,
         cause: TeleportCause,
         as_passenger: bool,
     ) -> Option<Arc<dyn EntityBase>> {
+        let TeleportTransition {
+            new_world: ref dest_world,
+            position,
+            yaw,
+            pitch,
+            portal_ticket,
+            ..
+        } = *transition;
         if self.is_removed()
             || self.entity_type == &EntityType::PLAYER
             || self.entity_type == &EntityType::ENDER_DRAGON
@@ -5749,50 +5853,52 @@ impl Entity {
         let mut player_passengers = Vec::new();
         for passenger in old_passengers {
             let passenger_entity = passenger.get_entity();
-            let passenger_position = position + (passenger_entity.pos.load() - old_position);
-            let passenger_yaw = yaw_delta.map(|delta| passenger_entity.yaw.load() + delta);
-            let passenger_pitch = pitch_delta.map(|delta| passenger_entity.pitch.load() + delta);
+            let mut destination = TeleportTransition::absolute(
+                dest_world.clone(),
+                position + (passenger_entity.pos.load() - old_position),
+                yaw_delta.map(|delta| passenger_entity.yaw.load() + delta),
+                pitch_delta.map(|delta| passenger_entity.pitch.load() + delta),
+            );
+            destination.portal_ticket = portal_ticket;
             if passenger.get_player().is_some() {
-                player_passengers.push((
-                    passenger,
-                    passenger_position,
-                    passenger_yaw,
-                    passenger_pitch,
-                ));
-            } else if let Some(passenger_position) =
-                // A passenger a plugin keeps back stays in `source_world`, unlinked.
-                passenger_entity.fire_teleport_event(passenger_position)
-                && let Some(new_passenger) = passenger_entity.transfer_to_world(
-                    source_world,
-                    dest_world,
-                    passenger_position,
-                    passenger_yaw,
-                    passenger_pitch,
-                    cause,
-                    true,
-                )
-            {
-                new_passengers.push(new_passenger);
+                if cause == TeleportCause::NetherPortal {
+                    destination.relative_rotation = true;
+                    destination.yaw = yaw_delta;
+                    destination.pitch = pitch_delta;
+                }
+                player_passengers.push((passenger, destination));
+                continue;
+            }
+            // A passenger a plugin keeps back stays in the source world, unlinked.
+            if let Some(position) = passenger_entity.fire_teleport_event(destination.position) {
+                destination.position = position;
+                if let Some(new_passenger) =
+                    passenger_entity.transfer_to_world(source_world, &destination, cause, true)
+                {
+                    new_passengers.push(new_passenger);
+                }
             }
         }
 
+        let transfer_players = |vehicle_id| {
+            for (passenger, destination) in player_passengers {
+                if let Some(player) = passenger.get_player() {
+                    player.schedule_world_teleport(destination, cause, vehicle_id);
+                }
+            }
+        };
         let Some(new_entity) =
             crate::entity::r#type::load_static_entity_from_nbt(&nbt, position, dest_world)
         else {
-            // A player leaves its own passengers behind (vanilla `ServerPlayer.teleport`).
-            for (passenger, passenger_position, passenger_yaw, passenger_pitch) in player_passengers
-            {
-                passenger.teleport_with_cause(
-                    passenger_position,
-                    passenger_yaw,
-                    passenger_pitch,
-                    dest_world.clone(),
-                    cause,
-                );
-            }
+            transfer_players(None);
             return None;
         };
         let new_base = new_entity.get_entity();
+        if cause == TeleportCause::NetherPortal {
+            new_base
+                .velocity
+                .store(self.nether_portal_velocity(old_arc.known_movement(), yaw));
+        }
         new_base.apply_teleport_transform(position, yaw, pitch);
         new_base.last_pos.store(position);
         match new_entity.get_mob() {
@@ -5803,26 +5909,7 @@ impl Entity {
             new_base.add_passenger_silently(new_entity.clone(), new_passenger);
         }
         let added = dest_world.add_entity_silent(new_entity.clone());
-        for (passenger, passenger_position, passenger_yaw, passenger_pitch) in player_passengers {
-            if added && let Some(player) = passenger.get_player() {
-                player.teleport_world_and_mount(
-                    dest_world.clone(),
-                    passenger_position,
-                    passenger_yaw,
-                    passenger_pitch,
-                    cause,
-                    new_base.entity_id,
-                );
-            } else {
-                passenger.teleport_with_cause(
-                    passenger_position,
-                    passenger_yaw,
-                    passenger_pitch,
-                    dest_world.clone(),
-                    cause,
-                );
-            }
-        }
+        transfer_players(added.then_some(new_base.entity_id));
         added.then_some(new_entity)
     }
 
@@ -6753,15 +6840,33 @@ impl Entity {
             .any(|passenger| passenger.get_entity().entity_id == id)
     }
 
-    pub fn has_vehicle(&self) -> bool {
-        self.vehicle
+    /// Replaces the vehicle and returns the previous one.
+    pub(crate) fn set_vehicle(
+        &self,
+        vehicle: Option<Weak<dyn EntityBase>>,
+    ) -> Option<Weak<dyn EntityBase>> {
+        let mut current = self
+            .vehicle
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|v| v.strong_count() > 0)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.riding.store(vehicle.is_some(), Ordering::Release);
+        std::mem::replace(&mut *current, vehicle)
+    }
+
+    pub fn has_vehicle(&self) -> bool {
+        self.riding.load(Ordering::Acquire)
+            && self
+                .vehicle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|v| v.strong_count() > 0)
     }
 
     pub fn get_vehicle(&self) -> Option<Arc<dyn EntityBase>> {
+        if !self.riding.load(Ordering::Acquire) {
+            return None;
+        }
         self.vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -6930,10 +7035,7 @@ impl Entity {
         }
 
         passenger.on_started_riding();
-        *passenger_entity
-            .vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
+        passenger_entity.set_vehicle(Some(Arc::downgrade(&vehicle)));
 
         if let Some(player) = passenger.get_player() {
             let other_passenger_type = passengers
@@ -7032,6 +7134,11 @@ impl Entity {
         );
 
         vehicle.on_passenger_added(passenger.as_ref(), is_first_passenger);
+        world.game_event(
+            Some(passenger.as_ref()),
+            GameEvent::EntityMount,
+            vehicle_entity.pos.load(),
+        );
         true
     }
 
@@ -7054,10 +7161,7 @@ impl Entity {
                 .remove_passenger_sync(passenger_entity.entity_id);
         }
         passenger.on_started_riding();
-        *passenger_entity
-            .vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
+        passenger_entity.set_vehicle(Some(Arc::downgrade(&vehicle)));
         let mut passengers = self
             .passengers
             .lock()
@@ -7104,11 +7208,7 @@ impl Entity {
             .position(|passenger| passenger.get_entity().entity_id == passenger_id)
             .map(|index| {
                 let passenger = passengers.remove(index);
-                *passenger
-                    .get_entity()
-                    .vehicle
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                passenger.get_entity().set_vehicle(None);
                 passenger
             });
         let is_last_passenger = passengers.is_empty();
@@ -7186,12 +7286,7 @@ impl Entity {
                 .position(|p| p.get_entity().entity_id == passenger_id)
                 .map(|idx| {
                     let passenger = passengers.remove(idx);
-                    let vehicle = passenger
-                        .get_entity()
-                        .vehicle
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take();
+                    let vehicle = passenger.get_entity().set_vehicle(None);
                     (passenger, vehicle)
                 });
             let is_last_passenger = passengers.is_empty();
@@ -7228,7 +7323,12 @@ impl Entity {
 
             // Vanilla: ridingCooldown = 60 (prevents immediate re-mount)
             passenger_entity.riding_cooldown.store(60, Relaxed);
-            // TODO: world.emitGameEvent(passenger, GameEvent.ENTITY_DISMOUNT, vehicle.pos)
+            let world = self.world.load();
+            world.game_event(
+                Some(passenger.as_ref()),
+                GameEvent::EntityDismount,
+                self.pos.load(),
+            );
 
             passenger_entity
                 .bedrock_flags
@@ -7241,7 +7341,6 @@ impl Entity {
             passenger_entity.send_bedrock_actor_data(&rider_meta);
 
             // Send CSetPassengers directly to the dismounting player before broadcasting it.
-            let world = self.world.load();
             let passengers_packet = CSetPassengers::new(VarInt(self.entity_id), &passenger_ids);
             let be_unlink = pumpkin_protocol::bedrock::client::CSetActorLink {
                 link: pumpkin_protocol::bedrock::client::common::ActorLink {
@@ -7891,6 +7990,14 @@ fn interact_with_shears(
 mod tests {
     use super::*;
 
+    #[test]
+    fn rotation_segment_rounds_before_wrapping_negative_yaw() {
+        assert_eq!(Entity::rotation_segment(-11.250_01), 15);
+        assert_eq!(Entity::rotation_segment(-11.25), 0);
+        assert_eq!(Entity::rotation_segment(11.249_999), 0);
+        assert_eq!(Entity::rotation_segment(11.25), 1);
+    }
+
     #[tokio::test]
     async fn concurrent_leash_shearing_drops_one_lead_per_connection()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -8403,7 +8510,8 @@ mod cross_dimension_teleport_tests {
 
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::entity::EntityType;
-    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_data::game_rules::{GameRule, GameRuleValue};
+    use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
     use uuid::Uuid;
 
     use super::{Entity, RemovalReason};
@@ -8575,6 +8683,7 @@ mod cross_dimension_teleport_tests {
                 pitch: None,
                 relative_rotation: true,
                 missing_respawn_block: false,
+                portal_ticket: None,
             },
         );
 
@@ -8585,6 +8694,52 @@ mod cross_dimension_teleport_tests {
         assert!(passenger.get_entity().has_vehicle());
 
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn entering_the_nether_needs_the_gamerule_and_keeps_the_exit_loaded() -> TestResult {
+        let overworld_dir = tempfile::tempdir()?;
+        let nether_dir = tempfile::tempdir()?;
+        let overworld = world_in_dimension(&overworld_dir, Dimension::OVERWORLD.clone());
+        let nether = world_in_dimension(&nether_dir, Dimension::THE_NETHER.clone());
+
+        let start = Vector3::new(0.5, 64.0, 0.5);
+        let exit = BlockPos::new(200, 64, 0);
+        let cow = from_type(&EntityType::COW, start, &overworld, Uuid::new_v4());
+        assert!(overworld.add_entity_silent(cow.clone()));
+        cow.get_entity()
+            .velocity
+            .store(Vector3::new(0.0, 0.25, 0.5));
+        let enter = |allowed: bool| {
+            overworld.set_game_rule(
+                &GameRule::AllowEnteringNetherUsingPortals,
+                GameRuleValue::Bool(allowed),
+            );
+            let mut transition =
+                TeleportTransition::absolute(nether.clone(), start, Some(90.0), None);
+            transition.relative_rotation = true;
+            transition.portal_ticket = Some(exit);
+            Entity::complete_portal_teleport(
+                &overworld,
+                &cow,
+                TeleportCause::NetherPortal,
+                transition,
+            );
+        };
+
+        enter(false);
+        assert!(nether.entities.load().is_empty());
+        assert!(!nether.has_portal_ticket(exit.chunk_position()));
+
+        enter(true);
+        assert_eq!(nether.entities.load().len(), 1);
+        assert!(nether.has_portal_ticket(exit.chunk_position()));
+        let movement = nether.entities.load()[0].get_entity().velocity.load();
+        assert!((movement - Vector3::new(-0.5, 0.25, 0.0)).length() < 1.0e-6);
+
+        overworld.level.shutdown().await;
+        nether.level.shutdown().await;
         Ok(())
     }
 

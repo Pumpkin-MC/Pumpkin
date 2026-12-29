@@ -216,6 +216,14 @@ pub(super) fn generate(
     seed: i64,
     params: &LootContextParameters<'_>,
 ) -> Vec<ItemStack> {
+    generate_with_random(table, &mut Xoroshiro::from_seed(seed as u64), params)
+}
+
+pub(super) fn generate_with_random(
+    table: Table<'_>,
+    rng: &mut impl RandomImpl,
+    params: &LootContextParameters<'_>,
+) -> Vec<ItemStack> {
     let has_silk_touch = params
         .tool
         .as_ref()
@@ -226,7 +234,7 @@ pub(super) fn generate(
         .is_some_and(|tool| tool.item == &Item::SHEARS);
     let mut generator = Generator {
         params,
-        rng: Xoroshiro::from_seed(seed as u64),
+        rng,
         visited: HashSet::new(),
         has_silk_touch,
         has_shears,
@@ -254,9 +262,9 @@ pub(super) fn generate(
     result
 }
 
-struct Generator<'a, 'b> {
+struct Generator<'a, 'b, R> {
     params: &'a LootContextParameters<'b>,
-    rng: Xoroshiro,
+    rng: &'a mut R,
     visited: HashSet<*const ()>,
     has_silk_touch: bool,
     has_shears: bool,
@@ -271,7 +279,7 @@ fn chain<'a>(functions: Functions<'a>, outer: &[Functions<'a>]) -> Vec<Functions
     chain
 }
 
-impl Generator<'_, '_> {
+impl<R: RandomImpl> Generator<'_, '_, R> {
     fn test(&mut self, condition: Condition<'_>) -> bool {
         match condition {
             Condition::Static(condition) => check_condition(
@@ -279,14 +287,14 @@ impl Generator<'_, '_> {
                 self.has_silk_touch,
                 self.has_shears,
                 self.params,
-                &mut self.rng,
+                self.rng,
             ),
             Condition::Dynamic(condition) => check_dynamic_condition(
                 condition,
                 self.has_silk_touch,
                 self.has_shears,
                 self.params,
-                &mut self.rng,
+                self.rng,
             ),
         }
     }
@@ -420,7 +428,7 @@ impl Generator<'_, '_> {
             return result;
         }
         if let Kind::Tag(name, true) = entry.kind() {
-            for name in Item::get_tag_values(name).unwrap_or_default() {
+            for name in Item::get_tag_values(name).unwrap_or_default().iter() {
                 if let Some(item) = Item::from_registry_key(name.trim_start_matches("minecraft:")) {
                     output.push(Candidate {
                         entry,
@@ -505,7 +513,7 @@ impl Generator<'_, '_> {
                 }
             }
             Kind::Tag(name, _) => {
-                for name in Item::get_tag_values(name).unwrap_or_default() {
+                for name in Item::get_tag_values(name).unwrap_or_default().iter() {
                     if let Some(item) =
                         Item::from_registry_key(name.trim_start_matches("minecraft:"))
                     {
@@ -568,7 +576,7 @@ impl Generator<'_, '_> {
                             formula,
                             enchantment
                                 .map_or(0, |name| super::tool_enchantment_level(self.params, name)),
-                            &mut self.rng,
+                            self.rng,
                         );
                     }
                     LootFunctionKind::EnchantedCountIncrease { count, limit } => {
@@ -770,15 +778,15 @@ impl Generator<'_, '_> {
                                 };
                                 tag::get_tag_values(RegistryKey::Instrument, &tag_key)
                                     .filter(|vals| !vals.is_empty())
-                                    .map(|vals| {
+                                    .and_then(|vals| {
                                         let idx =
                                             self.rng.next_bounded_i32(vals.len() as i32) as usize;
-                                        let name = vals[idx];
-                                        if name.contains(':') {
+                                        let name = vals.get(idx)?;
+                                        Some(if name.contains(':') {
                                             name.to_string()
                                         } else {
                                             format!("minecraft:{name}")
-                                        }
+                                        })
                                     })
                             },
                         );
@@ -889,7 +897,7 @@ impl Generator<'_, '_> {
                         }
                         let enc =
                             candidates[self.rng.next_bounded_i32(candidates.len() as i32) as usize];
-                        let level = 1 + self.rng.next_bounded_i32(enc.max_level.max(1));
+                        let level = self.between(1, enc.max_level);
                         apply_loot_enchantment(&mut stack, enc, level, false);
                     }
                     LootFunctionKind::EnchantWithLevels { levels, options } => {
@@ -916,7 +924,7 @@ impl Generator<'_, '_> {
                         let mut available: Vec<(&'static pumpkin_data::Enchantment, i32)> =
                             resolve_enchantment_options(&options)
                                 .into_iter()
-                                .filter(|enc| is_book || enc.can_enchant(stack.item))
+                                .filter(|enc| is_book || enc.is_primary_item(stack.item))
                                 .filter_map(|enc| {
                                     (1..=enc.max_level)
                                         .rev()
@@ -1006,7 +1014,7 @@ fn resolve_enchantment_options(
                 format!("minecraft:{raw_tag}")
             };
             if let Some(names) = tag::get_tag_values(RegistryKey::Enchantment, &tag_key) {
-                for name in names {
+                for name in names.iter() {
                     if let Some(enc) = Enchantment::from_name(name) {
                         result.push(enc);
                     }

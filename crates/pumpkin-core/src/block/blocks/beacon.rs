@@ -75,6 +75,7 @@ impl BlockBehaviour for BeaconBlock {
 mod tests {
     use super::*;
     use crate::entity::{EntityBase, ai::test_support};
+    use crate::test_support::TestServer;
     use pumpkin_command::{snbt::SnbtParser, string_reader::StringReader};
     use pumpkin_data::{Block, dimension::Dimension, item_stack::ItemStack};
     use pumpkin_util::math::position::BlockPos;
@@ -83,8 +84,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn beacon_lock_checks_the_held_key_before_opening()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Key")?;
         let pos = BlockPos::new(8, 64, 8);
