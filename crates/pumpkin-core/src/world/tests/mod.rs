@@ -6117,6 +6117,31 @@ async fn failed_summon_restores_the_original_skull_and_its_plugin_data()
             .get_int("marker")),
         Some(42)
     );
+    world.migrate_pending_block_entities(pos.chunk_position());
+    let reloaded = world.get_live_block_entity(&pos).ok_or("missing skull")?;
+    for mut invalid in [
+        block_record("minecraft:barrel", pos),
+        block_record("minecraft:skull", other),
+    ] {
+        invalid.put_int("ForeignField", 99);
+        chunk
+            .pending_block_entities
+            .lock()
+            .unwrap()
+            .insert(pos, invalid);
+        assert!(!world.clear_summon_blocks(&[(pos, skull), (other, skull)]));
+        let restored = pending_record(&chunk, pos).unwrap();
+        assert_eq!(restored.get_int("ForeignField"), None);
+        assert!(
+            world
+                .get_live_block_entity(&pos)
+                .is_some_and(|live| Arc::ptr_eq(&live, &reloaded))
+        );
+        assert_eq!(
+            world.get_block_entity_custom_data(&pos, "test", "marker"),
+            Some(pumpkin_nbt::tag::NbtTag::Int(42))
+        );
+    }
     world.level.shutdown().await;
     Ok(())
 }
@@ -8425,6 +8450,15 @@ async fn hive_cleanup_unload_during_admission_counts_bee_once()
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ChestReadPoint {
+    Placed,
+    Rebind,
+    Analog,
+    Watched,
+    Lookup,
+    Consumption,
+    Pair,
+    Discovery,
+    Registration,
     Source,
     Batch,
     Initial,
@@ -8454,7 +8488,10 @@ pub(super) fn interrupt_chest_read(point: ChestReadPoint) {
 
 mod template_loot {
     use super::super::block_placer::WorldBlockPlacer;
-    use super::ChestReadPoint::{Batch, Capture, Initial, Publication, Resume, Source, Validation};
+    use super::ChestReadPoint::{
+        Analog, Batch, Capture, Consumption, Discovery, Initial, Lookup, Pair, Placed, Publication,
+        Rebind, Registration, Resume, Source, Validation, Watched,
+    };
     use super::*;
     use crate::plugin::api::events::{EventPriority, world::loot_generate::LootGenerateEvent};
     use pumpkin_world::generation::structure::template::BlockPlacer;
@@ -8468,6 +8505,7 @@ mod template_loot {
         } else {
             placer.place_without_data(&pos.0, state);
         }
+        interrupt_chest_read(Placed);
         placer.finalize();
     }
 
@@ -8586,6 +8624,561 @@ mod template_loot {
         CHEST_INTERRUPTION.with_borrow_mut(|hooks| hooks.push((point, Box::new(hook))));
     }
 
+    use crate::block::entities::{barrel::BarrelBlockEntity, comparator::ComparatorBlockEntity};
+
+    struct DetachReader {
+        reader: BlockPos,
+        barrel: Option<BlockPos>,
+        source: Option<Arc<ChunkData>>,
+        lateral: bool,
+        chunk: Arc<ChunkData>,
+        replace: bool,
+        expected_rolls: usize,
+        rolls: AtomicUsize,
+    }
+
+    impl EventRwHandler<LootGenerateEvent> for DetachReader {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut LootGenerateEvent,
+        ) -> BoxFuture<'a, ()> {
+            let world =
+                server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+            let roll = self.rolls.fetch_add(1, Relaxed) + 1;
+            assert!(roll <= self.expected_rolls);
+            event.cancelled = true;
+            if let Some(barrel) = self.barrel {
+                assert!(world.get_live_block_entity(&barrel).is_some());
+            }
+            if let Some(source) = &self.source {
+                let pos = self.reader.east();
+                world.sync_block_entities_to_chunk(source, true);
+                assert!(world.get_live_block_entity(&pos).is_none());
+                if self.replace {
+                    let old = world.get_existing_block_entity(&pos).unwrap();
+                    assert!(world.replace_block_entity_before_updates(&old, packed_chest(pos)));
+                }
+            }
+            assert!(world.get_live_block_entity(&self.reader).is_some());
+            if self.lateral {
+                return Box::pin(std::future::ready(()));
+            }
+            world.sync_block_entities_to_chunk(&self.chunk, true);
+            assert!(world.get_live_block_entity(&self.reader).is_none());
+            if self.replace && roll == self.expected_rolls {
+                let old = world.get_existing_block_entity(&self.reader).unwrap();
+                assert!(world.replace_block_entity_before_updates(
+                    &old,
+                    Arc::new(ComparatorBlockEntity::new(self.reader)),
+                ));
+                if let Some(barrel) = self.barrel {
+                    let old = world.get_existing_block_entity(&barrel).unwrap();
+                    assert!(world.replace_block_entity_before_updates(
+                        &old,
+                        Arc::new(BarrelBlockEntity::new(barrel)),
+                    ));
+                }
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Cleanup {
+        Reader,
+        Batch,
+        Both,
+        Lateral,
+        Analog,
+        Watched,
+        Lookup,
+        Pair,
+        PairReader,
+        EmptyPair,
+        BlockedPair,
+        BlockedRetry,
+        TwoRolls,
+        Consumption,
+    }
+
+    impl Cleanup {
+        fn blocked(self) -> bool {
+            matches!(self, Self::BlockedPair | Self::BlockedRetry)
+        }
+        fn empty(self) -> bool {
+            self.blocked() || self == Self::EmptyPair
+        }
+        fn pair(self) -> bool {
+            self.empty() || matches!(self, Self::TwoRolls | Self::Pair | Self::PairReader)
+        }
+        fn lateral(self) -> bool {
+            self.pair()
+                || matches!(
+                    self,
+                    Self::Analog | Self::Watched | Self::Lookup | Self::Lateral
+                )
+        }
+        fn interruption(self) -> Option<ChestReadPoint> {
+            match self {
+                Self::Analog => Some(Analog),
+                Self::Watched => Some(Watched),
+                Self::Lookup | Self::BlockedPair | Self::BlockedRetry => Some(Lookup),
+                Self::Pair | Self::PairReader | Self::EmptyPair => Some(Pair),
+                Self::Consumption => Some(Consumption),
+                _ => None,
+            }
+        }
+    }
+
+    fn interrupt_reader(
+        cleanup: Cleanup,
+        world: &Arc<super::super::World>,
+        handler: &DetachReader,
+        source: &Arc<ChunkData>,
+    ) {
+        let reader = handler.reader;
+        let pos = BlockPos::new(16, 64, 8);
+        let chunk = &handler.chunk;
+        let replace = handler.replace;
+        let both_packed = cleanup == Cleanup::TwoRolls;
+        let interruption = cleanup.interruption();
+        if let Some(point) = interruption {
+            let other = world.clone();
+            let reader_chunk = matches!(cleanup, Cleanup::PairReader | Cleanup::BlockedRetry);
+            let saved = if reader_chunk {
+                chunk.clone()
+            } else {
+                source.clone()
+            };
+            interrupt_at(point, move || {
+                other.sync_block_entities_to_chunk(&saved, true);
+                let detached = point != Consumption && !reader_chunk;
+                assert_eq!(other.get_live_block_entity(&pos).is_none(), detached);
+                if reader_chunk {
+                    assert!(other.get_live_block_entity(&reader).is_none());
+                    assert!(other.get_live_block_entity(&pos.west()).is_none());
+                }
+                if detached && replace {
+                    other.get_existing_block_entity(&pos).unwrap();
+                }
+                if replace {
+                    pack_chest_for_read(&other, pos);
+                }
+            });
+        }
+        if both_packed {
+            let other = world.clone();
+            let saved = chunk.clone();
+            interrupt_at(Rebind, move || {
+                assert!(other.get_live_block_entity(&reader.north()).is_some());
+                other.sync_block_entities_to_chunk(&saved, true);
+                assert!(other.get_live_block_entity(&reader.north()).is_none());
+            });
+        }
+        if both_packed || cleanup == Cleanup::BlockedRetry {
+            let other = world.clone();
+            let saved = chunk.clone();
+            interrupt_at(Source, move || {
+                other.sync_block_entities_to_chunk(&saved, true);
+                assert!(other.get_live_block_entity(&reader.north()).is_none());
+            });
+        }
+    }
+
+    fn place_reader(
+        cleanup: Cleanup,
+        world: &Arc<super::super::World>,
+        handler: &DetachReader,
+        source: &Arc<ChunkData>,
+    ) {
+        let reader = handler.reader;
+        let pos = BlockPos::new(16, 64, 8);
+        let barrel = handler.barrel;
+        let lateral = cleanup.lateral();
+        let blocked = cleanup.blocked();
+        let empty = cleanup.empty();
+        let both_packed = cleanup == Cleanup::TwoRolls;
+        let mut placer = WorldBlockPlacer::new(world);
+        if lateral {
+            if blocked {
+                world
+                    .write_block_state_if(
+                        &pos.up(),
+                        Block::STONE.default_state.id,
+                        BlockFlags::empty(),
+                        |_| true,
+                    )
+                    .unwrap();
+            }
+            if empty {
+                world
+                    .get_live_block_entity(&pos)
+                    .unwrap()
+                    .get_inventory()
+                    .unwrap()
+                    .set_stack(0, ItemStack::EMPTY.clone());
+            } else {
+                pack_chest_for_read(world, pos);
+            }
+            if both_packed {
+                pack_chest_for_read(world, pos.west());
+            }
+            let side = reader.north();
+            placer.set_block_with_nbt(
+                &side.0,
+                Block::BARREL.default_state,
+                block_record("minecraft:barrel", side),
+            );
+        } else {
+            let mut tag = block_record("minecraft:chest", pos);
+            tag.put_string("LootTable", "minecraft:blocks/dirt".into());
+            placer.set_block_with_nbt(&pos.0, world.get_block_state(&pos), tag);
+        }
+        let mut nbt = block_record("minecraft:comparator", reader);
+        nbt.put_int("OutputSignal", 1);
+        placer.set_block_with_nbt(&reader.0, world.get_block_state(&reader), nbt);
+        assert!(!world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+
+        interrupt_reader(cleanup, world, handler, source);
+        let chunk = handler.chunk.clone();
+        if let Some(barrel) = barrel {
+            placer.set_block_with_nbt(
+                &barrel.0,
+                Block::BARREL.default_state,
+                block_record("minecraft:barrel", barrel),
+            );
+            assert!(!world.is_block_tick_scheduled(&barrel.west(), &Block::COMPARATOR));
+            let other = world.clone();
+            let source = source.clone();
+            interrupt_at(Discovery, move || {
+                other.sync_block_entities_to_chunk(&source, true);
+                assert!(other.get_live_block_entity(&pos).is_none());
+                other.sync_block_entities_to_chunk(&chunk, true);
+                assert!(other.get_live_block_entity(&barrel).is_none());
+                // Leave the reader pending until the direct read captures it.
+                assert!(other.get_live_block_entity(&reader).is_none());
+                assert!(pending_record(&chunk, reader).is_some());
+            });
+        }
+
+        placer.finalize();
+    }
+
+    fn check_reader(
+        cleanup: Cleanup,
+        world: &Arc<super::super::World>,
+        handler: &DetachReader,
+        source: &Arc<ChunkData>,
+    ) {
+        let reader = handler.reader;
+        let pos = BlockPos::new(16, 64, 8);
+        let barrel = handler.barrel;
+        let expected_rolls = handler.expected_rolls;
+        let replace = handler.replace;
+        let chunk = &handler.chunk;
+        let blocked = cleanup.blocked();
+        let both_packed = cleanup == Cleanup::TwoRolls;
+        let interruption = cleanup.interruption();
+        assert!(CHEST_INTERRUPTION.take().is_empty());
+        assert_eq!(
+            handler.rolls.load(Relaxed),
+            expected_rolls,
+            "{cleanup:?} replace={replace}"
+        );
+        if blocked {
+            world
+                .write_block_state_if(
+                    &pos.up(),
+                    Block::AIR.default_state.id,
+                    BlockFlags::empty(),
+                    |_| true,
+                )
+                .unwrap();
+        }
+        if both_packed {
+            for (half, saved) in [(pos, source), (pos.west(), chunk)] {
+                let current = world.get_existing_block_entity(&half).unwrap();
+                assert!(!current.has_loot_table());
+                assert!(current.get_inventory().unwrap().is_empty());
+                assert!(
+                    pending_record(saved, half)
+                        .unwrap()
+                        .get_string("LootTable")
+                        .is_none()
+                );
+            }
+        }
+        if handler.source.is_some() || interruption.is_some() {
+            let current = world.get_existing_block_entity(&pos).unwrap();
+            assert_eq!(current.has_loot_table(), replace);
+            assert!(current.get_inventory().unwrap().is_empty());
+            assert_eq!(
+                pending_record(source, pos)
+                    .unwrap()
+                    .get_string("LootTable")
+                    .is_some(),
+                replace
+            );
+        }
+        world.migrate_pending_block_entities(reader.chunk_position());
+        for target in std::iter::once(reader).chain(barrel.map(|pos| pos.west())) {
+            assert_eq!(
+                world.is_block_tick_scheduled(&target, &Block::COMPARATOR),
+                !replace,
+                "{cleanup:?} replace={replace}"
+            );
+            if !replace {
+                assert!(!tick_comparator(world, &target));
+            }
+        }
+        assert_eq!(
+            handler.rolls.load(Relaxed),
+            expected_rolls,
+            "{cleanup:?} replace={replace}"
+        );
+    }
+
+    async fn exercise_reader(
+        cleanup: Cleanup,
+        replace: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pair = cleanup.pair();
+        let empty = cleanup.empty();
+        let lateral = cleanup.lateral();
+        let both_packed = cleanup == Cleanup::TwoRolls;
+        let interruption = cleanup.interruption();
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let pos = BlockPos::new(16, 64, 8);
+        let reader = if pair { pos.west().west() } else { pos.west() };
+        let source = load_ticking_test_chunk(&world, pos).await;
+        let chunk = load_ticking_test_chunk(&world, reader).await;
+        if pair {
+            pair_reloaded_chest(&world, pos.west())?;
+        } else {
+            world.set_block_state(&pos, Block::CHEST.default_state.id, BlockFlags::NOTIFY_ALL);
+        }
+        add_comparator_reader(&world, reader, HorizontalFacing::East);
+        world
+            .get_block_entity(&pos)
+            .unwrap()
+            .get_inventory()
+            .unwrap()
+            .set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+        assert!(tick_comparator(&world, &reader));
+        let barrel = (cleanup == Cleanup::Batch).then_some(BlockPos::new(8, 64, 8));
+        if let Some(barrel) = barrel {
+            world.set_block_state(
+                &barrel,
+                Block::BARREL.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+            add_comparator_reader(&world, barrel.west(), HorizontalFacing::East);
+            world
+                .get_block_entity(&barrel)
+                .unwrap()
+                .get_inventory()
+                .unwrap()
+                .set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+            assert!(tick_comparator(&world, &barrel.west()));
+        }
+        let expected_rolls = if both_packed {
+            2
+        } else {
+            usize::from(
+                !empty
+                    && (!replace
+                        || !matches!(interruption, Some(Analog | Watched | Lookup | Pair))),
+            )
+        };
+        let handler = Arc::new(DetachReader {
+            expected_rolls,
+            reader,
+            barrel,
+            source: matches!(cleanup, Cleanup::Both | Cleanup::Lateral).then(|| source.clone()),
+            lateral: (lateral && !both_packed) || cleanup == Cleanup::Consumption,
+            chunk: chunk.clone(),
+            replace,
+            rolls: AtomicUsize::new(0),
+        });
+        server
+            .plugin_manager
+            .register_blocking(handler.clone(), EventPriority::Normal, None);
+
+        place_reader(cleanup, &world, &handler, &source);
+        check_reader(cleanup, &world, &handler, &source);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn template_loot_roll_follows_only_a_clean_reader_detach()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (cleanup, replace) in [
+            (Cleanup::Watched, false),
+            (Cleanup::Watched, true),
+            (Cleanup::Lookup, false),
+            (Cleanup::Lookup, true),
+            (Cleanup::Analog, false),
+            (Cleanup::Analog, true),
+            (Cleanup::TwoRolls, false),
+            (Cleanup::TwoRolls, true),
+            (Cleanup::BlockedRetry, false),
+            (Cleanup::BlockedRetry, true),
+            (Cleanup::BlockedPair, false),
+            (Cleanup::BlockedPair, true),
+            (Cleanup::EmptyPair, false),
+            (Cleanup::EmptyPair, true),
+            (Cleanup::PairReader, false),
+            (Cleanup::PairReader, true),
+            (Cleanup::Pair, false),
+            (Cleanup::Pair, true),
+            (Cleanup::Consumption, false),
+            (Cleanup::Consumption, true),
+            (Cleanup::Reader, false),
+            (Cleanup::Reader, true),
+            (Cleanup::Batch, false),
+            (Cleanup::Batch, true),
+            (Cleanup::Both, false),
+            (Cleanup::Both, true),
+            (Cleanup::Lateral, false),
+            (Cleanup::Lateral, true),
+        ] {
+            exercise_reader(cleanup, replace).await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn template_direct_reader_follows_a_clean_barrel_detach()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        for (x, point) in [
+            (8, Placed),
+            (24, Source),
+            (40, Batch),
+            (56, Placed),
+            (72, Source),
+            (88, Source),
+        ] {
+            let pos = BlockPos::new(x, 64, 8);
+            let chunk = load_ticking_test_chunk(&world, pos).await;
+            let state = Block::BARREL.default_state;
+            world.set_block_state(&pos, state.id, BlockFlags::NOTIFY_ALL);
+            let reader = pos.west();
+            add_comparator_reader(&world, reader, HorizontalFacing::East);
+            world
+                .get_block_entity(&pos)
+                .unwrap()
+                .get_inventory()
+                .unwrap()
+                .set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+            assert!(tick_comparator(&world, &reader));
+            assert!(!world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+            let replace = x == 88;
+            if x >= 72 {
+                let other = world.clone();
+                let saved = chunk.clone();
+                interrupt_at(Rebind, move || {
+                    use crate::block::entities::barrel::BarrelBlockEntity;
+                    assert!(other.get_live_block_entity(&pos).is_some());
+                    other.sync_block_entities_to_chunk(&saved, true);
+                    assert!(other.get_live_block_entity(&pos).is_none());
+                    if replace {
+                        let old = other.get_existing_block_entity(&pos).unwrap();
+                        assert!(other.replace_block_entity_before_updates(
+                            &old,
+                            Arc::new(BarrelBlockEntity::new(pos)),
+                        ));
+                    }
+                });
+            }
+            let other = world.clone();
+            interrupt_at(point, move || {
+                other.sync_block_entities_to_chunk(&chunk, true);
+                assert!(other.get_live_block_entity(&pos).is_none());
+            });
+            let mut placer = WorldBlockPlacer::new(&world);
+            placer.set_block_with_nbt(&pos.0, state, block_record("minecraft:barrel", pos));
+            if x == 56 {
+                let mut nbt = block_record("minecraft:comparator", reader);
+                nbt.put_int("OutputSignal", 1);
+                placer.set_block_with_nbt(&reader.0, world.get_block_state(&reader), nbt);
+                assert!(!world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+            }
+            interrupt_chest_read(Placed);
+            placer.finalize();
+            assert!(CHEST_INTERRUPTION.take().is_empty());
+            world.migrate_pending_block_entities(pos.chunk_position());
+            assert_eq!(
+                world.is_block_tick_scheduled(&reader, &Block::COMPARATOR),
+                !replace
+            );
+            if !replace {
+                assert!(!tick_comparator(&world, &reader));
+            }
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    fn interrupt_deferred_read(
+        world: &Arc<super::super::World>,
+        chunk: &Arc<ChunkData>,
+        pos: BlockPos,
+        point: ChestReadPoint,
+        replace: bool,
+    ) {
+        let x = pos.0.x;
+        let resume = point == Resume;
+        let preparing = matches!(point, Placed | Discovery | Registration);
+        let unpublish = x == 296;
+        let before_read = preparing || matches!(point, Source | Batch);
+        let other_world = world.clone();
+        let saved = chunk.clone();
+        if resume {
+            reset(world, pos, true);
+        }
+        if unpublish {
+            let world = world.clone();
+            interrupt_at(Publication, move || assert!(world.level.unloads_held()));
+        }
+        interrupt_at(point, move || {
+            if preparing {
+                assert!(other_world.level.unloads_held());
+            }
+            if unpublish {
+                assert!(other_world.level.unloads_held());
+                return;
+            }
+            if replace {
+                pack_chest_for_read(&other_world, pos.east());
+                if preparing {
+                    other_world.sync_block_entities_to_chunk(&saved, true);
+                }
+            } else {
+                other_world.sync_block_entities_to_chunk(&saved, true);
+                if !resume && !before_read {
+                    other_world.migrate_pending_block_entities(pos.chunk_position());
+                    // A replacement in the previous circuit must not cancel this read.
+                    pack_chest_for_read(&other_world, BlockPos::new(9, 64, 8));
+                }
+            }
+        });
+        if matches!(x, 200 | 216) {
+            // Capture the input from a second generation of live owners.
+            let world = world.clone();
+            let chunk = chunk.clone();
+            interrupt_at(Source, move || {
+                world.sync_block_entities_to_chunk(&chunk, true);
+                world.migrate_pending_block_entities(pos.chunk_position());
+            });
+        }
+    }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn deferred_chest_read_follows_unload_but_not_replacement()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -8607,15 +9200,26 @@ mod template_loot {
             (184, Source, true),
             (200, Batch, false),
             (216, Batch, true),
+            (232, Registration, false),
+            (248, Registration, true),
+            (264, Discovery, false),
+            (280, Discovery, true),
+            (296, Source, false),
+            (312, Placed, false),
+            (328, Placed, true),
         ] {
             let resume = point == Resume;
+            let preparing = matches!(point, Placed | Discovery | Registration);
+            let unpublish = x == 296;
+            let before_read = preparing || matches!(point, Source | Batch);
+            let both_readers = before_read || point == Initial;
             let pos = BlockPos::new(x, 64, 8);
             let chunk = load_ticking_test_chunk(&world, pos).await;
             pair_reloaded_chest(&world, pos)?;
             let reader = pos.east().east();
             add_comparator_reader(&world, reader, HorizontalFacing::West);
             let sibling = pos.east().north();
-            if matches!(point, Source | Batch | Initial) {
+            if both_readers {
                 add_comparator_reader(&world, sibling, HorizontalFacing::South);
             }
             world
@@ -8625,36 +9229,11 @@ mod template_loot {
                 .unwrap()
                 .set_stack(0, ItemStack::new(64, &Item::DIAMOND));
             assert!(tick_comparator(&world, &reader));
-            if matches!(point, Source | Batch | Initial) {
+            if both_readers {
                 assert!(tick_comparator(&world, &sibling));
             }
             pack_chest_for_read(&world, pos.east());
-            let other_world = world.clone();
-            let saved = chunk.clone();
-            if resume {
-                reset(&world, pos, true);
-            }
-            interrupt_at(point, move || {
-                if replace {
-                    pack_chest_for_read(&other_world, pos.east());
-                } else {
-                    other_world.sync_block_entities_to_chunk(&saved, true);
-                    if !resume && !matches!(point, Source | Batch) {
-                        other_world.migrate_pending_block_entities(pos.chunk_position());
-                        // A replacement in the previous circuit must not cancel this read.
-                        pack_chest_for_read(&other_world, BlockPos::new(9, 64, 8));
-                    }
-                }
-            });
-            if matches!(x, 200 | 216) {
-                // Capture the input from a second generation of live owners.
-                let world = world.clone();
-                let chunk = chunk.clone();
-                interrupt_at(Source, move || {
-                    world.sync_block_entities_to_chunk(&chunk, true);
-                    world.migrate_pending_block_entities(pos.chunk_position());
-                });
-            }
+            interrupt_deferred_read(&world, &chunk, pos, point, replace);
             if resume {
                 world.restore_chest_reader(reader);
                 world.migrate_pending_block_entities(pos.chunk_position());
@@ -8662,10 +9241,21 @@ mod template_loot {
                 reset(&world, pos, true);
             }
             assert!(CHEST_INTERRUPTION.take().is_empty());
-            if replace {
+            if replace && !preparing {
                 world.sync_block_entities_to_chunk(&chunk, true);
             }
-            if replace || matches!(point, Source | Batch) {
+            if unpublish {
+                // The scheduler can now unpublish before invoking the save hook.
+                assert!(!world.level.unloads_held());
+                world.level.loaded_chunks.remove(&pos.chunk_position());
+                assert!(world.get_block_state_id_if_loaded(&pos).is_none());
+                world.sync_block_entities_to_chunk(&chunk, true);
+                world
+                    .level
+                    .loaded_chunks
+                    .insert(pos.chunk_position(), chunk);
+            }
+            if replace || before_read {
                 world.migrate_pending_block_entities(pos.chunk_position());
             }
             let pending = world.get_live_block_entity(&pos.east()).unwrap();
@@ -8676,7 +9266,7 @@ mod template_loot {
             for target in [reader, sibling] {
                 assert_eq!(
                     world.is_block_tick_scheduled(&target, &Block::COMPARATOR),
-                    !replace && (target == reader || matches!(point, Source | Batch | Initial)),
+                    !replace && (target == reader || both_readers),
                     "reader {target:?}"
                 );
             }

@@ -288,6 +288,13 @@ struct SkullRecord {
 }
 
 impl SkullRecord {
+    fn matches(nbt: &NbtCompound, pos: BlockPos) -> bool {
+        nbt.get_string("id").and_then(block_entity_path) == Some("skull")
+            && nbt.get_int("x") == Some(pos.0.x)
+            && nbt.get_int("y") == Some(pos.0.y)
+            && nbt.get_int("z") == Some(pos.0.z)
+    }
+
     fn restore(mut self, entity: &dyn BlockEntity) -> (NbtCompound, Option<NbtCompound>) {
         // Preserve foreign fields without reviving optional fields cleared since the last save.
         for key in crate::block::entities::skull::SkullBlockEntity::MODELED_FIELDS
@@ -1589,10 +1596,7 @@ impl World {
                     .as_any()
                     .is::<crate::block::entities::skull::SkullBlockEntity>()
                     && let Some(previous) = pending.get(&pos)
-                    && previous.get_string("id").and_then(block_entity_path) == Some("skull")
-                    && previous.get_int("x") == Some(pos.0.x)
-                    && previous.get_int("y") == Some(pos.0.y)
-                    && previous.get_int("z") == Some(pos.0.z)
+                    && SkullRecord::matches(previous, pos)
                 {
                     for (key, value) in &previous.child_tags {
                         if !crate::block::entities::skull::SkullBlockEntity::MODELED_FIELDS
@@ -1662,7 +1666,9 @@ impl World {
         }
         if remove_from_world {
             if let Some(mut live) = self.block_entities.get_mut(&chunk_pos) {
-                self.deferred_chests().unloading(&live);
+                if self.deferred_chests().defer_cleanup(chunk_pos) {
+                    return;
+                }
                 // A clean unload also makes saved listeners eligible for promotion again.
                 chunk
                     .block_entity_snapshot_revision
@@ -1680,10 +1686,11 @@ impl World {
                     if entity.is_ticking() {
                         self.untrack_ticking_block_entity(chunk_pos, &pos);
                     }
-                    detached.push(entity);
+                    detached.push((pos, entity));
                 }
+                self.deferred_chests().unloading(&detached);
                 drop(live);
-                for entity in detached {
+                for (_, entity) in detached {
                     entity.set_removed(self);
                 }
             }
@@ -5240,6 +5247,7 @@ impl World {
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .get(&pos)
+                            .filter(|nbt| SkullRecord::matches(nbt, pos))
                             .cloned()
                             .unwrap_or_default();
                         let custom = self
@@ -7399,18 +7407,24 @@ impl World {
 
     fn refresh_template_comparators(
         &self,
-        entities: impl Iterator<Item = (Arc<dyn BlockEntity>, bool)>,
+        mut entities: Vec<(Arc<dyn BlockEntity>, bool)>,
+        batch: &Arc<()>,
     ) {
-        let entities: Vec<_> = entities.collect();
+        let world = self.registered_world();
+        if world.is_none() && self.server.upgrade().is_some() {
+            return;
+        }
+        #[cfg(test)]
+        tests::interrupt_chest_read(tests::ChestReadPoint::Discovery);
+        entities.retain(|(owner, _)| {
+            self.is_registered_block_entity(owner)
+                || (world.is_some() && self.deferred_chests().detached_source(batch, owner))
+        });
         let tagged: FxHashSet<_> = entities
             .iter()
             .filter(|(_, tag)| *tag)
             .map(|(owner, _)| owner.get_position())
             .collect();
-        let world = self.registered_world();
-        if world.is_none() && self.server.upgrade().is_some() {
-            return;
-        }
         let mut inputs = Vec::new();
         for (entity, has_tag) in entities {
             let pos = entity.get_position();
@@ -7445,7 +7459,7 @@ impl World {
             }
         }
         if let Some(world) = world {
-            block_update::updater::refresh_template_readers(&world, inputs);
+            block_update::updater::refresh_template_readers(&world, inputs, batch);
         }
     }
 

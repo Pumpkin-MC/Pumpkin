@@ -1,6 +1,6 @@
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex};
 
-use pumpkin_data::{BlockState, BlockStateId};
+use pumpkin_data::{Block, BlockState, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::HeightMap;
 use pumpkin_util::math::position::BlockPos;
@@ -30,9 +30,15 @@ impl World {
     }
 }
 
+struct TemplateUpdates<'a> {
+    _unloads: pumpkin_world::level::UnloadHold<'a>,
+    id: Arc<()>,
+    owners: Vec<(Arc<dyn BlockEntity>, bool)>,
+}
+
 pub struct WorldBlockPlacer<'a> {
     world: &'a World,
-    comparator_updates: Vec<(Weak<dyn BlockEntity>, bool)>,
+    comparator_updates: Mutex<Option<TemplateUpdates<'a>>>,
     pub structure_entity_nbts: Vec<(NbtCompound, bool)>,
     pub changed_positions: Vec<(BlockPos, BlockStateId)>,
 }
@@ -42,7 +48,7 @@ impl<'a> WorldBlockPlacer<'a> {
     pub const fn new(world: &'a World) -> Self {
         Self {
             world,
-            comparator_updates: Vec::new(),
+            comparator_updates: Mutex::new(None),
             structure_entity_nbts: Vec::new(),
             changed_positions: Vec::new(),
         }
@@ -61,27 +67,52 @@ impl<'a> WorldBlockPlacer<'a> {
         let block_pos = BlockPos(*pos);
         let tagged = matches!(write, super::BlockEntityWrite::Template(Some(_)));
         let replace = matches!(write, super::BlockEntityWrite::Template(_));
-        if let Some(change) = self.world.write_block_state(
+        // The scheduler unpublishes chunks before the save hook. Keep the
+        // final circuit readable from the first inventory write through finalize.
+        let input = replace && state.id.has_analog_output_signal();
+        let updates = self
+            .comparator_updates
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let batch = if input {
+            Some(updates.get_or_insert_with(|| TemplateUpdates {
+                _unloads: self.world.level.hold_unloads(),
+                id: Arc::new(()),
+                owners: Vec::new(),
+            }))
+        } else if state.id.to_block() == &Block::COMPARATOR {
+            // A reader placed later by this template belongs to the final circuit.
+            updates.as_mut()
+        } else {
+            None
+        };
+        if let Some(batch) = &batch {
+            self.world.deferred_chests().watch(&batch.id, block_pos);
+        }
+        let change = self.world.write_block_state(
             &block_pos,
             state.id,
             BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK,
             write,
             |_, _| true,
-        ) {
+        );
+        if let Some(batch) = batch {
+            self.world.deferred_chests().finish_write(&batch.id);
+            if input
+                && let Some(change) = &change
+                && (tagged || change.previous.to_block_id() == state.id.to_block_id())
+                && let Some(entity) = &change.placed_entity
+            {
+                // Untagged resets of the same inventory also change its signal.
+                batch.owners.push((entity.clone(), tagged));
+            }
+        }
+        if let Some(change) = change {
             let replaced = replace || change.previous.to_block_id() != state.id.to_block_id();
             if replaced && change.previous.to_block().has_block_entity() {
                 self.world.close_container_screens_at(&block_pos);
             }
             if replace && let Some(entity) = change.placed_entity {
-                // Pumpkin also clears an existing inventory on an untagged
-                // structure-block reset. Its readers must see the empty inventory.
-                let reset_inventory = !tagged
-                    && change.previous.to_block_id() == state.id.to_block_id()
-                    && change.previous.has_analog_output_signal();
-                if tagged || reset_inventory {
-                    self.comparator_updates
-                        .push((Arc::downgrade(&entity), tagged));
-                }
                 self.world.broadcast_block_entity(&entity);
             }
             self.changed_positions.push((block_pos, state.id));
@@ -91,13 +122,14 @@ impl<'a> WorldBlockPlacer<'a> {
     pub fn finalize(&self) {
         // StructureTemplate calls setChanged for tagged cells after placement.
         // A callback or a later cell may already have replaced this entity.
-        if !self.comparator_updates.is_empty() {
-            self.world.refresh_template_comparators(
-                self.comparator_updates
-                    .iter()
-                    .filter_map(|(owner, tagged)| Some((owner.upgrade()?, *tagged)))
-                    .filter(|(entity, _)| self.world.is_registered_block_entity(entity)),
-            );
+        let updates = self
+            .comparator_updates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(batch) = updates {
+            self.world
+                .refresh_template_comparators(batch.owners, &batch.id);
         }
         if let Some(world) = self.world.weak_self().and_then(|weak| weak.upgrade()) {
             for (nbt, finalize) in &self.structure_entity_nbts {

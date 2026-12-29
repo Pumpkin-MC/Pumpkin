@@ -10,7 +10,7 @@ use std::sync::{Arc, Weak};
 use arc_swap::ArcSwap;
 
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockStateId};
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_world::world::BlockFlags;
 use tracing::error;
 
@@ -93,7 +93,23 @@ impl ComparatorUpdate {
         block: BlockId,
         owner: ComparatorOwner,
     ) -> Option<Arc<Self>> {
+        Self::begin_if(world, input, read_from, block, owner, |_| true)
+    }
+
+    fn begin_if(
+        world: &Arc<World>,
+        input: BlockPos,
+        read_from: BlockPos,
+        block: BlockId,
+        owner: ComparatorOwner,
+        accepts: impl FnOnce(&Weak<Self>) -> bool,
+    ) -> Option<Arc<Self>> {
         let entry = world.comparator_updates.entry(read_from);
+        if let dashmap::mapref::entry::Entry::Occupied(current) = &entry
+            && !accepts(current.get())
+        {
+            return None;
+        }
         if !Self::matches_owner(world, &input, owner.entity()) {
             return None;
         }
@@ -294,6 +310,9 @@ struct ActiveComparator {
     update: Option<Arc<ComparatorUpdate>>,
     input: Option<BlockPos>,
     chest: Option<ChestRead>,
+    template_batch: Option<Arc<()>>,
+    template_input: Option<AnalogInput>,
+    template_other: Option<BlockPos>,
     ticket: Option<Arc<ChestTicket>>,
     supplemental: bool,
     superseded: bool,
@@ -303,7 +322,25 @@ impl ActiveComparator {
     fn current_state(&self) -> Option<BlockStateId> {
         use crate::block::blocks::redstone::comparator::ComparatorBlock;
         use pumpkin_data::block_properties::ComparatorLikeProperties;
+        if let (Some(id), Some(update), Some(input)) =
+            (&self.template_batch, &self.update, &self.template_input)
+            && self.world.deferred_chests().preparing.iter().any(|batch| {
+                std::ptr::eq(batch.id.as_ptr(), Arc::as_ptr(id))
+                    && batch.invalidated_read(
+                        self.target,
+                        update.input,
+                        input.position,
+                        self.template_other,
+                    )
+            })
+        {
+            return None;
+        }
         if self.superseded
+            || self
+                .template_input
+                .as_ref()
+                .is_some_and(|input| !input.is_current(&self.world, self.target, self.state))
             || self
                 .update
                 .as_ref()
@@ -574,6 +611,7 @@ pub(in crate::world) fn collect_comparator_readers<'a>(
 
 /// A side block can trigger a read of a different inventory. Capture it
 /// before physics or a sibling's loot callback can replace it.
+#[derive(Clone)]
 pub(super) struct AnalogInput {
     position: Option<BlockPos>,
     identity: Option<Arc<ComparatorUpdate>>,
@@ -581,8 +619,22 @@ pub(super) struct AnalogInput {
 
 impl AnalogInput {
     pub(super) fn capture(world: &Arc<World>, target: BlockPos, state: BlockStateId) -> Self {
+        Self::capture_for_batch(world, target, state, None)
+    }
+
+    fn capture_for_batch(
+        world: &Arc<World>,
+        target: BlockPos,
+        state: BlockStateId,
+        batch: Option<&Arc<()>>,
+    ) -> Self {
         use crate::block::blocks::redstone::comparator::ComparatorBlock;
         let position = ComparatorBlock::analog_input(world, target, state);
+        if let Some(id) = batch {
+            world.deferred_chests().watch_reader(id, target, position);
+            #[cfg(test)]
+            crate::world::tests::interrupt_chest_read(crate::world::tests::ChestReadPoint::Watched);
+        }
         let identity = position.and_then(|pos| {
             let block = world.get_block_state_id_if_loaded(&pos)?.to_block().id;
             // Loading a saved inventory during physics must not look like a replacement.
@@ -611,12 +663,20 @@ pub(super) struct ComparatorReader {
 
 impl ComparatorReader {
     fn capture(target: BlockPos, update: Arc<ComparatorUpdate>) -> Option<Arc<Self>> {
+        Self::capture_for_batch(target, update, None)
+    }
+
+    fn capture_for_batch(
+        target: BlockPos,
+        update: Arc<ComparatorUpdate>,
+        batch: Option<&Arc<()>>,
+    ) -> Option<Arc<Self>> {
         let world = &update.world;
         let state = world.get_block_state_id_if_loaded(&target)?;
         if state.to_block() != &Block::COMPARATOR {
             return None;
         }
-        let input = AnalogInput::capture(world, target, state);
+        let input = AnalogInput::capture_for_batch(world, target, state, batch);
         Some(Arc::new(Self {
             target,
             update,
@@ -638,9 +698,11 @@ pub(in crate::world) struct TemplateInput {
     pub(in crate::world) readers: Vec<(BlockPos, bool)>,
 }
 
-pub(in crate::world) fn refresh_template_readers(world: &Arc<World>, inputs: Vec<TemplateInput>) {
-    // Track the whole batch before accepting any source or capturing any
-    // reader. Discover positions without holding the registry mutex.
+pub(in crate::world) fn refresh_template_readers(
+    world: &Arc<World>,
+    inputs: Vec<TemplateInput>,
+    batch: &Arc<()>,
+) {
     let tickets = inputs
         .iter()
         .flat_map(|input| {
@@ -652,8 +714,13 @@ pub(in crate::world) fn refresh_template_readers(world: &Arc<World>, inputs: Vec
             })
         })
         .collect::<Vec<_>>();
-    world.deferred_chests().begin(tickets.iter().flatten());
+    #[cfg(test)]
+    crate::world::tests::interrupt_chest_read(crate::world::tests::ChestReadPoint::Registration);
+    world
+        .deferred_chests()
+        .begin(tickets.iter().flatten(), Some(batch));
     let mut tickets = tickets.into_iter();
+    let mut interrupted = Vec::new();
     let mut accepted = Vec::new();
     for input in inputs {
         let pos = input.entity.get_position();
@@ -676,6 +743,24 @@ pub(in crate::world) fn refresh_template_readers(world: &Arc<World>, inputs: Vec
                 if retry {
                     world.restore_chest_reader(target);
                 }
+            } else {
+                use crate::block::blocks::redstone::comparator::ComparatorBlock;
+                let analog = world
+                    .get_block_state_id_if_loaded(&target)
+                    .filter(|state| state.to_block() == &Block::COMPARATOR)
+                    .and_then(|state| ComparatorBlock::analog_input(world, target, state));
+                interrupted.push(InterruptedRead {
+                    target,
+                    analog: AnalogInput {
+                        position: analog,
+                        identity: None,
+                    },
+                    supplemental,
+                    owner: input.entity.clone(),
+                    block: input.block,
+                    previous: None,
+                    chest: None,
+                });
             }
         }
     }
@@ -684,19 +769,206 @@ pub(in crate::world) fn refresh_template_readers(world: &Arc<World>, inputs: Vec
     let pending = accepted
         .into_iter()
         .map(|(target, update, supplemental, ticket)| {
-            let reader = ComparatorReader::capture(target, update.clone());
-            (reader, update, supplemental, ticket)
+            let reader = ComparatorReader::capture_for_batch(target, update.clone(), Some(batch));
+            #[cfg(test)]
+            crate::world::tests::interrupt_chest_read(crate::world::tests::ChestReadPoint::Analog);
+            (target, reader, update, supplemental, ticket)
         })
         .collect::<Vec<_>>();
     #[cfg(test)]
     crate::world::tests::interrupt_chest_read(crate::world::tests::ChestReadPoint::Batch);
-    for (reader, update, supplemental, ticket) in pending {
-        if let Some(reader) = reader {
-            reader.refresh(supplemental, ticket);
-        } else if let Some(ticket) = ticket {
-            ticket.retry_interrupted_read(&update, None);
+    for (target, reader, update, supplemental, ticket) in pending {
+        if let Some(ticket) = ticket {
+            if let Some(reader) = reader {
+                reader.refresh(supplemental, Some(ticket));
+            } else {
+                ticket.retry_interrupted_read(&update, None);
+            }
+        } else if let Some(read) =
+            InterruptedRead::attempt(batch, target, reader, update, supplemental)
+        {
+            interrupted.push(read);
         }
     }
+    retry_template_reads(world, batch, interrupted);
+}
+
+struct InterruptedRead {
+    target: BlockPos,
+    analog: AnalogInput,
+    supplemental: bool,
+    owner: Arc<dyn BlockEntity>,
+    block: BlockId,
+    previous: Option<Arc<ComparatorUpdate>>,
+    chest: Option<ChestRead>,
+}
+
+impl InterruptedRead {
+    fn attempt(
+        batch: &Arc<()>,
+        target: BlockPos,
+        reader: Option<Arc<ComparatorReader>>,
+        update: Arc<ComparatorUpdate>,
+        supplemental: bool,
+    ) -> Option<Self> {
+        let reader = reader?;
+        let mut chest = None;
+        if reader.refresh_current(supplemental, None, Some(batch), &mut chest) {
+            return None;
+        }
+        Some(Self {
+            target,
+            analog: reader.input.clone(),
+            supplemental,
+            owner: update.owner.entity()?.clone(),
+            block: update.block,
+            previous: Some(update),
+            chest,
+        })
+    }
+
+    fn can_retry(&self, world: &World, batch: &Arc<()>) -> bool {
+        let source = self.owner.get_position();
+        let work = world.deferred_chests();
+        let Some(active) = work
+            .preparing
+            .iter()
+            .find(|active| std::ptr::eq(active.id.as_ptr(), Arc::as_ptr(batch)))
+        else {
+            return false;
+        };
+        if active.invalidated_read(
+            self.target,
+            source,
+            self.analog.position,
+            self.chest.as_ref().and_then(|chest| chest.other_pos),
+        ) {
+            return false;
+        }
+        let detached = |entity: &Arc<dyn BlockEntity>| work.detached_source(batch, entity);
+        if let Some(chest) = &self.chest
+            && (detached(&chest.first)
+                || chest.reader.as_ref().is_some_and(detached)
+                || chest.second.as_ref().is_some_and(detached))
+        {
+            return true;
+        }
+        detached(&self.owner)
+            || self
+                .analog
+                .identity
+                .as_ref()
+                .and_then(|input| input.owner.entity())
+                .is_some_and(detached)
+    }
+}
+
+fn retry_template_reads(
+    world: &Arc<World>,
+    batch: &Arc<()>,
+    mut interrupted: Vec<InterruptedRead>,
+) {
+    // A roll can detach any later reader in the batch, even a barrel.
+    // Each input can lose a rebind and then run one callback per half.
+    // Reserve a final pass to publish the signal after the last callback.
+    for _ in 0..=interrupted.len().saturating_mul(3) {
+        if interrupted.is_empty() {
+            break;
+        }
+        let readers = rebind_template_readers(world, batch, &mut interrupted);
+        for (reader, supplemental) in readers {
+            let update = reader.update.clone();
+            if let Some(read) =
+                InterruptedRead::attempt(batch, reader.target, Some(reader), update, supplemental)
+            {
+                // Rebinding checks the exact detach again. A blocked input
+                // can lose its owner without ever opening the inventory.
+                interrupted.push(read);
+            }
+        }
+    }
+    world.deferred_chests().finish(batch);
+}
+
+// Capture the whole batch before a sibling can run another loot callback.
+fn rebind_template_readers(
+    world: &Arc<World>,
+    batch: &Arc<()>,
+    interrupted: &mut Vec<InterruptedRead>,
+) -> Vec<(Arc<ComparatorReader>, bool)> {
+    enum Rebind {
+        Ready(Arc<ComparatorUpdate>),
+        Detached,
+        Superseded,
+    }
+
+    let mut retries = Vec::new();
+    let mut rebound = rustc_hash::FxHashMap::default();
+    for read in std::mem::take(interrupted) {
+        let pos = read.owner.get_position();
+        if !read.can_retry(world, batch) {
+            continue;
+        }
+        let update = rebound.entry(pos).or_insert_with(|| {
+            let Some(restored) = world.get_existing_block_entity(&pos) else {
+                return Rebind::Superseded;
+            };
+            if !read.can_retry(world, batch) {
+                return Rebind::Superseded;
+            }
+            #[cfg(test)]
+            crate::world::tests::interrupt_chest_read(crate::world::tests::ChestReadPoint::Rebind);
+            let update = ComparatorUpdate::begin_if(
+                world,
+                pos,
+                pos,
+                read.block,
+                ComparatorOwner::Present(restored.clone()),
+                |entry| {
+                    entry.strong_count() == 0
+                        || read
+                            .previous
+                            .as_ref()
+                            .is_some_and(|old| std::ptr::eq(entry.as_ptr(), Arc::as_ptr(old)))
+                },
+            );
+            match update {
+                Some(update) => Rebind::Ready(update),
+                None if world.deferred_chests().detached_source(batch, &restored) => {
+                    Rebind::Detached
+                }
+                None => Rebind::Superseded,
+            }
+        });
+        let update = match update {
+            Rebind::Ready(update) => update,
+            Rebind::Detached => {
+                interrupted.push(read);
+                continue;
+            }
+            Rebind::Superseded => continue,
+        };
+        // A lateral notification has a separate identity for the analog input.
+        // Leave any newer notification in place.
+        if let Some(analog) = read.analog.position
+            && analog != pos
+            && let Some(old) = &read.analog.identity
+            && let Some(owner) = old.owner.entity()
+            && world.deferred_chests().detached_source(batch, owner)
+        {
+            world.comparator_updates.remove_if(&analog, |_, entry| {
+                std::ptr::eq(entry.as_ptr(), Arc::as_ptr(old))
+            });
+        }
+        if let Some(reader) =
+            ComparatorReader::capture_for_batch(read.target, update.clone(), Some(batch))
+            && reader.input.position == read.analog.position
+            && read.can_retry(world, batch)
+        {
+            retries.push((reader, read.supplemental));
+        }
+    }
+    retries
 }
 
 impl ComparatorReader {
@@ -705,14 +977,20 @@ impl ComparatorReader {
         if ticket.is_some() {
             crate::world::tests::interrupt_chest_read(crate::world::tests::ChestReadPoint::Initial);
         }
-        let completed = self.refresh_current(supplemental, ticket.clone());
+        let completed = self.refresh_current(supplemental, ticket.clone(), None, &mut None);
         if !completed && let Some(ticket) = ticket {
             ticket.retry_interrupted_read(&self.update, self.input.identity.as_deref());
         }
         completed
     }
 
-    fn refresh_current(&self, supplemental: bool, ticket: Option<Arc<ChestTicket>>) -> bool {
+    fn refresh_current(
+        &self,
+        supplemental: bool,
+        ticket: Option<Arc<ChestTicket>>,
+        batch: Option<&Arc<()>>,
+        interrupted: &mut Option<ChestRead>,
+    ) -> bool {
         let world = &self.update.world;
         let Some(state) = self.current_state() else {
             return false;
@@ -722,10 +1000,17 @@ impl ComparatorReader {
                 if let Some(active) = &mut stack.active_comparator {
                     active.supplemental = supplemental;
                     active.ticket = ticket;
+                    active.template_batch = batch.cloned();
+                    active.template_input = batch.map(|_| self.input.clone());
                 }
             });
             world.refresh_comparator(&self.target);
-            world.comparator_reader_state(&self.target, state).is_some()
+            let completed = world.comparator_reader_state(&self.target, state).is_some();
+            if !completed {
+                *interrupted = PENDING_UPDATES
+                    .with_borrow_mut(|stack| stack.active_comparator.as_mut()?.chest.take());
+            }
+            completed
         })
     }
 }
@@ -792,8 +1077,72 @@ struct RegisteringChest {
     detached: Vec<(BlockPos, Weak<dyn BlockEntity>)>,
 }
 
+// Entity cleanup can detach owners even while the chunk stays published.
+// Record those detaches without holding the registry mutex during discovery.
+struct PreparingChests {
+    id: Weak<()>,
+    sources: rustc_hash::FxHashSet<BlockPos>,
+    writing: Option<BlockPos>,
+    detached: Vec<(BlockPos, Weak<dyn BlockEntity>)>,
+    invalidated: rustc_hash::FxHashSet<BlockPos>,
+}
+
+impl PreparingChests {
+    // Apply the same replacement boundary before the initial roll and on retry.
+    fn invalidated_read(
+        &self,
+        target: BlockPos,
+        source: BlockPos,
+        input: Option<BlockPos>,
+        other: Option<BlockPos>,
+    ) -> bool {
+        self.invalidated.contains(&target)
+            || self.invalidated.contains(&source)
+            || input.is_some_and(|pos| self.invalidated.contains(&pos))
+            || other.is_some_and(|pos| self.invalidated.contains(&pos))
+    }
+}
+
+#[derive(Default)]
+struct LootConsumption {
+    readers: usize,
+    cleanup_requested: bool,
+}
+
+// Pin the selected owner only across consumption and persistence, never the plugin event.
+pub struct TemplateLootOwner<'a> {
+    world: &'a World,
+    pub(crate) entity: Arc<dyn BlockEntity>,
+}
+
+impl Drop for TemplateLootOwner<'_> {
+    fn drop(&mut self) {
+        let pos = self.entity.get_position().chunk_position();
+        let cleanup = {
+            let mut registry = self.world.deferred_chests();
+            let std::collections::hash_map::Entry::Occupied(mut entry) =
+                registry.consuming.entry(pos)
+            else {
+                return;
+            };
+            entry.get_mut().readers -= 1;
+            if entry.get().readers != 0 {
+                return;
+            }
+            entry.remove().cleanup_requested
+        };
+        if cleanup && !self.world.level.is_chunk_watched(&pos) {
+            self.world.level.read_chunk_sync(&pos, |chunk| {
+                self.world.sync_block_entities_to_chunk(chunk, true);
+            });
+        }
+    }
+}
+
 #[derive(Default)]
 pub(in crate::world) struct DeferredChests {
+    preparing: Vec<PreparingChests>,
+    consuming: rustc_hash::FxHashMap<Vector2<i32>, LootConsumption>,
     pending: rustc_hash::FxHashMap<BlockPos, Arc<ChestTicket>>,
     // Track replacements during owner validation without holding the live
     // map across loot locks. Only an overlapping unload needs a second look.
@@ -801,14 +1150,113 @@ pub(in crate::world) struct DeferredChests {
 }
 
 impl DeferredChests {
-    fn begin<'a>(&mut self, tickets: impl Iterator<Item = &'a Arc<ChestTicket>>) {
+    pub(in crate::world) fn defer_cleanup(&mut self, pos: Vector2<i32>) -> bool {
+        let Some(entry) = self.consuming.get_mut(&pos) else {
+            return false;
+        };
+        entry.cleanup_requested = true;
+        true
+    }
+
+    fn watch_reader(&mut self, id: &Arc<()>, target: BlockPos, input: Option<BlockPos>) {
+        if let Some(batch) = self
+            .preparing
+            .iter_mut()
+            .find(|batch| std::ptr::eq(batch.id.as_ptr(), Arc::as_ptr(id)))
+        {
+            batch.sources.insert(target);
+            batch.sources.extend(input);
+        }
+    }
+
+    pub(in crate::world) fn watch(&mut self, id: &Arc<()>, pos: BlockPos) {
+        self.preparing.retain(|batch| batch.id.strong_count() != 0);
+        if let Some(batch) = self
+            .preparing
+            .iter_mut()
+            .find(|batch| std::ptr::eq(batch.id.as_ptr(), Arc::as_ptr(id)))
+        {
+            batch.sources.insert(pos);
+            batch.invalidated.remove(&pos);
+            batch.writing = Some(pos);
+        } else {
+            let mut sources = rustc_hash::FxHashSet::default();
+            sources.insert(pos);
+            self.preparing.push(PreparingChests {
+                id: Arc::downgrade(id),
+                sources,
+                writing: Some(pos),
+                detached: Vec::new(),
+                invalidated: rustc_hash::FxHashSet::default(),
+            });
+        }
+    }
+
+    pub(in crate::world) fn finish_write(&mut self, id: &Arc<()>) {
+        if let Some(batch) = self
+            .preparing
+            .iter_mut()
+            .find(|batch| std::ptr::eq(batch.id.as_ptr(), Arc::as_ptr(id)))
+        {
+            batch.writing = None;
+        }
+    }
+
+    pub(in crate::world) fn detached_source(
+        &self,
+        id: &Arc<()>,
+        entity: &Arc<dyn BlockEntity>,
+    ) -> bool {
+        self.preparing.iter().any(|batch| {
+            std::ptr::eq(batch.id.as_ptr(), Arc::as_ptr(id))
+                && batch
+                    .detached
+                    .iter()
+                    .any(|(_, owner)| std::ptr::eq(owner.as_ptr(), Arc::as_ptr(entity)))
+        })
+    }
+
+    fn finish(&mut self, id: &Arc<()>) {
+        self.preparing
+            .retain(|batch| !std::ptr::eq(batch.id.as_ptr(), Arc::as_ptr(id)));
+    }
+
+    fn begin<'a>(
+        &mut self,
+        tickets: impl Iterator<Item = &'a Arc<ChestTicket>>,
+        id: Option<&Arc<()>>,
+    ) {
+        let batch = id.and_then(|id| {
+            self.preparing
+                .iter()
+                .find(|batch| std::ptr::eq(batch.id.as_ptr(), Arc::as_ptr(id)))
+        });
         self.registering
             .retain(|old| old.ticket.strong_count() != 0);
-        self.registering
-            .extend(tickets.map(|ticket| RegisteringChest {
+        for ticket in tickets {
+            let mut detached = Vec::new();
+            if let Some(batch) = batch {
+                if batch.invalidated.contains(&ticket.target)
+                    || ticket
+                        .pair
+                        .iter()
+                        .any(|pos| batch.invalidated.contains(pos))
+                {
+                    continue;
+                }
+                detached.extend(
+                    batch
+                        .detached
+                        .iter()
+                        .filter(|(pos, _)| ticket.pair.contains(pos))
+                        .cloned(),
+                );
+            }
+            self.registering.push(RegisteringChest {
                 ticket: Arc::downgrade(ticket),
-                detached: Vec::new(),
-            }));
+                detached,
+            });
+        }
     }
 
     fn recover(&mut self, ticket: &Arc<ChestTicket>) -> bool {
@@ -832,16 +1280,21 @@ impl DeferredChests {
 
     // Called under the chunk's live-map write guard. Only the exact owner
     // detached by a clean unload may finish validation after it disappears.
-    pub(in crate::world) fn unloading(
-        &mut self,
-        live: &rustc_hash::FxHashMap<BlockPos, Arc<dyn BlockEntity>>,
-    ) {
-        for entry in &mut self.registering {
-            if let Some(ticket) = entry.ticket.upgrade() {
-                for pos in [ticket.target, ticket.pair[0], ticket.pair[1]] {
-                    if let Some(owner) = live.get(&pos) {
-                        entry.detached.push((pos, Arc::downgrade(owner)));
-                    }
+    pub(in crate::world) fn unloading(&mut self, detached: &[(BlockPos, &Arc<dyn BlockEntity>)]) {
+        if self.preparing.is_empty() && self.registering.is_empty() {
+            return;
+        }
+        for &(pos, owner) in detached {
+            for batch in &mut self.preparing {
+                if batch.id.strong_count() != 0 && batch.sources.contains(&pos) {
+                    batch.detached.push((pos, Arc::downgrade(owner)));
+                }
+            }
+            for entry in &mut self.registering {
+                if let Some(ticket) = entry.ticket.upgrade()
+                    && (ticket.target == pos || ticket.pair.contains(&pos))
+                {
+                    entry.detached.push((pos, Arc::downgrade(owner)));
                 }
             }
         }
@@ -865,6 +1318,14 @@ impl DeferredChests {
     }
 
     pub(in crate::world) fn invalidate(&mut self, pos: BlockPos) {
+        self.preparing.retain_mut(|batch| {
+            // The template's own write detaches the previous inventory.
+            batch.detached.retain(|(at, _)| *at != pos);
+            if batch.writing != Some(pos) {
+                batch.invalidated.insert(pos);
+            }
+            batch.id.strong_count() != 0
+        });
         let keep = |ticket: &ChestTicket| ticket.target != pos && !ticket.pair.contains(&pos);
         self.registering
             .retain(|entry| entry.ticket.upgrade().as_deref().is_some_and(keep));
@@ -992,7 +1453,7 @@ impl DeferredReader {
         #[cfg(test)]
         crate::world::tests::interrupt_chest_read(crate::world::tests::ChestReadPoint::Resume);
         let next = ChestTicket::prepare(&world, reader, captured.update.input);
-        world.deferred_chests().begin(next.iter());
+        world.deferred_chests().begin(next.iter(), None);
         if captured.refresh(true, next)
             && let Some(ticket) = &self.ticket
         {
@@ -1018,6 +1479,10 @@ impl World {
         other: Option<BlockPos>,
         second: Option<&Arc<dyn BlockEntity>>,
     ) -> bool {
+        #[cfg(test)]
+        if second.is_some() {
+            crate::world::tests::interrupt_chest_read(crate::world::tests::ChestReadPoint::Pair);
+        }
         let mut missed_activation = None;
         let supplemental = PENDING_UPDATES.with_borrow_mut(|stack| {
             let Some(active) = stack.active_comparator.as_mut().filter(|a| {
@@ -1288,12 +1753,79 @@ impl World {
                 update: update.cloned(),
                 input: None,
                 chest: None,
+                template_batch: None,
+                template_input: None,
+                template_other: None,
                 ticket: None,
                 supplemental: false,
                 superseded: false,
             })
         }));
         read()
+    }
+
+    // Entity cleanup can save the still-packed chest during a loot callback.
+    // Follow that exact detach, but never apply the roll to a replacement.
+    pub(crate) fn template_loot_owner(
+        &self,
+        entity: &Arc<dyn BlockEntity>,
+    ) -> Option<TemplateLootOwner<'_>> {
+        let batch = PENDING_UPDATES.with_borrow(|stack| {
+            let active = stack.active_comparator.as_ref()?;
+            let chest = active.chest.as_ref()?;
+            if !std::ptr::eq(self, active.world.as_ref())
+                || !std::iter::once(&chest.first)
+                    .chain(&chest.second)
+                    .any(|owner| Arc::ptr_eq(owner, entity))
+            {
+                return None;
+            }
+            active.template_batch.clone()
+        })?;
+        let pos = entity.get_position();
+        self.deferred_chests()
+            .consuming
+            .entry(pos.chunk_position())
+            .or_default()
+            .readers += 1;
+        let mut owner = TemplateLootOwner {
+            world: self,
+            entity: entity.clone(),
+        };
+        // A cleanup already past defer_cleanup holds the live map until it
+        // records the detach. Take that barrier before consulting the proof.
+        if !self.is_registered_block_entity(entity) {
+            if !self.deferred_chests().detached_source(&batch, entity) {
+                return None;
+            }
+            owner.entity = self.get_existing_block_entity(&pos)?;
+            if !self.deferred_chests().detached_source(&batch, entity) {
+                return None;
+            }
+        }
+        #[cfg(test)]
+        crate::world::tests::interrupt_chest_read(crate::world::tests::ChestReadPoint::Consumption);
+        Some(owner)
+    }
+
+    // A lateral notification may read an unrelated pair spanning two chunks.
+    // Watch both positions before either live owner can escape the map.
+    pub(crate) fn watch_template_chest(&self, first: BlockPos, other: Option<BlockPos>) -> bool {
+        #[cfg(test)]
+        crate::world::tests::interrupt_chest_read(crate::world::tests::ChestReadPoint::Lookup);
+        PENDING_UPDATES.with_borrow_mut(|stack| {
+            if let Some(active) = &mut stack.active_comparator
+                && active.input == Some(first)
+                && std::ptr::eq(self, active.world.as_ref())
+                && let Some(id) = &active.template_batch
+            {
+                // A blocked pair returns zero before acquiring the second owner.
+                active.template_other = other;
+                self.deferred_chests().watch_reader(id, first, other);
+                return true;
+            }
+            false
+        })
     }
 
     /// A loot callback may replace either half on another thread, outside this cascade.
@@ -1311,7 +1843,7 @@ impl World {
                 && active.chest.is_none()
             {
                 active.chest = Some(ChestRead {
-                    reader: self.get_live_block_entity(&active.target),
+                    reader: self.get_existing_block_entity(&active.target),
                     identity: ComparatorUpdate::observe(
                         &active.world,
                         first.get_position(),

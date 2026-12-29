@@ -227,6 +227,8 @@ fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: Optio
         let _dispatch = LootEventDispatch::enter(chest);
         world.cancelled_by_plugin(|| LootGenerateEvent::new(key.clone()))
     });
+    let selected = world.template_loot_owner(entity);
+    let entity = selected.as_ref().map_or(entity, |owner| &owner.entity);
     let mut unpacked = None;
     entity.unpack_loot_table_with(&mut |loot_key, seed| {
         // The cancel only covers the key the event saw.
@@ -238,6 +240,10 @@ fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: Optio
         unpacked = Some(loot_key);
         items
     });
+    if selected.is_some() && unpacked.is_some() {
+        world.sync_block_entity(entity);
+    }
+    drop(selected);
     // Outside the loot lock: advancement handlers must not run while it is held.
     // TODO vanilla `CriteriaTriggers.GENERATE_LOOT` runs before `setLootTable(null)` and `LootTable.fill`.
     if let (Some(player), Some(loot_key)) = (player, unpacked) {
@@ -304,10 +310,11 @@ pub fn chest_container(
 /// Computes the comparator output for a chest, combining both halves for double chests.
 fn get_chest_comparator_output(args: &GetComparatorOutputArgs<'_>) -> Option<u8> {
     let state = args.world.get_block_state_id(args.position);
-    let first_chest = args.world.get_existing_block_entity(args.position)?;
-
     let chest_props = ChestLikeProperties::from_state_id(state);
     let other_pos = connected_half(args.world, args.block, args.position, chest_props);
+
+    let direct = args.world.watch_template_chest(*args.position, other_pos);
+    let first_chest = args.world.get_existing_block_entity(args.position)?;
 
     // Vanilla passes `ignoreBeingBlocked = false`, so a blocked half reads zero.
     let blocked = || {
@@ -323,19 +330,29 @@ fn get_chest_comparator_output(args: &GetComparatorOutputArgs<'_>) -> Option<u8>
     let supplemental =
         args.world
             .template_chest_read(&first_chest, other_pos, second_chest.as_ref());
-    if supplemental && !args.world.comparator_input_is_current(args.position) {
-        return None;
-    }
-    for chest in std::iter::once(&first_chest)
-        .chain(&second_chest)
-        .filter(|chest| !supplemental && chest.has_loot_table())
-    {
+    let track = || {
         args.world.track_chest_read(
             args.block.id,
             &first_chest,
             other_pos,
             second_chest.as_ref(),
         );
+    };
+    // Empty halves can be replaced too. A stale signal must not schedule
+    // a tick that reads the replacement's pending loot.
+    if direct {
+        track();
+    }
+    if (direct || supplemental) && !args.world.comparator_input_is_current(args.position) {
+        return None;
+    }
+    for chest in std::iter::once(&first_chest)
+        .chain(&second_chest)
+        .filter(|chest| !supplemental && chest.has_loot_table())
+    {
+        if !direct {
+            track();
+        }
         unpack_loot_table(args.world, chest, None);
         // A listener can disconnect or obstruct either half before the next slot read.
         if !args.world.comparator_input_is_current(args.position) {
