@@ -50,6 +50,27 @@ struct CreativeItemJson {
     damage: u32,
 }
 
+const CREATIVE_ITEMS: &str = "../../assets/bedrock/creative_items.json";
+
+fn creative_items() -> CreativeItemsJson {
+    serde_json::from_str(
+        &fs::read_to_string(CREATIVE_ITEMS).expect("Failed to read bedrock/creative_items.json"),
+    )
+    .expect("Failed to parse bedrock/creative_items.json")
+}
+
+pub(crate) fn potion_ids() -> Vec<u8> {
+    let mut ids: Vec<_> = creative_items()
+        .items
+        .into_iter()
+        .filter(|item| item.id == "minecraft:potion")
+        .map(|item| u8::try_from(item.damage).expect("Bedrock potion metadata must fit in a byte"))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
 pub fn build() -> TokenStream {
     let be_runtime_item_states: Vec<BedrockRuntimeItemState> = serde_json::from_str(
         &fs::read_to_string("../../assets/bedrock/runtime_item_states.json").unwrap(),
@@ -61,13 +82,8 @@ pub fn build() -> TokenStream {
         .map(|item| (item.name, item.id))
         .collect();
 
-    let json_path = "../../assets/bedrock/creative_items.json";
-    if std::path::Path::new(json_path).exists() {
-        let creative: CreativeItemsJson = serde_json::from_str(
-            &fs::read_to_string(json_path).expect("Failed to read bedrock/creative_items.json"),
-        )
-        .expect("Failed to parse bedrock/creative_items.json");
-
+    if std::path::Path::new(CREATIVE_ITEMS).exists() {
+        let creative = creative_items();
         let groups = creative.groups.into_iter().map(|group| {
             let category = match group.category.as_str() {
                 "construction" => 1,

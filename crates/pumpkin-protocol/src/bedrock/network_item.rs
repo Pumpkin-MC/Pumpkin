@@ -159,80 +159,27 @@ impl NetworkItemDescriptor {
     }
 }
 
-/// Returns the Bedrock auxiliary value for a Java potion identifier.
+/// Encodes Bedrock potion metadata for stacks and brewing mixes.
 #[must_use]
-pub fn potion_meta(name: &str) -> Option<i32> {
-    let key = name.strip_prefix("minecraft:").unwrap_or(name);
-    let aux = match key {
-        "water" => 0,
-        "mundane" => 1,
-        "long_mundane" | "luck" => 2,
-        "thick" => 3,
-        "awkward" => 4,
-        "night_vision" => 5,
-        "long_night_vision" => 6,
-        "invisibility" => 7,
-        "long_invisibility" => 8,
-        "leaping" => 9,
-        "long_leaping" => 10,
-        "strong_leaping" => 11,
-        "fire_resistance" => 12,
-        "long_fire_resistance" => 13,
-        "swiftness" => 14,
-        "long_swiftness" => 15,
-        "strong_swiftness" => 16,
-        "slowness" => 17,
-        "long_slowness" => 18,
-        "water_breathing" => 19,
-        "long_water_breathing" => 20,
-        "healing" => 21,
-        "strong_healing" => 22,
-        "harming" => 23,
-        "strong_harming" => 24,
-        "poison" => 25,
-        "long_poison" => 26,
-        "strong_poison" => 27,
-        "regeneration" => 28,
-        "long_regeneration" => 29,
-        "strong_regeneration" => 30,
-        "strength" => 31,
-        "long_strength" => 32,
-        "strong_strength" => 33,
-        "weakness" => 34,
-        "long_weakness" => 35,
-        "wither" => 36,
-        "turtle_master" => 37,
-        "long_turtle_master" => 38,
-        "strong_turtle_master" => 39,
-        "slow_falling" => 40,
-        "long_slow_falling" => 41,
-        "strong_slowness" => 42,
-        "wind_charged" => 43,
-        "weaving" => 44,
-        "oozing" => 45,
-        "infested" => 46,
-        "freezing" => 47,
-        "long_freezing" => 48,
-        _ => return None,
-    };
-    Some(aux)
+pub fn potion_aux_value(mapping: &JavaToBedrockItemMapping, potion_id: u8) -> u32 {
+    if mapping.java_item == &Item::TIPPED_ARROW {
+        // Bedrock reserves arrow metadata zero for ordinary arrows.
+        u32::from(potion_id) + 1
+    } else if [&Item::POTION, &Item::SPLASH_POTION, &Item::LINGERING_POTION]
+        .contains(&mapping.java_item)
+    {
+        u32::from(potion_id)
+    } else {
+        mapping.bedrock_data
+    }
 }
 
 fn item_aux_value(stack: &ItemStack, mapping: &JavaToBedrockItemMapping) -> VarUInt {
-    if [
-        &Item::POTION,
-        &Item::SPLASH_POTION,
-        &Item::LINGERING_POTION,
-        &Item::TIPPED_ARROW,
-    ]
-    .contains(&stack.item)
-        && let Some(contents) = stack.get_data_component::<PotionContentsImpl>()
+    if let Some(contents) = stack.get_data_component::<PotionContentsImpl>()
         && let Some(id) = contents.potion_id.and_then(|id| u8::try_from(id).ok())
         && let Some(potion) = pumpkin_data::potion::Potion::from_id(id)
-        && let Some(aux) = potion_meta(potion.name)
     {
-        // Bedrock reserves arrow metadata zero for ordinary arrows.
-        return VarUInt(aux.cast_unsigned() + u32::from(stack.item == &Item::TIPPED_ARROW));
+        return VarUInt(potion_aux_value(mapping, potion.bedrock_id));
     }
     VarUInt(mapping.bedrock_data)
 }

@@ -28,6 +28,9 @@ This directory contains a number of different data files used to help support co
     - adapted from [GeyserMC/mappings](https://github.com/GeyserMC/mappings/blob/0afe151e8c522329af5b15b737a4dc11481f6b0d/items.json) `items.json`.
     - Strips everything except the `bedrock_data` field (making it the value of each corresponding top-level key), omitting any `0` values.
     - Most of `items.json` is automatically generated, but that value appears to be manually maintained by the Geyser team. We separate that out for our own use, while keeping the rest generated.
+- `potion_data.json`
+    - Java potion names mapped to Bedrock auxiliary values from [Geyser's Potion enum](https://github.com/GeyserMC/Geyser/blob/1e292fe20d4a38bf5230cb49df1ebfa85af50a12/core/src/main/java/org/geysermc/geyser/inventory/item/Potion.java) (MIT, see `LICENSE-GEYSER`).
+    - Use the Java registry names `wind_charged` and `infested` for Geyser's `WIND_CHARGING` and `INFESTATION`. Luck uses Geyser's fallback value. Check these mappings against the Bedrock creative inventory when updating versions.
 - `biomes.json`
     - downloaded from [GeyserMC/mappings](https://github.com/GeyserMC/mappings/blob/0afe151e8c522329af5b15b737a4dc11481f6b0d/biomes.json)
     - Maps Java Edition biome identifiers to their corresponding Bedrock Edition biome ID. Used in code generation to translate Java biomes to Bedrock counterparts.

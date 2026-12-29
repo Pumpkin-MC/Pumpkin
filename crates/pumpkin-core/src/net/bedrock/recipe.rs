@@ -1,6 +1,7 @@
 use bytes::Bytes;
 use pumpkin_data::item::{Item, JavaToBedrockItemMapping};
 use pumpkin_data::loaded_tags;
+use pumpkin_data::potion::Potion;
 use pumpkin_data::tag::RegistryKey;
 use pumpkin_protocol::{
     bedrock::{
@@ -10,7 +11,7 @@ use pumpkin_protocol::{
             CCraftingData, ItemDescriptorCount, RecipeUnlockRequirement,
             static_stonecutter_recipe_info,
         },
-        network_item::{NetworkItemDescriptor, potion_meta},
+        network_item::{NetworkItemDescriptor, potion_aux_value},
     },
     codec::{
         recipe::{
@@ -634,9 +635,12 @@ fn append_dynamic_smithing_trim_recipe(
     }
 }
 
+fn bedrock_mapping(identifier: &str) -> Option<&'static JavaToBedrockItemMapping> {
+    JavaToBedrockItemMapping::from_java_item_id(Item::from_registry_key(identifier)?.id)
+}
+
 fn bedrock_item_id_meta(identifier: &str) -> Option<(i32, i32)> {
-    let item = Item::from_registry_key(identifier)?;
-    let mapping = JavaToBedrockItemMapping::from_java_item_id(item.id)?;
+    let mapping = bedrock_mapping(identifier)?;
     Some((
         i32::from(mapping.bedrock_item.id),
         mapping.bedrock_data.cast_signed(),
@@ -700,12 +704,14 @@ fn expand_brewing_reagents(ingredient: &OwnedRecipeIngredient) -> Vec<(i32, i32)
 }
 
 fn append_dynamic_brewing_recipe(out: &mut BedrockDynamicRecipes, recipe: &OwnedBrewingRecipe) {
-    let Some((input_id, _)) = bedrock_item_id_meta(&recipe.input_item) else {
+    let Some(input) = bedrock_mapping(&recipe.input_item) else {
         return;
     };
-    let Some((output_id, _)) = bedrock_item_id_meta(&recipe.output_item) else {
+    let Some(output) = bedrock_mapping(&recipe.output_item) else {
         return;
     };
+    let input_id = i32::from(input.bedrock_item.id);
+    let output_id = i32::from(output.bedrock_item.id);
     let reagents = expand_brewing_reagents(&recipe.reagent);
     if reagents.is_empty() {
         return;
@@ -722,63 +728,37 @@ fn append_dynamic_brewing_recipe(out: &mut BedrockDynamicRecipes, recipe: &Owned
         return;
     }
 
-    match (
-        recipe.input_potion.as_deref(),
-        recipe.output_potion.as_deref(),
-    ) {
-        (Some(in_pot), Some(out_pot)) => {
-            let Some(input_meta) = potion_meta(in_pot) else {
+    let input_ids = match recipe.input_potion.as_deref() {
+        Some(name) => {
+            let Some(potion) = OwnedBrewingRecipe::potion(name) else {
                 return;
             };
-            let Some(output_meta) = potion_meta(out_pot) else {
-                return;
-            };
-            for (reagent_id, reagent_meta) in reagents {
-                out.potion_mixes.push(BedrockPotionMix {
-                    input_id: VarInt(input_id),
-                    input_meta: VarInt(input_meta),
-                    reagent_id: VarInt(reagent_id),
-                    reagent_meta: VarInt(reagent_meta),
-                    output_id: VarInt(output_id),
-                    output_meta: VarInt(output_meta),
-                });
-            }
+            std::slice::from_ref(&potion.bedrock_id)
         }
-        (Some(in_pot), None) => {
-            // Absent output_potion preserves the input potion contents on the server.
-            let Some(input_meta) = potion_meta(in_pot) else {
+        None => Potion::BEDROCK_IDS,
+    };
+    let output_meta = match recipe.output_potion.as_deref() {
+        Some(name) => {
+            let Some(potion) = OwnedBrewingRecipe::potion(name) else {
                 return;
             };
-            for (reagent_id, reagent_meta) in reagents {
-                out.potion_mixes.push(BedrockPotionMix {
-                    input_id: VarInt(input_id),
-                    input_meta: VarInt(input_meta),
-                    reagent_id: VarInt(reagent_id),
-                    reagent_meta: VarInt(reagent_meta),
-                    output_id: VarInt(output_id),
-                    output_meta: VarInt(input_meta),
-                });
-            }
+            Some(potion.bedrock_id)
         }
-        (None, Some(out_pot)) => {
-            // Absent input_potion acts as a wildcard matching any potion aux value.
-            let Some(output_meta) = potion_meta(out_pot) else {
-                return;
-            };
-            for input_meta in 0..=48 {
-                for &(reagent_id, reagent_meta) in &reagents {
-                    out.potion_mixes.push(BedrockPotionMix {
-                        input_id: VarInt(input_id),
-                        input_meta: VarInt(input_meta),
-                        reagent_id: VarInt(reagent_id),
-                        reagent_meta: VarInt(reagent_meta),
-                        output_id: VarInt(output_id),
-                        output_meta: VarInt(output_meta),
-                    });
-                }
-            }
+        None => None,
+    };
+    for &input_meta in input_ids {
+        for &(reagent_id, reagent_meta) in &reagents {
+            out.potion_mixes.push(BedrockPotionMix {
+                input_id: VarInt(input_id),
+                input_meta: VarInt(potion_aux_value(input, input_meta).cast_signed()),
+                reagent_id: VarInt(reagent_id),
+                reagent_meta: VarInt(reagent_meta),
+                output_id: VarInt(output_id),
+                output_meta: VarInt(
+                    potion_aux_value(output, output_meta.unwrap_or(input_meta)).cast_signed(),
+                ),
+            });
         }
-        (None, None) => {}
     }
 }
 
@@ -979,8 +959,8 @@ mod tests {
                 input_item: "minecraft:potion".into(),
                 input_potion: Some("minecraft:water".into()),
                 reagent: OwnedRecipeIngredient::Simple("minecraft:diamond".into()),
-                output_item: "minecraft:potion".into(),
-                output_potion: Some("minecraft:awkward".into()),
+                output_item: "minecraft:tipped_arrow".into(),
+                output_potion: Some("minecraft:healing".into()),
                 permission: None,
             }),
             DynamicRecipe::Brewing(OwnedBrewingRecipe {
@@ -1010,6 +990,7 @@ mod tests {
         assert_eq!(built.smithing_transform.len(), 1);
         assert_eq!(built.smithing_trim.len(), 1);
         assert_eq!(built.potion_mixes.len(), 1);
+        assert_eq!(built.potion_mixes[0].output_meta.0, 22);
         assert_eq!(built.container_mixes.len(), 1);
 
         let min_id = pumpkin_data::bedrock_recipe::NEXT_RECIPE_NETWORK_ID;

@@ -6,12 +6,14 @@ use crate::{
 use pumpkin_data::{
     item::{Item, JavaToBedrockItemMapping},
     recipes::{
-        CookingRecipeKind, CraftingRecipeTypes, RECIPES_CRAFTING, RECIPES_SMITHING_TRANSFORM,
-        RECIPES_STONECUTTING, get_cooking_recipe_with_ingredient,
+        CookingRecipeKind, CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING,
+        RECIPES_CRAFTING, RECIPES_SMITHING_TRANSFORM, RECIPES_STONECUTTING, RecipeIngredientTypes,
+        get_cooking_recipe_with_ingredient,
     },
 };
 use pumpkin_macros::packet;
 use std::{
+    collections::HashMap,
     io::{Cursor, Error, ErrorKind, Write},
     sync::OnceLock,
 };
@@ -227,14 +229,13 @@ fn read_static_str(
 fn read_static_ingredient(
     bytes: &'static [u8],
     cursor: &mut Cursor<&'static [u8]>,
-) -> Result<Option<&'static str>, Error> {
+) -> Result<Option<(&'static str, &'static str)>, Error> {
     let ingredient = match VarUInt::read(cursor)?.0 {
         0 => None,
-        1 => {
-            let kind = read_static_str(bytes, cursor)?;
-            let id = read_static_str(bytes, cursor)?;
-            (kind == "name").then_some(id)
-        }
+        1 => Some((
+            read_static_str(bytes, cursor)?,
+            read_static_str(bytes, cursor)?,
+        )),
         _ => {
             return Err(Error::new(
                 ErrorKind::InvalidData,
@@ -250,7 +251,7 @@ fn read_static_ingredient(
 fn read_static_output(
     bytes: &'static [u8],
     cursor: &mut Cursor<&'static [u8]>,
-) -> Result<(Option<&'static Item>, u8), Error> {
+) -> Result<(Option<&'static JavaToBedrockItemMapping>, u8), Error> {
     let id = VarInt::read(cursor)?.0;
     if id == 0 {
         return Ok((None, 0));
@@ -262,8 +263,7 @@ fn read_static_output(
     let _ = advance_cursor(bytes, cursor, user_data_len)?;
     let item = i16::try_from(id)
         .ok()
-        .and_then(|id| JavaToBedrockItemMapping::from_bedrock(id, aux))
-        .map(|mapping| mapping.java_item);
+        .and_then(|id| JavaToBedrockItemMapping::from_bedrock(id, aux));
     Ok((item, u8::try_from(stack_size).unwrap_or(0)))
 }
 
@@ -283,23 +283,123 @@ fn skip_unlock_requirement(
     Ok(())
 }
 
-// Bedrock uses aliases for crafting and shares some cooking IDs across
-// stations. Keep the wire bytes untouched and index them by their Java recipe.
+// Java items can share a Bedrock ID and data value (e.g. stick and debug stick).
+// Index only craftable results, using the same forward mapping as dynamic recipes.
+type CraftingIndex = HashMap<(i16, u32), Vec<(&'static CraftingRecipeTypes, u8)>>;
+
+fn bedrock_item(id: &str) -> Option<&'static JavaToBedrockItemMapping> {
+    JavaToBedrockItemMapping::from_java_item_id(Item::from_registry_key(id)?.id)
+}
+
+fn crafting_index() -> CraftingIndex {
+    let mut index = CraftingIndex::new();
+    for recipe in RECIPES_CRAFTING {
+        let (CraftingRecipeTypes::CraftingShaped { result, .. }
+        | CraftingRecipeTypes::CraftingShapeless { result, .. }
+        | CraftingRecipeTypes::CraftingTransmute { result, .. }) = recipe
+        else {
+            continue;
+        };
+        if let Some(item) = bedrock_item(result.id) {
+            index
+                .entry((item.bedrock_item.id, item.bedrock_data))
+                .or_default()
+                .push((recipe, result.count));
+        }
+    }
+    index
+}
+
+fn crafting_recipe_id(
+    candidates: &[(&'static CraftingRecipeTypes, u8)],
+    count: u8,
+    inputs: &[(&str, &str)],
+) -> Option<&'static str> {
+    fn unique(
+        mut recipes: impl Iterator<Item = &'static CraftingRecipeTypes>,
+    ) -> Option<&'static str> {
+        let recipe = recipes.next()?;
+        recipes.next().is_none().then_some(recipe.recipe_id())
+    }
+
+    // The two editions can award different quantities for the same recipe.
+    if let [(recipe, _)] = candidates {
+        return Some(recipe.recipe_id());
+    }
+
+    // A single-item conversion can be shaped on Bedrock and shapeless on Java.
+    // Compare occupied slots first, then distinguish equal-sized recipes by item.
+    let by_count = candidates
+        .iter()
+        .filter_map(|&(recipe, n)| (n == count).then_some(recipe));
+    if let Some(id) = unique(by_count.clone()) {
+        return Some(id);
+    }
+    let by_size = by_count.filter(|recipe| match recipe {
+        CraftingRecipeTypes::CraftingShaped { pattern, .. } => {
+            pattern
+                .iter()
+                .flat_map(|row| row.bytes())
+                .filter(|&b| b != b' ')
+                .count()
+                == inputs.len()
+        }
+        CraftingRecipeTypes::CraftingShapeless { ingredients, .. } => {
+            ingredients.len() == inputs.len()
+        }
+        _ => false,
+    });
+    if let Some(id) = unique(by_size.clone()) {
+        return Some(id);
+    }
+    let matches = |ingredient: &RecipeIngredientTypes| match ingredient {
+        RecipeIngredientTypes::Simple(id) => bedrock_item(id)
+            .is_some_and(|item| inputs.contains(&("name", item.bedrock_item.registry_key))),
+        _ => true,
+    };
+    unique(by_size.filter(|recipe| match recipe {
+        CraftingRecipeTypes::CraftingShaped { key, .. } => {
+            key.iter().all(|(_, ingredient)| matches(ingredient))
+        }
+        CraftingRecipeTypes::CraftingShapeless { ingredients, .. } => {
+            ingredients.iter().all(matches)
+        }
+        _ => false,
+    }))
+}
+
 fn java_recipe_id(
+    index: &CraftingIndex,
     block: &str,
-    input: Option<&str>,
-    output: Option<&Item>,
+    inputs: &[(&str, &str)],
+    output: Option<&JavaToBedrockItemMapping>,
     count: u8,
 ) -> Option<&'static str> {
-    let input = input.and_then(Item::from_registry_key);
+    if block == "crafting_table" {
+        let item = output?;
+        let candidates = index.get(&(item.bedrock_item.id, item.bedrock_data))?;
+        return crafting_recipe_id(candidates, count, inputs);
+    }
+    let &(descriptor, id) = inputs.first()?;
+    if descriptor == "item_tag" && block == "furnace" {
+        return RECIPES_COOKING.iter().find_map(|recipe| {
+            if let CookingRecipeType::Smelting(recipe) = recipe
+                && let RecipeIngredientTypes::Tagged(tag) = recipe.ingredient
+                && tag.strip_prefix('#') == Some(id)
+            {
+                return Some(recipe.recipe_id);
+            }
+            None
+        });
+    }
+    let input = Item::from_registry_key(id)?;
     let kind = match block {
         "furnace" => CookingRecipeKind::Smelting,
         "blast_furnace" => CookingRecipeKind::Blasting,
         "smoker" => CookingRecipeKind::Smoking,
         "campfire" | "soul_campfire" => CookingRecipeKind::CampfireCooking,
         "stonecutter" => {
-            let input = input?;
-            let output = output?;
+            let output = output?.java_item;
             return RECIPES_STONECUTTING.iter().find_map(|recipe| {
                 (recipe.result.count == count
                     && Item::from_registry_key(recipe.result.id) == Some(output)
@@ -307,28 +407,13 @@ fn java_recipe_id(
                 .then_some(recipe.recipe_id)
             });
         }
-        "crafting_table" => {
-            let output = output?;
-            let mut matches = RECIPES_CRAFTING.iter().filter_map(|recipe| {
-                let (CraftingRecipeTypes::CraftingShaped { result, .. }
-                | CraftingRecipeTypes::CraftingShapeless { result, .. }
-                | CraftingRecipeTypes::CraftingTransmute { result, .. }) = recipe
-                else {
-                    return None;
-                };
-                (result.count == count
-                    && result.id.strip_prefix("minecraft:") == Some(output.registry_key))
-                .then_some(recipe.recipe_id())
-            });
-            let id = matches.next()?;
-            return matches.next().is_none().then_some(id);
-        }
         _ => return None,
     };
-    Some(get_cooking_recipe_with_ingredient(input?, kind)?.recipe_id)
+    Some(get_cooking_recipe_with_ingredient(input, kind)?.recipe_id)
 }
 
 fn parse_crafting_entry(
+    index: &CraftingIndex,
     bytes: &'static [u8],
     cursor: &mut Cursor<&'static [u8]>,
     shaped: bool,
@@ -340,9 +425,11 @@ fn parse_crafting_entry(
         let _ = VarInt::read(cursor)?;
     }
     let in_len = VarUInt::read(cursor)?.0;
-    let mut input = None;
+    let mut inputs = Vec::with_capacity(in_len as usize);
     for _ in 0..in_len {
-        input = input.or(read_static_ingredient(bytes, cursor)?);
+        if let Some(id) = read_static_ingredient(bytes, cursor)? {
+            inputs.push(id);
+        }
     }
     let out_len = VarUInt::read(cursor)?.0;
     let mut first = (None, 0);
@@ -362,7 +449,7 @@ fn parse_crafting_entry(
     let network_id = VarUInt::read(cursor)?.0;
     let end = cursor.position() as usize;
     Ok(StaticNamedEntry {
-        id: java_recipe_id(block, input, first.0, first.1).unwrap_or(wire_id),
+        id: java_recipe_id(index, block, &inputs, first.0, first.1).unwrap_or(wire_id),
         network_id,
         first_output_count: first.1,
         raw: &bytes[start..end],
@@ -379,6 +466,7 @@ fn parse_smithing_transform_entry(
     let _ = read_static_ingredient(bytes, cursor)?;
     let _ = read_static_ingredient(bytes, cursor)?;
     let (output, first_output_count) = read_static_output(bytes, cursor)?;
+    let output = output.map(|item| item.java_item);
     let id = RECIPES_SMITHING_TRANSFORM
         .iter()
         .find(|recipe| output.is_some() && Item::from_registry_key(recipe.result.id) == output)
@@ -416,11 +504,17 @@ fn parse_smithing_trim_entry(
 
 impl StaticCraftingSections {
     fn parse() -> Result<Self, Error> {
+        let index = crafting_index();
         let shaped_bytes: &'static [u8] = pumpkin_data::bedrock_recipe::SHAPED_RECIPES;
         let mut cursor = Cursor::new(shaped_bytes);
         let mut shaped = Vec::with_capacity(pumpkin_data::bedrock_recipe::SHAPED_COUNT as usize);
         for _ in 0..pumpkin_data::bedrock_recipe::SHAPED_COUNT {
-            shaped.push(parse_crafting_entry(shaped_bytes, &mut cursor, true)?);
+            shaped.push(parse_crafting_entry(
+                &index,
+                shaped_bytes,
+                &mut cursor,
+                true,
+            )?);
         }
 
         let shapeless_bytes: &'static [u8] = pumpkin_data::bedrock_recipe::SHAPELESS_RECIPES;
@@ -428,7 +522,12 @@ impl StaticCraftingSections {
         let mut shapeless =
             Vec::with_capacity(pumpkin_data::bedrock_recipe::SHAPELESS_COUNT as usize);
         for _ in 0..pumpkin_data::bedrock_recipe::SHAPELESS_COUNT {
-            shapeless.push(parse_crafting_entry(shapeless_bytes, &mut cursor, false)?);
+            shapeless.push(parse_crafting_entry(
+                &index,
+                shapeless_bytes,
+                &mut cursor,
+                false,
+            )?);
         }
 
         let tail: &'static [u8] = pumpkin_data::bedrock_recipe::TAIL_SECTIONS;
@@ -449,7 +548,7 @@ impl StaticCraftingSections {
         let start = cursor.position() as usize;
         let mut user_data_shapeless = Vec::with_capacity(user_data_len as usize);
         for _ in 0..user_data_len {
-            user_data_shapeless.push(parse_crafting_entry(tail, &mut cursor, false)?);
+            user_data_shapeless.push(parse_crafting_entry(&index, tail, &mut cursor, false)?);
         }
         let user_data_raw = &tail[start..cursor.position() as usize];
 
@@ -1016,6 +1115,46 @@ mod tests {
                 output_id: VarInt(561),
             }],
         }
+    }
+
+    #[test]
+    fn filtered_crafting_data_masks_aliases_by_recipe_not_output() {
+        let disabled = |id: &str| {
+            matches!(
+                id,
+                "minecraft:stick"
+                    | "minecraft:tripwire_hook"
+                    | "minecraft:charcoal"
+                    | "minecraft:white_wool_from_string"
+                    | "minecraft:copper_ingot"
+            )
+        };
+        let packet =
+            CCraftingData::with_vanilla(BedrockDynamicRecipes::default(), Some(&disabled)).unwrap();
+        let ids: Vec<_> = packet
+            .shaped
+            .vanilla
+            .iter()
+            .map(|raw| read_str(&mut Cursor::new(*raw)))
+            .collect();
+        assert!(!ids.iter().any(|id| id.starts_with("minecraft:stick_from_")));
+        assert!(
+            !ids.iter()
+                .any(|id| id.starts_with("minecraft:tripwire_hook_from_"))
+        );
+        assert!(
+            !packet
+                .shapeless
+                .vanilla
+                .iter()
+                .any(|raw| read_str(&mut Cursor::new(*raw)) == "minecraft:furnace_log")
+        );
+        assert!(!ids.iter().any(|id| id == "minecraft:string_to_wool"));
+        assert!(!ids.iter().any(|id| id == "minecraft:ingots_from_copper"));
+        assert!(
+            ids.iter()
+                .any(|id| id == "minecraft:ingots_from_waxed_copper")
+        );
     }
 
     #[test]

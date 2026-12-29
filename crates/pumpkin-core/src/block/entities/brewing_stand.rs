@@ -100,7 +100,7 @@ impl BrewingStandBlockEntity {
         reagent: &ItemStack,
         recipes: &[DynamicRecipe],
         disabled: &DisabledVanillaRecipes,
-    ) -> Option<(&'static Item, Option<i32>)> {
+    ) -> Option<(&'static Item, Option<i32>, bool)> {
         if input.is_empty() {
             return None;
         }
@@ -132,7 +132,7 @@ impl BrewingStandBlockEntity {
                     }
                     None => potion_id,
                 };
-                Some((output, potion))
+                Some((output, potion, true))
             })
         };
         // Component predicates specialize a vanilla match, plain item recipes fall back to it.
@@ -146,7 +146,7 @@ impl BrewingStandBlockEntity {
                             && potion_id == Some(i32::from(r.from_potion().id))
                             && !disabled.is_disabled(r.recipe_id)
                     })
-                    .map(|r| (r.to_item(), Some(i32::from(r.to_potion().id))))
+                    .map(|r| (r.to_item(), Some(i32::from(r.to_potion().id)), false))
             })
             .or_else(|| dynamic(false))
     }
@@ -192,13 +192,21 @@ impl BrewingStandBlockEntity {
             }
             let mut ingredient_used = false;
             for slot in &mut items[..3] {
-                let Some((output, potion_id)) =
+                let Some((output, potion_id, preserve_contents)) =
                     Self::brewing_result(slot, ingredient, &recipes, &disabled)
                 else {
                     continue;
                 };
                 let mut result = ItemStack::new(1, output);
-                if potion_id.is_some() {
+                // Vanilla BrewingRecipe.assemble creates a fresh template. Plugin recipes
+                // can change just the bottle or base potion and retain custom contents.
+                if preserve_contents
+                    && let Some(mut contents) =
+                        slot.get_data_component::<PotionContentsImpl>().cloned()
+                {
+                    contents.potion_id = potion_id;
+                    result.set_data_component(contents);
+                } else if potion_id.is_some() {
                     result.set_data_component(PotionContentsImpl {
                         potion_id,
                         custom_color: None,

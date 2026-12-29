@@ -3,6 +3,7 @@ use crate::effect::StatusEffect;
 use std::hash::Hash;
 pub struct Potion {
     pub id: u8,
+    pub bedrock_id: u8,
     pub name: &'static str,
     pub effects: &'static [Effect],
 }
@@ -57,14 +58,23 @@ impl Effect {
     }
 }
 impl Potion {
+    #[doc = r" Includes Bedrock-only variants for recipes accepting any potion."]
+    pub const BEDROCK_IDS: &'static [u8] = &[
+        0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8,
+        17u8, 18u8, 19u8, 20u8, 21u8, 22u8, 23u8, 24u8, 25u8, 26u8, 27u8, 28u8, 29u8, 30u8, 31u8,
+        32u8, 33u8, 34u8, 35u8, 36u8, 37u8, 38u8, 39u8, 40u8, 41u8, 42u8, 43u8, 44u8, 45u8, 46u8,
+        47u8, 48u8,
+    ];
     pub const AWKWARD: Self = Self {
         name: "awkward",
         id: 3u8,
+        bedrock_id: 4u8,
         effects: &[],
     };
     pub const FIRE_RESISTANCE: Self = Self {
         name: "fire_resistance",
         id: 11u8,
+        bedrock_id: 12u8,
         effects: &[Effect {
             effect_type: &StatusEffect::FIRE_RESISTANCE,
             duration: 3600i32,
@@ -78,6 +88,7 @@ impl Potion {
     pub const FREEZING: Self = Self {
         name: "freezing",
         id: 46u8,
+        bedrock_id: 47u8,
         effects: &[Effect {
             effect_type: &StatusEffect::FREEZING,
             duration: 900i32,
@@ -91,6 +102,7 @@ impl Potion {
     pub const HARMING: Self = Self {
         name: "harming",
         id: 26u8,
+        bedrock_id: 23u8,
         effects: &[Effect {
             effect_type: &StatusEffect::INSTANT_DAMAGE,
             duration: 1i32,
@@ -104,6 +116,7 @@ impl Potion {
     pub const HEALING: Self = Self {
         name: "healing",
         id: 24u8,
+        bedrock_id: 21u8,
         effects: &[Effect {
             effect_type: &StatusEffect::INSTANT_HEALTH,
             duration: 1i32,
@@ -117,6 +130,7 @@ impl Potion {
     pub const INFESTED: Self = Self {
         name: "infested",
         id: 45u8,
+        bedrock_id: 46u8,
         effects: &[Effect {
             effect_type: &StatusEffect::INFESTED,
             duration: 3600i32,
@@ -130,6 +144,7 @@ impl Potion {
     pub const INVISIBILITY: Self = Self {
         name: "invisibility",
         id: 6u8,
+        bedrock_id: 7u8,
         effects: &[Effect {
             effect_type: &StatusEffect::INVISIBILITY,
             duration: 3600i32,
@@ -143,6 +158,7 @@ impl Potion {
     pub const LEAPING: Self = Self {
         name: "leaping",
         id: 8u8,
+        bedrock_id: 9u8,
         effects: &[Effect {
             effect_type: &StatusEffect::JUMP_BOOST,
             duration: 3600i32,
@@ -156,6 +172,7 @@ impl Potion {
     pub const LONG_FIRE_RESISTANCE: Self = Self {
         name: "long_fire_resistance",
         id: 12u8,
+        bedrock_id: 13u8,
         effects: &[Effect {
             effect_type: &StatusEffect::FIRE_RESISTANCE,
             duration: 9600i32,
@@ -169,6 +186,7 @@ impl Potion {
     pub const LONG_FREEZING: Self = Self {
         name: "long_freezing",
         id: 47u8,
+        bedrock_id: 48u8,
         effects: &[Effect {
             effect_type: &StatusEffect::FREEZING,
             duration: 1800i32,
@@ -182,6 +200,7 @@ impl Potion {
     pub const LONG_INVISIBILITY: Self = Self {
         name: "long_invisibility",
         id: 7u8,
+        bedrock_id: 8u8,
         effects: &[Effect {
             effect_type: &StatusEffect::INVISIBILITY,
             duration: 9600i32,
@@ -195,6 +214,7 @@ impl Potion {
     pub const LONG_LEAPING: Self = Self {
         name: "long_leaping",
         id: 9u8,
+        bedrock_id: 10u8,
         effects: &[Effect {
             effect_type: &StatusEffect::JUMP_BOOST,
             duration: 9600i32,
@@ -208,6 +228,7 @@ impl Potion {
     pub const LONG_NIGHT_VISION: Self = Self {
         name: "long_night_vision",
         id: 5u8,
+        bedrock_id: 6u8,
         effects: &[Effect {
             effect_type: &StatusEffect::NIGHT_VISION,
             duration: 9600i32,
@@ -221,6 +242,7 @@ impl Potion {
     pub const LONG_POISON: Self = Self {
         name: "long_poison",
         id: 29u8,
+        bedrock_id: 26u8,
         effects: &[Effect {
             effect_type: &StatusEffect::POISON,
             duration: 1800i32,
@@ -234,6 +256,7 @@ impl Potion {
     pub const LONG_REGENERATION: Self = Self {
         name: "long_regeneration",
         id: 32u8,
+        bedrock_id: 29u8,
         effects: &[Effect {
             effect_type: &StatusEffect::REGENERATION,
             duration: 1800i32,
@@ -247,6 +270,7 @@ impl Potion {
     pub const LONG_SLOW_FALLING: Self = Self {
         name: "long_slow_falling",
         id: 41u8,
+        bedrock_id: 41u8,
         effects: &[Effect {
             effect_type: &StatusEffect::SLOW_FALLING,
             duration: 4800i32,
@@ -260,6 +284,7 @@ impl Potion {
     pub const LONG_SLOWNESS: Self = Self {
         name: "long_slowness",
         id: 17u8,
+        bedrock_id: 18u8,
         effects: &[Effect {
             effect_type: &StatusEffect::SLOWNESS,
             duration: 4800i32,
@@ -273,6 +298,7 @@ impl Potion {
     pub const LONG_STRENGTH: Self = Self {
         name: "long_strength",
         id: 35u8,
+        bedrock_id: 32u8,
         effects: &[Effect {
             effect_type: &StatusEffect::STRENGTH,
             duration: 9600i32,
@@ -286,6 +312,7 @@ impl Potion {
     pub const LONG_SWIFTNESS: Self = Self {
         name: "long_swiftness",
         id: 14u8,
+        bedrock_id: 15u8,
         effects: &[Effect {
             effect_type: &StatusEffect::SPEED,
             duration: 9600i32,
@@ -299,6 +326,7 @@ impl Potion {
     pub const LONG_TURTLE_MASTER: Self = Self {
         name: "long_turtle_master",
         id: 20u8,
+        bedrock_id: 38u8,
         effects: &[
             Effect {
                 effect_type: &StatusEffect::SLOWNESS,
@@ -323,6 +351,7 @@ impl Potion {
     pub const LONG_WATER_BREATHING: Self = Self {
         name: "long_water_breathing",
         id: 23u8,
+        bedrock_id: 20u8,
         effects: &[Effect {
             effect_type: &StatusEffect::WATER_BREATHING,
             duration: 9600i32,
@@ -336,6 +365,7 @@ impl Potion {
     pub const LONG_WEAKNESS: Self = Self {
         name: "long_weakness",
         id: 38u8,
+        bedrock_id: 35u8,
         effects: &[Effect {
             effect_type: &StatusEffect::WEAKNESS,
             duration: 4800i32,
@@ -349,6 +379,7 @@ impl Potion {
     pub const LUCK: Self = Self {
         name: "luck",
         id: 39u8,
+        bedrock_id: 2u8,
         effects: &[Effect {
             effect_type: &StatusEffect::LUCK,
             duration: 6000i32,
@@ -362,11 +393,13 @@ impl Potion {
     pub const MUNDANE: Self = Self {
         name: "mundane",
         id: 1u8,
+        bedrock_id: 1u8,
         effects: &[],
     };
     pub const NIGHT_VISION: Self = Self {
         name: "night_vision",
         id: 4u8,
+        bedrock_id: 5u8,
         effects: &[Effect {
             effect_type: &StatusEffect::NIGHT_VISION,
             duration: 3600i32,
@@ -380,6 +413,7 @@ impl Potion {
     pub const OOZING: Self = Self {
         name: "oozing",
         id: 44u8,
+        bedrock_id: 45u8,
         effects: &[Effect {
             effect_type: &StatusEffect::OOZING,
             duration: 3600i32,
@@ -393,6 +427,7 @@ impl Potion {
     pub const POISON: Self = Self {
         name: "poison",
         id: 28u8,
+        bedrock_id: 25u8,
         effects: &[Effect {
             effect_type: &StatusEffect::POISON,
             duration: 900i32,
@@ -406,6 +441,7 @@ impl Potion {
     pub const REGENERATION: Self = Self {
         name: "regeneration",
         id: 31u8,
+        bedrock_id: 28u8,
         effects: &[Effect {
             effect_type: &StatusEffect::REGENERATION,
             duration: 900i32,
@@ -419,6 +455,7 @@ impl Potion {
     pub const SLOW_FALLING: Self = Self {
         name: "slow_falling",
         id: 40u8,
+        bedrock_id: 40u8,
         effects: &[Effect {
             effect_type: &StatusEffect::SLOW_FALLING,
             duration: 1800i32,
@@ -432,6 +469,7 @@ impl Potion {
     pub const SLOWNESS: Self = Self {
         name: "slowness",
         id: 16u8,
+        bedrock_id: 17u8,
         effects: &[Effect {
             effect_type: &StatusEffect::SLOWNESS,
             duration: 1800i32,
@@ -445,6 +483,7 @@ impl Potion {
     pub const STRENGTH: Self = Self {
         name: "strength",
         id: 34u8,
+        bedrock_id: 31u8,
         effects: &[Effect {
             effect_type: &StatusEffect::STRENGTH,
             duration: 3600i32,
@@ -458,6 +497,7 @@ impl Potion {
     pub const STRONG_HARMING: Self = Self {
         name: "strong_harming",
         id: 27u8,
+        bedrock_id: 24u8,
         effects: &[Effect {
             effect_type: &StatusEffect::INSTANT_DAMAGE,
             duration: 1i32,
@@ -471,6 +511,7 @@ impl Potion {
     pub const STRONG_HEALING: Self = Self {
         name: "strong_healing",
         id: 25u8,
+        bedrock_id: 22u8,
         effects: &[Effect {
             effect_type: &StatusEffect::INSTANT_HEALTH,
             duration: 1i32,
@@ -484,6 +525,7 @@ impl Potion {
     pub const STRONG_LEAPING: Self = Self {
         name: "strong_leaping",
         id: 10u8,
+        bedrock_id: 11u8,
         effects: &[Effect {
             effect_type: &StatusEffect::JUMP_BOOST,
             duration: 1800i32,
@@ -497,6 +539,7 @@ impl Potion {
     pub const STRONG_POISON: Self = Self {
         name: "strong_poison",
         id: 30u8,
+        bedrock_id: 27u8,
         effects: &[Effect {
             effect_type: &StatusEffect::POISON,
             duration: 432i32,
@@ -510,6 +553,7 @@ impl Potion {
     pub const STRONG_REGENERATION: Self = Self {
         name: "strong_regeneration",
         id: 33u8,
+        bedrock_id: 30u8,
         effects: &[Effect {
             effect_type: &StatusEffect::REGENERATION,
             duration: 450i32,
@@ -523,6 +567,7 @@ impl Potion {
     pub const STRONG_SLOWNESS: Self = Self {
         name: "strong_slowness",
         id: 18u8,
+        bedrock_id: 42u8,
         effects: &[Effect {
             effect_type: &StatusEffect::SLOWNESS,
             duration: 400i32,
@@ -536,6 +581,7 @@ impl Potion {
     pub const STRONG_STRENGTH: Self = Self {
         name: "strong_strength",
         id: 36u8,
+        bedrock_id: 33u8,
         effects: &[Effect {
             effect_type: &StatusEffect::STRENGTH,
             duration: 1800i32,
@@ -549,6 +595,7 @@ impl Potion {
     pub const STRONG_SWIFTNESS: Self = Self {
         name: "strong_swiftness",
         id: 15u8,
+        bedrock_id: 16u8,
         effects: &[Effect {
             effect_type: &StatusEffect::SPEED,
             duration: 1800i32,
@@ -562,6 +609,7 @@ impl Potion {
     pub const STRONG_TURTLE_MASTER: Self = Self {
         name: "strong_turtle_master",
         id: 21u8,
+        bedrock_id: 39u8,
         effects: &[
             Effect {
                 effect_type: &StatusEffect::SLOWNESS,
@@ -586,6 +634,7 @@ impl Potion {
     pub const SWIFTNESS: Self = Self {
         name: "swiftness",
         id: 13u8,
+        bedrock_id: 14u8,
         effects: &[Effect {
             effect_type: &StatusEffect::SPEED,
             duration: 3600i32,
@@ -599,11 +648,13 @@ impl Potion {
     pub const THICK: Self = Self {
         name: "thick",
         id: 2u8,
+        bedrock_id: 3u8,
         effects: &[],
     };
     pub const TURTLE_MASTER: Self = Self {
         name: "turtle_master",
         id: 19u8,
+        bedrock_id: 37u8,
         effects: &[
             Effect {
                 effect_type: &StatusEffect::SLOWNESS,
@@ -628,11 +679,13 @@ impl Potion {
     pub const WATER: Self = Self {
         name: "water",
         id: 0u8,
+        bedrock_id: 0u8,
         effects: &[],
     };
     pub const WATER_BREATHING: Self = Self {
         name: "water_breathing",
         id: 22u8,
+        bedrock_id: 19u8,
         effects: &[Effect {
             effect_type: &StatusEffect::WATER_BREATHING,
             duration: 3600i32,
@@ -646,6 +699,7 @@ impl Potion {
     pub const WEAKNESS: Self = Self {
         name: "weakness",
         id: 37u8,
+        bedrock_id: 34u8,
         effects: &[Effect {
             effect_type: &StatusEffect::WEAKNESS,
             duration: 1800i32,
@@ -659,6 +713,7 @@ impl Potion {
     pub const WEAVING: Self = Self {
         name: "weaving",
         id: 43u8,
+        bedrock_id: 44u8,
         effects: &[Effect {
             effect_type: &StatusEffect::WEAVING,
             duration: 3600i32,
@@ -672,6 +727,7 @@ impl Potion {
     pub const WIND_CHARGED: Self = Self {
         name: "wind_charged",
         id: 42u8,
+        bedrock_id: 43u8,
         effects: &[Effect {
             effect_type: &StatusEffect::WIND_CHARGED,
             duration: 3600i32,

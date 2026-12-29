@@ -70,6 +70,11 @@ pub fn build() -> TokenStream {
         serde_json::from_str(&fs::read_to_string("../../assets/potion.json").unwrap())
             .expect("Failed to parse potion.json");
 
+    let bedrock: BTreeMap<String, u8> =
+        serde_json::from_str(&fs::read_to_string("../../assets/bedrock/potion_data.json").unwrap())
+            .expect("Failed to parse bedrock/potion_data.json");
+    let bedrock_ids = crate::bedrock_creative::potion_ids();
+
     let mut variants = TokenStream::new();
     let mut name_to_type = TokenStream::new();
     let mut id_to_type = TokenStream::new();
@@ -77,6 +82,13 @@ pub fn build() -> TokenStream {
     for (name, potion) in potions {
         let format_name = format_ident!("{}", name.to_shouty_snake_case());
         let id = potion.id;
+        let bedrock_id = *bedrock
+            .get(&name)
+            .unwrap_or_else(|| panic!("No Bedrock mapping for potion {name}"));
+        assert!(
+            bedrock_ids.contains(&bedrock_id),
+            "Unknown Bedrock potion metadata for {name}"
+        );
         let slots = potion.effects;
         let slots = slots.iter().map(Effect::to_tokens);
 
@@ -84,6 +96,7 @@ pub fn build() -> TokenStream {
             pub const #format_name: Self = Self {
                 name: #name,
                 id: #id,
+                bedrock_id: #bedrock_id,
                 effects: &[#(#slots),*],
             };
         }]);
@@ -98,6 +111,7 @@ pub fn build() -> TokenStream {
 
         pub struct Potion {
             pub id: u8,
+            pub bedrock_id: u8,
             pub name: &'static str,
             pub effects: &'static [Effect],
         }
@@ -159,6 +173,9 @@ pub fn build() -> TokenStream {
         }
 
         impl Potion {
+            /// Includes Bedrock-only variants for recipes accepting any potion.
+            pub const BEDROCK_IDS: &'static [u8] = &[#(#bedrock_ids),*];
+
             #variants
 
             #[must_use]
