@@ -8,7 +8,11 @@ use crate::{
         decoration::leash_knot::LeashKnotEntity,
         item::ItemEntity,
     },
-    net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
+    net::{
+        ClientPlatform,
+        bedrock::{BedrockClient, PendingUnlink},
+        java::JavaClient,
+    },
     server::Server,
     world::{
         Explosion, World,
@@ -1658,6 +1662,11 @@ impl RemovalReason {
             Self::UnloadedToChunk => true,
         }
     }
+}
+
+enum PassengerUpdate {
+    Mount(u64),
+    Exit(Vec<(Arc<Player>, Option<PendingUnlink>)>),
 }
 
 // Reserve the exit until its link update has been published. A rejected
@@ -7173,10 +7182,22 @@ impl Entity {
     /// Dismounts from the current vehicle if riding one, matching vanilla `Entity.stopRiding`.
     /// Returns `true` when no vehicle remains mounted (`false` if cancelled by a plugin).
     pub fn stop_riding(&self) -> bool {
-        if let Some(vehicle) = self.get_vehicle() {
-            let _ = vehicle.get_entity().remove_passenger(self.entity_id);
-        }
+        self.stop_riding_if(None);
         !self.has_vehicle()
+    }
+
+    pub(crate) fn stop_riding_if(&self, target: Option<u64>) {
+        let revision = self.riding_revision();
+        if let Some(vehicle) = self.get_vehicle()
+            && target.is_none_or(|id| vehicle.get_entity().entity_id as u64 == id)
+        {
+            vehicle.get_entity().remove_passenger_internal(
+                self.entity_id,
+                true,
+                Some(revision),
+                &|| true,
+            );
+        }
     }
 
     pub(crate) fn riding_revision(&self) -> u64 {
@@ -7546,7 +7567,9 @@ impl Entity {
         {
             return false;
         }
-        let source_update = if let Some(source_passengers) = source_passengers.as_mut() {
+        let source_update = if let (Some((source, _)), Some(source_passengers)) =
+            (switch, source_passengers.as_mut())
+        {
             let Some(index) = source_passengers
                 .iter()
                 .position(|current| Arc::ptr_eq(current, &passenger))
@@ -7556,7 +7579,15 @@ impl Entity {
             source_passengers.remove(index);
             passenger.on_stopped_riding();
             passenger_entity.start_boarding_cooldown();
-            Some(source_passengers.is_empty())
+            Some((
+                source,
+                source_passengers.is_empty(),
+                source.prepare_passenger_exit(
+                    &world,
+                    passenger_entity.entity_id,
+                    passenger.get_player(),
+                ),
+            ))
         } else {
             None
         };
@@ -7610,14 +7641,14 @@ impl Entity {
 
         debug_assert_eq!(switch.is_some(), source_update.is_some());
 
-        if let (Some((source, _)), Some(empty)) = (switch, source_update) {
+        if let Some((source, empty, exit)) = source_update {
             if let Some(source_vehicle) = world.get_entity_by_id(source.entity_id)
                 && std::ptr::eq(source_vehicle.get_entity(), source)
             {
                 source_vehicle.on_passenger_removed(passenger.as_ref(), empty);
             }
 
-            source.finish_passenger_switch_exit(&world, passenger.as_ref());
+            source.finish_passenger_switch_exit(&world, passenger.as_ref(), exit);
         }
 
         self.finish_passenger_mount(vehicle.as_ref(), passenger.as_ref(), &world, committed)
@@ -7704,20 +7735,12 @@ impl Entity {
         if !still_boarded() {
             return false;
         }
-        let passenger_ids: Vec<_> = self
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .map(|passenger| VarInt(passenger.get_entity().entity_id))
-            .collect();
-        let Some(index) = passenger_ids.iter().position(|id| id.0 == rider.entity_id) else {
-            return false;
-        };
-        let be_link =
-            self.bedrock_passenger_link(rider.entity_id, if index == 0 { 1 } else { 2 }, true);
-        let mount = Some((rider.entity_id, revision));
-        self.broadcast_riding_link(world, None, &passenger_ids, &be_link, mount);
+        self.broadcast_riding_link(
+            world,
+            None,
+            rider.entity_id,
+            PassengerUpdate::Mount(revision),
+        );
         still_boarded()
     }
 
@@ -7973,6 +7996,7 @@ impl Entity {
             });
 
         let empty = passengers.is_empty();
+        let exit = self.prepare_passenger_exit(&world, passenger_id, None);
         drop(passengers);
         drop(commit);
 
@@ -7982,7 +8006,7 @@ impl Entity {
             revision
         });
 
-        self.send_passenger_exit(&world, None, passenger_id);
+        self.broadcast_riding_link(&world, None, passenger_id, exit);
         revision
     }
 
@@ -8004,32 +8028,68 @@ impl Entity {
         }
     }
 
-    fn send_passenger_exit(&self, world: &World, player: Option<&Player>, passenger_id: i32) {
-        // Exit callbacks can fill a seat or put this rider back. The newer mount
-        // already published its link, so never follow it with an older unlink.
-        let passenger_ids: Vec<_> = self
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    // Register the exit under the passenger lock. Even the first game event can
+    // remount the rider and publish a new link to only some of the viewers.
+    fn prepare_passenger_exit(
+        &self,
+        world: &World,
+        rider: i32,
+        direct: Option<&Player>,
+    ) -> PassengerUpdate {
+        let chunk = self.chunk_pos.load();
+        let viewers = world
+            .players
+            .load()
             .iter()
-            .map(|p| VarInt(p.get_entity().entity_id))
+            .filter_map(|player| {
+                let client = player.client.bedrock()?;
+                if !direct.is_some_and(|p| std::ptr::eq(p, player.as_ref()))
+                    && !player
+                        .watched_section
+                        .load()
+                        .is_within_distance(chunk.x, chunk.y)
+                {
+                    return None;
+                }
+                let unlink = client.is_current_protocol().then(|| {
+                    client
+                        .pending_unlinks
+                        .begin((i64::from(self.entity_id), i64::from(rider)))
+                });
+                Some((player.clone(), unlink))
+            })
             .collect();
-        if passenger_ids.contains(&VarInt(passenger_id)) {
-            return;
-        }
-        let unlink = self.bedrock_passenger_link(passenger_id, 0, false);
-        self.broadcast_riding_link(world, player, &passenger_ids, &unlink, None);
+        PassengerUpdate::Exit(viewers)
+    }
+
+    pub(crate) fn watches_riding_link(&self, world: &World, viewer: &Player, direct: bool) -> bool {
+        let chunk = self.chunk_pos.load();
+        std::ptr::eq(viewer.world().as_ref(), world)
+            && world
+                .entity_index
+                .player_by_id(&world.players.load_full(), viewer.entity_id())
+                .is_some_and(|current| std::ptr::eq(current.as_ref(), viewer))
+            && (direct
+                || viewer
+                    .watched_section
+                    .load()
+                    .is_within_distance(chunk.x, chunk.y))
     }
 
     fn broadcast_riding_link(
         &self,
         world: &World,
         direct: Option<&Player>,
-        ids: &[VarInt],
-        link: &CSetActorLink,
-        mount: Option<(i32, u64)>,
+        rider: i32,
+        update: PassengerUpdate,
     ) {
-        let packet = CSetPassengers::new(VarInt(self.entity_id), ids);
+        let passengers = self
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seat = passengers
+            .iter()
+            .position(|p| p.get_entity().entity_id == rider);
         let chunk = self.chunk_pos.load();
         let players = world.players.load_full();
         let watchers = players.iter().filter(|player| {
@@ -8039,27 +8099,58 @@ impl Entity {
                     .load()
                     .is_within_distance(chunk.x, chunk.y)
         });
-        if let Some(java) = direct.and_then(|player| player.client.java()) {
-            java.try_send_packet(&packet);
-        }
-        World::broadcast_java_players(&packet, watchers.clone());
-        for player in direct.into_iter().chain(watchers.map(Arc::as_ref)) {
-            if let Some(client) = player.client.bedrock() {
-                crate::world::entity_tracker::TrackedEntity::send_live_link(
-                    client,
-                    self,
-                    link,
-                    mount.map(
-                        |(rider, revision)| crate::world::entity_tracker::PendingLink {
-                            viewer: player.entity_id(),
-                            vehicle: self.entity_id,
-                            rider,
-                            revision,
-                        },
-                    ),
-                    || true,
-                );
+        let (revision, viewers) = match update {
+            PassengerUpdate::Mount(expected) => {
+                let Some(index) = seat else { return };
+                if passengers[index].get_entity().riding_revision() != expected {
+                    return;
+                }
+                let viewers = watchers
+                    .clone()
+                    .filter(|player| player.client.bedrock().is_some())
+                    .map(|player| (player.clone(), None))
+                    .collect();
+                (Some(expected), viewers)
             }
+            PassengerUpdate::Exit(viewers) => (None, viewers),
+        };
+        // Java observers run on the writer. Keep the snapshot stable through enqueue.
+        if revision.is_some() || seat.is_none() {
+            let ids: Vec<_> = passengers
+                .iter()
+                .map(|p| VarInt(p.get_entity().entity_id))
+                .collect();
+            let packet = CSetPassengers::new(VarInt(self.entity_id), &ids);
+            if let Some(java) = direct.and_then(|player| player.client.java()) {
+                java.try_send_packet(&packet);
+            }
+            World::broadcast_java_players(&packet, watchers);
+        }
+        drop(passengers);
+        for (player, unlink) in viewers {
+            let Some(client) = player.client.bedrock() else {
+                continue;
+            };
+            crate::world::entity_tracker::TrackedEntity::send_live_link(
+                client,
+                self,
+                rider,
+                revision.is_some(),
+                revision.map(|revision| crate::world::entity_tracker::PendingLink {
+                    viewer: player.entity_id(),
+                    vehicle: self.entity_id,
+                    rider,
+                    revision,
+                }),
+                unlink.as_ref(),
+                || {
+                    self.watches_riding_link(
+                        world,
+                        &player,
+                        direct.is_some_and(|rider| std::ptr::eq(rider, player.as_ref())),
+                    )
+                },
+            );
         }
     }
 
@@ -8129,7 +8220,12 @@ impl Entity {
         !(dismount_event.cancelled || vehicle_exit.cancelled)
     }
 
-    fn finish_passenger_switch_exit(&self, world: &World, rider: &dyn EntityBase) {
+    fn finish_passenger_switch_exit(
+        &self,
+        world: &World,
+        rider: &dyn EntityBase,
+        exit: PassengerUpdate,
+    ) {
         let rider_entity = rider.get_entity();
         if std::ptr::eq(world, rider_entity.world.load().as_ref())
             && rider_entity
@@ -8140,7 +8236,12 @@ impl Entity {
             world.game_event(Some(rider), GameEvent::EntityDismount, self.pos.load());
         }
 
-        self.send_passenger_exit(world, rider.get_player(), rider.get_entity().entity_id);
+        self.broadcast_riding_link(
+            world,
+            rider.get_player(),
+            rider.get_entity().entity_id,
+            exit,
+        );
     }
 
     #[expect(clippy::too_many_lines)]
@@ -8223,12 +8324,14 @@ impl Entity {
                         .fetch_add(1, Ordering::Release)
                         .wrapping_add(1);
                     drop(vehicle);
-                    Some((passenger, revision, carrier))
+                    let exit =
+                        self.prepare_passenger_exit(&world, passenger_id, passenger.get_player());
+                    Some((passenger, revision, carrier, exit))
                 });
             (detached, passengers.is_empty())
         };
 
-        if let Some((passenger, riding_revision, carrier)) = removed_passenger {
+        if let Some((passenger, riding_revision, carrier, exit)) = removed_passenger {
             passenger.on_stopped_riding();
             carrier.on_passenger_removed(passenger.as_ref(), empty);
             let vehicle_box = self.bounding_box.load();
@@ -8268,12 +8371,16 @@ impl Entity {
                     .load()
                     .is_none_or(|reason| reason.should_destroy())
             {
-                world.game_event(Some(passenger.as_ref()), GameEvent::EntityDismount, exit_position);
+                world.game_event(
+                    Some(passenger.as_ref()),
+                    GameEvent::EntityDismount,
+                    exit_position,
+                );
             }
 
             passenger_entity.send_bedrock_riding_flags(riding_revision);
 
-            self.send_passenger_exit(&world, passenger.get_player(), passenger_id);
+            self.broadcast_riding_link(&world, passenger.get_player(), passenger_id, exit);
             if !reposition {
                 return passenger_entity.riding_revision() == riding_revision;
             }

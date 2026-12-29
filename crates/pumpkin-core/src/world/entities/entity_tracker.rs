@@ -1145,50 +1145,64 @@ impl TrackedEntity {
     pub(crate) fn send_live_link(
         client: &crate::net::bedrock::BedrockClient,
         carrier: &dyn EntityBase,
-        packet: &pumpkin_protocol::bedrock::client::CSetActorLink,
+        rider_id: i32,
+        rider_initiated: bool,
         mount: Option<PendingLink>,
+        unlink: Option<&crate::net::bedrock::PendingUnlink>,
         eligible: impl Fn() -> bool,
     ) {
         let vehicle = carrier.get_entity();
-        let rider = packet.link.rider_unique_id.0;
-        let mut packet = pumpkin_protocol::bedrock::client::CSetActorLink {
-            link: packet.link.clone(),
-        };
-        let stale = Self::send_rider_role(packet.link.link_type, |role| {
-            packet.link.link_type = role;
+        let rider = i64::from(rider_id);
+        let changed = || {
+            if !eligible() || unlink.is_some_and(|token| !token.is_current()) {
+                return None;
+            }
+            let (role, publication) = if let Some(link) = mount {
+                let (role, token) = link.begin_attempt(vehicle, client)?;
+                (role, Some(token))
+            } else {
+                (0, None)
+            };
+            let packet = vehicle.bedrock_passenger_link(rider_id, role, rider_initiated);
             let data = client.serialize_packet(&packet).ok()?;
             let state = OnceCell::new();
             client.try_enqueue_packet_data_filtering(
                 data,
                 |primary| {
-                    if !eligible() {
-                        return None;
-                    }
                     let passengers = vehicle
                         .passengers
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner);
-                    let ids = passengers.iter().map(|p| p.get_entity().entity_id);
-                    let current = match (Self::rider_role(ids, rider), mount) {
-                        // A rider that switched vehicles still needs an unlink.
-                        (None, _) => Some(0),
-                        // A remount can reuse both the rider ID and the seat.
-                        (Some(_), Some(link)) => link.role(&passengers),
-                        (role, None) => role,
+                    let unpublished =
+                        unlink.is_some_and(crate::net::bedrock::PendingUnlink::is_current);
+                    if !eligible() {
+                        return None;
+                    }
+                    let current = match mount {
+                        Some(link) => link.role(&passengers),
+                        None if unpublished => Some(0),
+                        None => {
+                            let ids = passengers.iter().map(|p| p.get_entity().entity_id);
+                            Some(Self::rider_role(ids, rider).unwrap_or(0))
+                        }
                     };
                     state.get_or_init(|| (passengers, current, primary.is_some()));
                     (current == Some(role)).then_some(())
                 },
                 |extra| {
-                    let Some((_guard, current, _)) = state.get() else {
+                    let Some((_guard, current, accepted)) = state.get() else {
                         // The viewer is no longer eligible for updates to any seat on this vehicle.
                         return (!Self::references_bedrock_actor(carrier, &extra)).then_some(extra);
                     };
-                    let update = BedrockUpdate::Link {
-                        vehicle: i64::from(vehicle.entity_id),
-                        rider,
-                        replacement_role: *current,
-                        keep_unlinks: false,
+                    let update = if let (Some(link), Some(token)) = (mount, &publication) {
+                        link.stale_update(*current, *accepted, token)
+                    } else {
+                        BedrockUpdate::Link {
+                            vehicle: i64::from(vehicle.entity_id),
+                            rider,
+                            replacement_role: *current,
+                            keep_unlinks: false,
+                        }
                     };
                     (!update.overlaps(vehicle.entity_id, &extra)).then_some(extra)
                 },
@@ -1197,9 +1211,12 @@ impl TrackedEntity {
             let current = current?;
             // Only retry a changed seat, never turn an obsolete mount into an
             // unlink or vice versa. The nested transition publishes its own link.
-            (role != 0 && current != 0).then_some((current, accepted))
-        });
-        if stale && let Some(link) = mount {
+            (accepted && role != 0 && current != 0 && role != current).then_some(())
+        };
+        if changed().is_some()
+            && changed().is_some()
+            && let Some(link) = mount
+        {
             vehicle
                 .world
                 .load()
@@ -2026,6 +2043,38 @@ pub(crate) struct PendingLink {
 }
 
 impl PendingLink {
+    // An earlier seat or viewer's callback can change the role or replace the ride.
+    fn begin_attempt(
+        &self,
+        vehicle: &Entity,
+        client: &crate::net::bedrock::BedrockClient,
+    ) -> Option<(u8, crate::net::bedrock::PendingUnlink)> {
+        let passengers = vehicle
+            .passengers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let role = self.role(&passengers)?;
+        let publication = client
+            .pending_unlinks
+            .begin((i64::from(self.vehicle), i64::from(self.rider)));
+        Some((role, publication))
+    }
+
+    fn stale_update(
+        &self,
+        current: Option<u8>,
+        accepted: bool,
+        publication: &crate::net::bedrock::PendingUnlink,
+    ) -> BedrockUpdate {
+        // A cancelled primary can have a replacement. Never undo a nested publication.
+        BedrockUpdate::Link {
+            vehicle: i64::from(self.vehicle),
+            rider: i64::from(self.rider),
+            keep_unlinks: publication.is_current(),
+            replacement_role: current.filter(|_| !accepted),
+        }
+    }
+
     fn role(&self, passengers: &[Arc<dyn EntityBase>]) -> Option<u8> {
         passengers
             .iter()
@@ -2218,31 +2267,15 @@ impl EntityTracker {
                 continue;
             };
             let vehicle = carrier.get_entity();
-            let eligible = || {
-                let chunk = vehicle.chunk_pos.load();
-                !vehicle.is_removed()
-                    && std::ptr::eq(viewer.world().as_ref(), world)
-                    && world
-                        .get_player_by_id(link.viewer)
-                        .is_some_and(|current| Arc::ptr_eq(&current, &viewer))
-                    && viewer
-                        .watched_section
-                        .load()
-                        .is_within_distance(chunk.x, chunk.y)
-            };
-            if !eligible() {
-                continue;
-            }
-            let passengers = vehicle
-                .passengers
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let Some(role) = link.role(&passengers) else {
-                continue;
-            };
-            drop(passengers);
-            let packet = vehicle.bedrock_passenger_link(link.rider, role, false);
-            TrackedEntity::send_live_link(client, carrier.as_ref(), &packet, Some(link), eligible);
+            TrackedEntity::send_live_link(
+                client,
+                carrier.as_ref(),
+                link.rider,
+                false,
+                Some(link),
+                None,
+                || !vehicle.is_removed() && vehicle.watches_riding_link(world, &viewer, false),
+            );
         }
     }
 

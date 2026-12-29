@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex, PoisonError, atomic::AtomicBool, atomic::Ordering};
+use std::sync::{
+    Arc, Mutex, PoisonError,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
 
 use pumpkin_data::entity::{EntityPose, EntityType};
 use pumpkin_protocol::bedrock::client::set_actor_data::entity_data_flag;
@@ -20,6 +23,7 @@ use crate::{
             entity_dismount::EntityDismountEvent, entity_mount::EntityMountEvent,
             entity_teleport::EntityTeleportEvent,
         },
+        server::packet::PacketSentEvent,
     },
     server::Server,
 };
@@ -315,15 +319,11 @@ async fn queued_riding_flags(client: &crate::net::bedrock::BedrockClient, id: i3
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_dismount_retries_interrupted_flags_on_a_clean_player_tracker_tick() -> TestResult {
-    use crate::{
-        entity::player::Player, net::bedrock::nethernet::test_packets,
-        plugin::server::packet::PacketSentEvent,
-    };
+    use crate::{entity::player::Player, net::bedrock::nethernet::test_packets};
     use pumpkin_protocol::bedrock::client::set_actor_data::entity_data_key;
     use pumpkin_protocol::{Packet, bedrock::client::CSetActorData};
 
     use pumpkin_protocol::bedrock::client::set_actor_data::{MetadataValue, SyncedActorDataList};
-    use std::sync::atomic::AtomicUsize;
 
     struct Interrupt(Arc<Player>, AtomicUsize);
     impl EventRwHandler<PacketSentEvent> for Interrupt {
@@ -2079,7 +2079,6 @@ async fn boat_dismount_uses_the_rider_heading() -> TestResult {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_sneak_exit_waits_for_a_new_key_press() -> TestResult {
     use pumpkin_protocol::java::server::play::SPlayerInput;
-    use std::sync::atomic::AtomicUsize;
 
     struct CountExits(AtomicBool, AtomicUsize);
     impl EventRwHandler<EntityDismountEvent> for CountExits {
@@ -2418,9 +2417,28 @@ async fn immediate_dismount_invalidates_mount_result() -> TestResult {
     Ok(())
 }
 
+struct CancelRemount(i32, i32, AtomicBool);
+impl EventRwHandler<PacketSentEvent> for CancelRemount {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut PacketSentEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if event.player.entity_id() == self.0
+                && link_role(event, self.1).is_some_and(|role| role != 0)
+                && self.2.swap(false, Ordering::Relaxed)
+            {
+                event.cancelled = true;
+            }
+        })
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn callback_remount_keeps_both_editions_linked() -> TestResult {
     use pumpkin_data::packet::CURRENT_MC_VERSION;
+
     use pumpkin_protocol::{
         java::{
             client::play::{CKeepAlive, CSetPassengers},
@@ -2440,6 +2458,7 @@ async fn callback_remount_keeps_both_editions_linked() -> TestResult {
             std::num::NonZeroU8::new(4).ok_or("view")?,
         ));
     }
+    let other = link_watcher(&server, &world).await?;
     let boat = Arc::new(BoatEntity::new(Entity::new(
         world.clone(),
         CENTER,
@@ -2447,6 +2466,17 @@ async fn callback_remount_keeps_both_editions_linked() -> TestResult {
     )));
     world.spawn_entity(boat.clone());
     let rider = mount_pig(&world, &(boat.clone() as Arc<dyn EntityBase>));
+    server
+        .plugin_manager
+        .register_blocking::<PacketSentEvent, _>(
+            Arc::new(CancelRemount(
+                other.entity_id(),
+                rider.get_entity().entity_id,
+                AtomicBool::new(true),
+            )),
+            EventPriority::Normal,
+            None,
+        );
     server
         .plugin_manager
         .register_blocking::<GenericGameEvent, _>(
@@ -2485,6 +2515,11 @@ async fn callback_remount_keeps_both_editions_linked() -> TestResult {
     assert_eq!(passengers, [rider_id, rider_id]);
     let link = (i64::from(boat_id), i64::from(rider_id), 1);
     assert_eq!(links, [link, link]);
+    assert_eq!(bedrock_links(&other).await?, [link, (link.0, link.1, 0)]);
+    world.entity_tracker.update_all(&world);
+    assert!(bedrock_links(&bedrock).await?.is_empty());
+    assert!(bedrock_links(&other).await?.is_empty());
+    other.client.bedrock().ok_or("bedrock")?.clear_player();
     world.level.shutdown().await;
     Ok(())
 }
@@ -2845,32 +2880,37 @@ async fn check_portal_seat(case: PortalRider) -> TestResult {
     Ok(())
 }
 
+struct Reverse(Arc<PigEntity>, Arc<BoatEntity>, AtomicBool, AtomicBool);
+impl EventRwHandler<PacketSentEvent> for Reverse {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut PacketSentEvent,
+    ) -> BoxFuture<'a, ()> {
+        use pumpkin_protocol::{Packet, bedrock::client::CSetActorLink};
+        Box::pin(async move {
+            if event.packet_id != CSetActorLink::PACKET_ID {
+                return;
+            }
+            if self.2.swap(false, Ordering::Relaxed) {
+                if self.0.get_entity().has_vehicle() {
+                    self.1
+                        .get_entity()
+                        .remove_passenger_sync(self.0.get_entity().entity_id);
+                } else {
+                    assert!(Entity::start_riding(self.0.clone(), self.1.clone(), true));
+                }
+            } else if self.3.load(Ordering::Relaxed)
+                && link_role(event, self.0.get_entity().entity_id).is_some_and(|role| role != 0)
+            {
+                event.cancelled = true;
+            }
+        })
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_link_observer_cannot_publish_a_superseded_mount_or_exit() -> TestResult {
-    use crate::plugin::server::packet::PacketSentEvent;
-    use pumpkin_protocol::{Packet, bedrock::client::CSetActorLink};
-    struct Reverse(Arc<PigEntity>, Arc<BoatEntity>, AtomicBool);
-    impl EventRwHandler<PacketSentEvent> for Reverse {
-        fn handle<'a>(
-            &'a self,
-            _: &'a Arc<Server>,
-            event: &'a mut PacketSentEvent,
-        ) -> BoxFuture<'a, ()> {
-            Box::pin(async move {
-                if event.packet_id == CSetActorLink::PACKET_ID
-                    && self.2.swap(false, Ordering::Relaxed)
-                {
-                    if self.0.get_entity().has_vehicle() {
-                        self.1
-                            .get_entity()
-                            .remove_passenger_sync(self.0.get_entity().entity_id);
-                    } else {
-                        assert!(Entity::start_riding(self.0.clone(), self.1.clone(), true));
-                    }
-                }
-            })
-        }
-    }
     let folder = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&folder).await?;
     let viewer = bedrock_rider(&server, &world, "Viewer").await?;
@@ -2885,6 +2925,7 @@ async fn bedrock_link_observer_cannot_publish_a_superseded_mount_or_exit() -> Te
         .bedrock()
         .ok_or("bedrock")?
         .set_player(viewer.clone());
+    let other = link_watcher(&server, &world).await?;
     let boat = Arc::new(BoatEntity::new(Entity::new(
         world.clone(),
         CENTER,
@@ -2893,7 +2934,12 @@ async fn bedrock_link_observer_cannot_publish_a_superseded_mount_or_exit() -> Te
     let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
     assert!(world.spawn_entity(boat.clone()));
     assert!(world.spawn_entity(pig.clone()));
-    let listener = Arc::new(Reverse(pig.clone(), boat.clone(), AtomicBool::new(true)));
+    let listener = Arc::new(Reverse(
+        pig.clone(),
+        boat.clone(),
+        AtomicBool::new(true),
+        AtomicBool::new(false),
+    ));
     server
         .plugin_manager
         .register_blocking(listener.clone(), EventPriority::Normal, None);
@@ -2907,6 +2953,25 @@ async fn bedrock_link_observer_cannot_publish_a_superseded_mount_or_exit() -> Te
     boat.get_entity().remove_passenger_sync(id);
     assert_mounted(boat.get_entity(), pig.get_entity());
     assert_eq!(bedrock_links(&viewer).await?, [(carrier, i64::from(id), 1)]);
+    assert_eq!(
+        bedrock_links(&other).await?,
+        [
+            (carrier, i64::from(id), 0),
+            (carrier, i64::from(id), 1),
+            (carrier, i64::from(id), 1),
+        ]
+    );
+    // The first viewer's callback must not suppress the second viewer's unlink.
+    listener.2.store(true, Ordering::Relaxed);
+    listener.3.store(true, Ordering::Relaxed);
+    boat.get_entity().remove_passenger_sync(id);
+    assert_mounted(boat.get_entity(), pig.get_entity());
+    assert_eq!(bedrock_links(&viewer).await?, [(carrier, i64::from(id), 0)]);
+    assert_eq!(bedrock_links(&other).await?, [(carrier, i64::from(id), 0)]);
+    listener.3.store(false, Ordering::Relaxed);
+    world.entity_tracker.update_all(&world);
+    assert!(bedrock_links(&viewer).await?.is_empty());
+    assert!(bedrock_links(&other).await?.is_empty());
     // Promoting a second rider during its link callback must replace role 2 with 1.
     let rear = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
     assert!(world.spawn_entity(rear.clone()));
@@ -2920,6 +2985,7 @@ async fn bedrock_link_observer_cannot_publish_a_superseded_mount_or_exit() -> Te
         ]
     );
     viewer.client.bedrock().ok_or("bedrock")?.clear_player();
+    other.client.bedrock().ok_or("bedrock")?.clear_player();
     world.level.shutdown().await;
     Ok(())
 }
@@ -3207,19 +3273,20 @@ async fn bedrock_respects_cancellation_of_a_stale_link_retry() -> TestResult {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_link_repair_skips_a_viewer_leaving_range_during_send() -> TestResult {
+    check_link_retry(LinkRetry::LeaveImmediately).await?;
     check_link_retry(LinkRetry::LeaveRange).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_link_repair_keeps_a_replacement_unlink() -> TestResult {
-    check_link_retry(LinkRetry::ReplaceUnlink).await
+    check_link_retry(LinkRetry::ReplaceUnlink).await?;
+    check_link_retry(LinkRetry::CancelReplacement).await?;
+    check_link_retry(LinkRetry::AcceptReplacement).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_mount_link_does_not_publish_a_newer_cancelled_ride() -> TestResult {
-    use crate::plugin::server::packet::PacketSentEvent;
     use pumpkin_protocol::{Packet, bedrock::client::CSetActorLink};
-    use std::sync::atomic::AtomicUsize;
 
     struct Remount(Arc<BoatEntity>, i32, Arc<PigEntity>, AtomicUsize);
     impl EventRwHandler<PacketSentEvent> for Remount {
@@ -3280,6 +3347,9 @@ async fn bedrock_mount_link_does_not_publish_a_newer_cancelled_ride() -> TestRes
         bedrock_links(&viewer).await?,
         [unlink(front), unlink(rear.get_entity().entity_id)]
     );
+    world.entity_tracker.update_all(&world);
+    assert!(bedrock_links(&viewer).await?.is_empty());
+    assert_eq!(listener.3.load(Ordering::Relaxed), 4);
     shutdown_vehicle_world(&world).await;
     Ok(())
 }
@@ -3289,8 +3359,11 @@ enum LinkRetry {
     Repair,
     Cancel,
     Remount,
+    LeaveImmediately,
     LeaveRange,
     ReplaceUnlink,
+    CancelReplacement,
+    AcceptReplacement,
 }
 
 async fn link_watcher(
@@ -3343,66 +3416,95 @@ fn push_extra_unlink(
     event.extra_packets.push((event.packet_id, payload.into()));
 }
 
-fn links_rider(event: &crate::plugin::server::packet::PacketSentEvent, rider: i32) -> bool {
+fn link_role(event: &crate::plugin::server::packet::PacketSentEvent, rider: i32) -> Option<u8> {
     use pumpkin_protocol::{
         Packet, bedrock::client::CSetActorLink, codec::var_long::VarLong, serial::PacketRead,
     };
 
     let mut data = event.payload.as_ref();
-    event.packet_id == CSetActorLink::PACKET_ID
-        && VarLong::read(&mut data).is_ok()
-        && VarLong::read(&mut data).is_ok_and(|id| id.0 == i64::from(rider))
+    if event.packet_id != CSetActorLink::PACKET_ID {
+        return None;
+    }
+    let _vehicle = VarLong::read(&mut data).ok()?;
+    (VarLong::read(&mut data).ok()?.0 == i64::from(rider)).then(|| u8::read(&mut data).ok())?
+}
+
+struct Shuffle {
+    boat: Arc<dyn EntityBase>,
+    front: i32,
+    rear: Arc<PigEntity>,
+    attempts: AtomicUsize,
+    action: LinkRetry,
+}
+impl EventRwHandler<PacketSentEvent> for Shuffle {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut PacketSentEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let rear = self.rear.get_entity().entity_id;
+            if link_role(event, rear).is_none() {
+                return;
+            }
+            let board = |rider: Arc<dyn EntityBase>| {
+                assert!(Entity::start_riding(rider, self.boat.clone(), true));
+            };
+            match self.attempts.fetch_add(1, Ordering::Relaxed) {
+                2 if matches!(
+                    self.action,
+                    LinkRetry::ReplaceUnlink
+                        | LinkRetry::CancelReplacement
+                        | LinkRetry::AcceptReplacement
+                ) =>
+                {
+                    self.boat.get_entity().remove_passenger_sync(rear);
+                    if self.action != LinkRetry::ReplaceUnlink {
+                        board(self.rear.clone());
+                    }
+                    push_extra_unlink(event, self.boat.get_entity(), rear);
+                }
+                3 if matches!(
+                    self.action,
+                    LinkRetry::ReplaceUnlink
+                        | LinkRetry::CancelReplacement
+                        | LinkRetry::AcceptReplacement
+                ) =>
+                {
+                    event.cancelled = true;
+                }
+                0 => {
+                    self.boat.get_entity().remove_passenger_sync(self.front);
+                    if self.action == LinkRetry::LeaveImmediately {
+                        leave_range_with_extra_links(event, self.boat.get_entity());
+                    }
+                }
+                1 => {
+                    event.cancelled = self.action == LinkRetry::Cancel;
+                    board(event.player.clone());
+                }
+                2 if self.action == LinkRetry::Remount => {
+                    self.boat.get_entity().remove_passenger_sync(rear);
+                    board(self.rear.clone());
+                }
+                // Suppress the new ride's own link so a stale repair is observable.
+                4 if matches!(
+                    self.action,
+                    LinkRetry::Remount | LinkRetry::CancelReplacement
+                ) =>
+                {
+                    event.cancelled = true;
+                }
+                2 if self.action == LinkRetry::LeaveRange => {
+                    leave_range_with_extra_links(event, self.boat.get_entity());
+                }
+                _ => {}
+            }
+        })
+    }
 }
 
 async fn check_link_retry(action: LinkRetry) -> TestResult {
-    use crate::plugin::server::packet::PacketSentEvent;
-    use std::sync::atomic::AtomicUsize;
-    struct Shuffle {
-        boat: Arc<dyn EntityBase>,
-        front: i32,
-        rear: Arc<PigEntity>,
-        attempts: AtomicUsize,
-        action: LinkRetry,
-    }
-    impl EventRwHandler<PacketSentEvent> for Shuffle {
-        fn handle<'a>(
-            &'a self,
-            _: &'a Arc<Server>,
-            event: &'a mut PacketSentEvent,
-        ) -> BoxFuture<'a, ()> {
-            Box::pin(async move {
-                let rear = self.rear.get_entity().entity_id;
-                if !links_rider(event, rear) {
-                    return;
-                }
-                let board = |rider: Arc<dyn EntityBase>| {
-                    assert!(Entity::start_riding(rider, self.boat.clone(), true));
-                };
-                match self.attempts.fetch_add(1, Ordering::Relaxed) {
-                    2 if self.action == LinkRetry::ReplaceUnlink => {
-                        self.boat.get_entity().remove_passenger_sync(rear);
-                        push_extra_unlink(event, self.boat.get_entity(), rear);
-                    }
-                    3 if self.action == LinkRetry::ReplaceUnlink => event.cancelled = true,
-                    0 => self.boat.get_entity().remove_passenger_sync(self.front),
-                    1 => {
-                        event.cancelled = self.action == LinkRetry::Cancel;
-                        board(event.player.clone());
-                    }
-                    2 if self.action == LinkRetry::Remount => {
-                        self.boat.get_entity().remove_passenger_sync(rear);
-                        board(self.rear.clone());
-                    }
-                    // Suppress the new ride's own link so a stale repair is observable.
-                    4 if self.action == LinkRetry::Remount => event.cancelled = true,
-                    2 if self.action == LinkRetry::LeaveRange => {
-                        leave_range_with_extra_links(event, self.boat.get_entity());
-                    }
-                    _ => {}
-                }
-            })
-        }
-    }
     let folder = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&folder).await?;
     let viewer = link_watcher(&server, &world).await?;
@@ -3427,9 +3529,17 @@ async fn check_link_retry(action: LinkRetry) -> TestResult {
         .plugin_manager
         .register_blocking(listener.clone(), EventPriority::Normal, None);
     assert!(Entity::start_riding(rear, boat.clone(), true));
-    assert_eq!(listener.attempts.load(Ordering::Relaxed), 2);
+    let immediate = bedrock_links(&viewer).await?;
+    if action == LinkRetry::LeaveImmediately {
+        assert_eq!(
+            immediate.last(),
+            Some(&(-42, i64::from(viewer.entity_id()), 1))
+        );
+    } else {
+        assert_eq!(listener.attempts.load(Ordering::Relaxed), 2);
+    }
     let rear_link = |link: &(i64, i64, u8)| link.1 == id;
-    assert!(!bedrock_links(&viewer).await?.iter().any(rear_link));
+    assert!(!immediate.iter().any(rear_link));
     world.entity_tracker.update_all(&world);
     let links = bedrock_links(&viewer).await?;
     if action == LinkRetry::LeaveRange {
@@ -3439,7 +3549,9 @@ async fn check_link_retry(action: LinkRetry) -> TestResult {
     let (attempts, role) = match action {
         LinkRetry::Repair => (3, Some(2)),
         LinkRetry::Cancel => (2, None),
-        LinkRetry::Remount => (5, Some(0)), // Only the dismount may reach the viewer.
+        LinkRetry::AcceptReplacement => (5, Some(2)),
+        LinkRetry::Remount | LinkRetry::CancelReplacement => (5, Some(0)), // Only the dismount may reach the viewer.
+        LinkRetry::LeaveImmediately => (1, None),
         LinkRetry::LeaveRange => (3, None),
         LinkRetry::ReplaceUnlink => (4, Some(0)),
     };
