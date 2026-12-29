@@ -28,13 +28,22 @@ pub fn register(id: u8, name: &str) {
 
 /// Keep disk lookups in sync with the IDs assigned by the datapack registry.
 pub fn replace<'a>(entries: impl Iterator<Item = (u8, &'a str)>) {
+    let mut current = CUSTOM_BIOMES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut biomes = CustomBiomes::default();
     for (id, name) in entries {
         insert(&mut biomes, id, name);
+        // Plugins set these at runtime, so a reload must not drop them.
+        if let Some(&biome) = current
+            .ids
+            .get(name)
+            .and_then(|old_id| current.features_from.get(old_id))
+        {
+            biomes.features_from.insert(id, biome);
+        }
     }
-    *CUSTOM_BIOMES
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = biomes;
+    *current = biomes;
 }
 
 pub(crate) fn direct_bits() -> u8 {

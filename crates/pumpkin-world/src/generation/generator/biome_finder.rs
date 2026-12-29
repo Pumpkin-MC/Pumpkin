@@ -7,7 +7,7 @@ use crate::biome::BiomeSupplier;
 use crate::generation::biome_coords;
 use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
 
-use super::{VanillaGenerator, WorldGenerator};
+use super::{StructureQueryFailed, VanillaGenerator, WorldGenerator};
 
 /// Finds the closest position whose sampled biome id is contained in
 /// `targets`, mirroring vanilla's `BiomeSource.findClosestBiome3d`.
@@ -29,7 +29,13 @@ pub fn find_closest_biome_3d<S: BuildHasher>(
     horizontal_step: i32,
     vertical_step: i32,
 ) -> Option<(BlockPos, u8)> {
-    let search = |min_y: i32, max_y: i32, biome_at: &mut dyn FnMut(i32, i32, i32) -> Option<u8>| {
+    let search = |min_y: i32,
+                  max_y: i32,
+                  biome_at: &mut dyn FnMut(
+        i32,
+        i32,
+        i32,
+    ) -> Result<Option<u8>, StructureQueryFailed>| {
         search_rings(
             origin,
             targets,
@@ -37,6 +43,8 @@ pub fn find_closest_biome_3d<S: BuildHasher>(
             &out_from_origin(origin.0.y, min_y, max_y, vertical_step),
             biome_at,
         )
+        .ok()
+        .flatten()
     };
     // Plugin generators sample their biomes through the worker's biome query.
     let custom = |generator: &dyn super::CustomChunkGenerator| {
@@ -60,7 +68,9 @@ pub fn find_closest_biome_3d<S: BuildHasher>(
             .vanilla
             .as_deref()
             .and_then(|generator| find_in_noise_world(generator, targets, search)),
-        WorldGenerator::Hybrid(hybrid) => hybrid.base.as_deref().and_then(custom),
+        // Overlays can only be asked for their biomes by generating a whole chunk.
+        WorldGenerator::Hybrid(hybrid) if hybrid.has_biome_overlay() => None,
+        WorldGenerator::Hybrid(hybrid) => hybrid.biome_base().and_then(custom),
         WorldGenerator::Custom(generator) => custom(generator.as_ref()),
     }
 }
@@ -68,7 +78,11 @@ pub fn find_closest_biome_3d<S: BuildHasher>(
 fn find_in_noise_world<S: BuildHasher>(
     generator: &VanillaGenerator,
     targets: &HashSet<u8, S>,
-    search: impl Fn(i32, i32, &mut dyn FnMut(i32, i32, i32) -> Option<u8>) -> Option<(BlockPos, u8)>,
+    search: impl Fn(
+        i32,
+        i32,
+        &mut dyn FnMut(i32, i32, i32) -> Result<Option<u8>, StructureQueryFailed>,
+    ) -> Option<(BlockPos, u8)>,
 ) -> Option<(BlockPos, u8)> {
     // Vanilla intersects the request with `BiomeSource#possibleBiomes` first,
     // so asking for a biome that cannot generate in this dimension returns
@@ -88,7 +102,7 @@ fn find_in_noise_world<S: BuildHasher>(
     let max_y =
         i32::from(generator.settings.shape.min_y) + i32::from(generator.settings.shape.height);
     search(min_y, max_y, &mut |x, y, z| {
-        Some(
+        Ok(Some(
             supplier
                 .biome(
                     biome_coords::from_block(x),
@@ -97,31 +111,33 @@ fn find_in_noise_world<S: BuildHasher>(
                     &mut sampler,
                 )
                 .id,
-        )
+        ))
     })
 }
 
 /// Probes the columns of square rings around `origin`, nearest ring first, at each of `ys`.
+/// Stops at the first failed query, since the next ones would most likely fail too.
 fn search_rings<S: BuildHasher>(
     origin: BlockPos,
     targets: &HashSet<u8, S>,
     (horizontal_radius, horizontal_step): (i32, i32),
     ys: &[i32],
-    biome_at: &mut dyn FnMut(i32, i32, i32) -> Option<u8>,
-) -> Option<(BlockPos, u8)> {
+    biome_at: &mut dyn FnMut(i32, i32, i32) -> Result<Option<u8>, StructureQueryFailed>,
+) -> Result<Option<(BlockPos, u8)>, StructureQueryFailed> {
     let mut check_column = |x: i32, z: i32| {
-        ys.iter().find_map(|&y| {
-            biome_at(x, y, z)
-                .filter(|id| targets.contains(id))
-                .map(|id| (BlockPos::new(x, y, z), id))
-        })
+        for &y in ys {
+            if let Some(id) = biome_at(x, y, z)?.filter(|id| targets.contains(id)) {
+                return Ok(Some((BlockPos::new(x, y, z), id)));
+            }
+        }
+        Ok(None)
     };
 
     let rings = horizontal_radius / horizontal_step;
     for radius in 0..=rings {
         if radius == 0 {
-            if let Some(found) = check_column(origin.0.x, origin.0.z) {
-                return Some(found);
+            if let Some(found) = check_column(origin.0.x, origin.0.z)? {
+                return Ok(Some(found));
             }
             continue;
         }
@@ -131,8 +147,8 @@ fn search_rings<S: BuildHasher>(
             for dz in [-radius, radius] {
                 let x = origin.0.x + dx * horizontal_step;
                 let z = origin.0.z + dz * horizontal_step;
-                if let Some(found) = check_column(x, z) {
-                    return Some(found);
+                if let Some(found) = check_column(x, z)? {
+                    return Ok(Some(found));
                 }
             }
         }
@@ -140,14 +156,14 @@ fn search_rings<S: BuildHasher>(
             for dx in [-radius, radius] {
                 let x = origin.0.x + dx * horizontal_step;
                 let z = origin.0.z + dz * horizontal_step;
-                if let Some(found) = check_column(x, z) {
-                    return Some(found);
+                if let Some(found) = check_column(x, z)? {
+                    return Ok(Some(found));
                 }
             }
         }
     }
 
-    None
+    Ok(None)
 }
 
 /// Y levels to probe, ordered outwards from `origin` (upwards first) and

@@ -188,8 +188,8 @@ pub trait CustomChunkGenerator: Send + Sync {
     }
 
     /// Raw ID of the biome this generator puts at block `(x, y, z)`, for biome searches.
-    fn biome_id_at(&self, _x: i32, _y: i32, _z: i32) -> Option<u8> {
-        None
+    fn biome_id_at(&self, _x: i32, _y: i32, _z: i32) -> Result<Option<u8>, StructureQueryFailed> {
+        Ok(None)
     }
 }
 
@@ -445,7 +445,11 @@ impl HybridChunkGenerator {
 
     #[must_use]
     pub fn uses_vanilla_biomes_only(&self) -> bool {
-        self.phases.biomes.is_vanilla() && !self.overlays.iter().any(|o| o.phases.biomes)
+        self.phases.biomes.is_vanilla() && !self.has_biome_overlay()
+    }
+
+    fn has_biome_overlay(&self) -> bool {
+        self.overlays.iter().any(|o| o.phases.biomes)
     }
 
     #[must_use]

@@ -334,8 +334,9 @@ impl GenerationCache for Cache {
     fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32 {
         let dx = (x >> 4) - self.x;
         let dy = (z >> 4) - self.z;
-        debug_assert!(dx < self.size && dy < self.size);
-        debug_assert!(dx >= 0 && dy >= 0);
+        if dx < 0 || dy < 0 || dx >= self.size || dy >= self.size {
+            return 0;
+        }
         match &self.chunks[(dx * self.size + dy) as usize] {
             Chunk::Level(data) => {
                 let heightmap = data
@@ -353,8 +354,9 @@ impl GenerationCache for Cache {
     fn top_motion_blocking_block_no_leaves_height_exclusive(&self, x: i32, z: i32) -> i32 {
         let dx = (x >> 4) - self.x;
         let dy = (z >> 4) - self.z;
-        debug_assert!(dx < self.size && dy < self.size);
-        debug_assert!(dx >= 0 && dy >= 0);
+        if dx < 0 || dy < 0 || dx >= self.size || dy >= self.size {
+            return 0;
+        }
         match &self.chunks[(dx * self.size + dy) as usize] {
             Chunk::Level(data) => {
                 let heightmap = data
@@ -371,8 +373,9 @@ impl GenerationCache for Cache {
     fn top_block_height_exclusive(&self, x: i32, z: i32) -> i32 {
         let dx = (x >> 4) - self.x;
         let dy = (z >> 4) - self.z;
-        debug_assert!(dx < self.size && dy < self.size);
-        debug_assert!(dx >= 0 && dy >= 0);
+        if dx < 0 || dy < 0 || dx >= self.size || dy >= self.size {
+            return 0;
+        }
         match &self.chunks[(dx * self.size + dy) as usize] {
             Chunk::Level(data) => {
                 let heightmap = data
@@ -389,8 +392,9 @@ impl GenerationCache for Cache {
     fn top_block_wg_height_exclusive(&self, x: i32, z: i32) -> i32 {
         let dx = (x >> 4) - self.x;
         let dy = (z >> 4) - self.z;
-        debug_assert!(dx < self.size && dy < self.size);
-        debug_assert!(dx >= 0 && dy >= 0);
+        if dx < 0 || dy < 0 || dx >= self.size || dy >= self.size {
+            return 0;
+        }
         match &self.chunks[(dx * self.size + dy) as usize] {
             Chunk::Level(data) => {
                 let heightmap = data

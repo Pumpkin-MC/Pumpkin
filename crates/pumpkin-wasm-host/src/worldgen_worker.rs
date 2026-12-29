@@ -2040,6 +2040,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
          err_ptr: u32,
          err_cap: u32|
          -> wasmtime::Result<i32> {
+            charge(&mut caller, table_len as usize)?;
             let (mem, buf) = memory_and_chunk(&mut caller)?;
             let table = guest_str(mem, table_ptr, table_len)?.to_string();
             let result = buf
@@ -2501,22 +2502,6 @@ impl SyncWasmWorldgen {
             run_vanilla(cache, FeatureSteps::ALL);
         }
     }
-
-    /// The worker's answer for the biome at block `(x, y, z)`, ignoring unknown IDs.
-    fn query_biome_id(&self, x: i32, y: i32, z: i32) -> Result<Option<u8>, StructureQueryFailed> {
-        Ok(self
-            .query("structure_biome", WORKER_QUERY_FUEL_BUDGET, |worker| {
-                worker
-                    .exports
-                    .structure_biome
-                    .as_ref()
-                    .map(|biome| biome.call(&mut worker.store, (x, y, z)))
-                    .transpose()
-            })
-            .ok_or(StructureQueryFailed)?
-            .and_then(|id| u8::try_from(id).ok())
-            .filter(|&id| is_known_biome_id(id)))
-    }
 }
 
 impl CustomChunkGenerator for SyncWasmWorldgen {
@@ -2569,8 +2554,19 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
             .and_then(|y| i32::try_from(y).ok()))
     }
 
-    fn biome_id_at(&self, x: i32, y: i32, z: i32) -> Option<u8> {
-        self.query_biome_id(x, y, z).ok().flatten()
+    fn biome_id_at(&self, x: i32, y: i32, z: i32) -> Result<Option<u8>, StructureQueryFailed> {
+        Ok(self
+            .query("structure_biome", WORKER_QUERY_FUEL_BUDGET, |worker| {
+                worker
+                    .exports
+                    .structure_biome
+                    .as_ref()
+                    .map(|biome| biome.call(&mut worker.store, (x, y, z)))
+                    .transpose()
+            })
+            .ok_or(StructureQueryFailed)?
+            .and_then(|id| u8::try_from(id).ok())
+            .filter(|&id| is_known_biome_id(id)))
     }
 
     fn structure_biome(
@@ -2580,7 +2576,7 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
         z: i32,
     ) -> Result<Option<&'static pumpkin_data::chunk::Biome>, StructureQueryFailed> {
         // No vanilla structure lists the void, which keeps them out of unbound plugin biomes.
-        Ok(self.query_biome_id(x, y, z)?.map(|id| {
+        Ok(self.biome_id_at(x, y, z)?.map(|id| {
             pumpkin_world::biome::worldgen_biome(id)
                 .unwrap_or(&pumpkin_data::biome::Biome::THE_VOID)
         }))

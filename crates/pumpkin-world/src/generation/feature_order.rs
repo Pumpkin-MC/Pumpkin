@@ -124,18 +124,16 @@ pub fn select_features(biome_ids: &[u8], step: usize) -> Vec<(usize, PlacedFeatu
         .iter()
         .filter_map(|&id| crate::biome::worldgen_biome(id))
         .collect();
-    if biomes.iter().any(|b| NETHER_BIOME_IDS.contains(&b.id)) {
-        select_features_for_dimension(&biomes, step, &NETHER_BIOME_IDS, &NETHER_FEATURES_PER_STEP)
-    } else if biomes.iter().any(|b| END_BIOME_IDS.contains(&b.id)) {
-        select_features_for_dimension(&biomes, step, &END_BIOME_IDS, &END_FEATURES_PER_STEP)
-    } else {
-        select_features_for_dimension(
-            &biomes,
-            step,
-            &OVERWORLD_BIOME_IDS,
-            &OVERWORLD_FEATURES_PER_STEP,
-        )
-    }
+    // A custom biome can take its features from another dimension's biome, so one chunk can need
+    // more than one list.
+    [
+        (&OVERWORLD_BIOME_IDS, &OVERWORLD_FEATURES_PER_STEP),
+        (&NETHER_BIOME_IDS, &NETHER_FEATURES_PER_STEP),
+        (&END_BIOME_IDS, &END_FEATURES_PER_STEP),
+    ]
+    .into_iter()
+    .flat_map(|(ids, features)| select_features_for_dimension(&biomes, step, ids, features))
+    .collect()
 }
 
 fn select_features_for_dimension(
@@ -153,6 +151,10 @@ fn select_features_for_dimension(
         if let Some(features) = biome.features.get(step) {
             selected.extend(features.iter().copied());
         }
+    }
+
+    if selected.is_empty() {
+        return Vec::new();
     }
 
     features_per_step
@@ -304,6 +306,17 @@ mod tests {
                 select_features(&[Biome::CHERRY_GROVE.id], step)
             );
             assert!(select_features(&[239], step).is_empty());
+        }
+
+        // A nether biome's features don't replace the ones of the overworld biome next to it.
+        crate::biome::custom::register(237, "pumpkin_test:nether_bound");
+        crate::biome::custom::set_features_from(237, &Biome::CRIMSON_FOREST);
+        for step in 0..OVERWORLD_FEATURES_PER_STEP.len() {
+            let mixed = select_features(&[Biome::CHERRY_GROVE.id, 237], step);
+            for biome in [&Biome::CHERRY_GROVE, &Biome::CRIMSON_FOREST] {
+                let alone = select_features(&[biome.id], step);
+                assert!(alone.iter().all(|feature| mixed.contains(feature)));
+            }
         }
     }
 }

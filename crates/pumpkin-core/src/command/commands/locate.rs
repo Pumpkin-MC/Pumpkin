@@ -17,6 +17,7 @@ use pumpkin_world::generation::generator::structure_finder::{
 use rustc_hash::FxHashSet;
 
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
+use crate::command::argument_types::registry::RegistryArgument;
 use crate::command::argument_types::resource_key::BIOME_REGISTRY;
 use crate::command::argument_types::resource_or_tag::{
     POI_REGISTRY, ResourceOrTag, ResourceOrTagArgument, ResourceOrTagKeyArgument,
@@ -426,8 +427,14 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             )
             .then(
                 literal("biome").then(
-                    argument(ARG_BIOME, ResourceOrTagArgument(BIOME_REGISTRY.clone()))
-                        .executes(LocateBiomeExecutor),
+                    argument(
+                        ARG_BIOME,
+                        RegistryArgument {
+                            key: ResourceOrTagKeyArgument(BIOME_REGISTRY.clone()),
+                            allow_tags: true,
+                        },
+                    )
+                    .executes(LocateBiomeExecutor),
                 ),
             )
             .then(
