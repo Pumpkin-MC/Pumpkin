@@ -1,3 +1,8 @@
+//! Identifies the scope of a task independently of the thread that runs it.
+//!
+//! Each world and region has its own identifier. A scheduler checks the domain
+//! on submission so a request cannot enter another world's or region's queue.
+
 macro_rules! domain_id {
     ($name:ident) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -22,55 +27,29 @@ domain_id!(RegionDomainId);
 domain_id!(EntityDomainId);
 domain_id!(ExternalDomainId);
 
-/// Identifies the scheduler owner responsible for executing a unit of work.
+/// Identifies the queue a task is intended for.
 ///
-/// A domain serializes task polls. Tasks may interleave whenever they suspend;
-/// submission order does not imply completion order or transaction isolation.
-///
-/// An operation targeting another domain must be submitted to that domain
-/// using owned inputs. The calling task awaits until the target domain returns
-/// an owned result. Domain-owned references and lock guards must never cross
-/// that suspension boundary. Only Global admission is currently implemented.
+/// The caller selects a scheduler and submits a request for its domain. A matching
+/// domain lets the scheduler accept the request. Access to live region state
+/// still requires the current region route and its owner.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ExecutionDomain {
-    /// Owns server-wide work that cannot yet be assigned to a narrower owner.
-    ///
-    /// All plugin-capable work initially runs here while the scheduler is
-    /// introduced. It also provides a safe fallback for operations spanning
-    /// several worlds, regions, or entities.
-    ///
-    /// Global work is ordered against other Global work, so excessive use of
-    /// this domain reduces parallelism but preserves correctness.
+    /// Server-wide work, such as a change to a shared registry.
     Global,
 
-    /// Owns work affecting one complete world or dimension.
-    ///
-    /// This includes operations that are world-specific but cannot safely be
-    /// assigned to one region, such as world lifecycle, weather, time, or
-    /// coordination across several regions in the same world.
+    /// Changes shared by one world, such as installing a new generator.
     World(WorldDomainId),
 
-    /// Owns state associated with one independently schedulable world region.
-    ///
-    /// Chunk ticks, block entities, scheduled block work, spawning, and
-    /// region-scoped events should execute with region ownership.
-    /// This means that work in the same region is ordered while work over
-    /// different, unrelated regions are parallel.
+    /// Work for one region. A region can contain many chunks, players and entities.
     Region(RegionDomainId),
 
-    /// Owns work associated with one movable player or entity.
+    /// Work that follows a player or entity between regions.
     ///
-    /// Entity ticks, movement, combat, AI, vehicles, and lifecycle operations
-    /// execute through the entity's current owner. Teleporting, changing
-    /// dimensions, mounting, spawning, or despawning must transfer or
-    /// invalidate the previous ownership generation before work continues.
+    /// The caller resolves the current region before dispatch. A teleport can
+    /// change that choice while a request waits. This crate has no entity queue.
     Entity(EntityDomainId),
 
-    /// Identifies scheduler-visible work owned outside normal game-state
-    /// domains.
-    ///
-    /// This can represent an external integration or completion source that
-    /// participates in scheduler parking and wakeup. Not to replace Tokio
-    /// for socket, filesystem, or other asynchronous I/O.
+    /// Work routed by an external integration, such as a network service.
+    /// The integration supplies its own executor.
     External(ExternalDomainId),
 }

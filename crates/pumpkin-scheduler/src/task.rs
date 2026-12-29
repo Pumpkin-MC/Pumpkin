@@ -1,3 +1,9 @@
+//! Requests, execution context and results for queued tasks.
+//!
+//! A request owns the inputs needed to start its future. Once the queue accepts
+//! the request, the queue owns the task and the caller receives a [`TaskHandle`].
+//! The task can finish even if the caller has already dropped the handle.
+
 use std::{
     future::Future,
     pin::Pin,
@@ -9,7 +15,7 @@ use futures::channel::oneshot;
 
 use crate::{ExecutionDomain, SchedulerError};
 
-/// Identity assigned to one admitted task within a scheduler
+/// Identifies one task accepted by a scheduler.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SchedulerTaskId(pub(crate) u64);
 
@@ -20,15 +26,18 @@ impl SchedulerTaskId {
     }
 }
 
-/// Owned causal metadata preserved across suspension and worker moves
+/// Identifies a task and its place in a chain of calls.
 ///
-/// A child inherits this chain only while it's parent is still valid
+/// Pass this context to [`TaskRequest::child`] to schedule related work on the
+/// same queue. The child gets its own ID and inherits the first task's chain ID.
+/// The scheduler checks that the parent is still active when it accepts the child.
 #[derive(Clone, Debug)]
 pub struct TaskContext {
     pub(crate) id: SchedulerTaskId,
     pub(crate) chain: SchedulerTaskId,
     pub(crate) parent: Option<SchedulerTaskId>,
     pub(crate) owner: Arc<()>,
+    pub(crate) domain: ExecutionDomain,
 }
 
 impl TaskContext {
@@ -46,14 +55,18 @@ impl TaskContext {
     }
     #[must_use]
     pub const fn domain(&self) -> ExecutionDomain {
-        ExecutionDomain::Global
+        self.domain
     }
 }
 
 pub type TaskFuture<T> = Pin<Box<dyn Future<Output = Result<T, SchedulerError>> + Send + 'static>>;
 pub type TaskWork<T = ()> = Box<dyn FnOnce(TaskContext) -> TaskFuture<T> + Send + 'static>;
 
-/// Owned asynchronous work. The factory itself runs on the Global domain scheduler driver
+/// An asynchronous operation to run on a particular scheduler.
+///
+/// The scheduler calls the supplied function when the task first runs. A rejected
+/// request therefore never starts the operation. Move owned inputs into the
+/// function and return the result through the [`TaskHandle`].
 pub struct TaskRequest<T = ()> {
     pub(crate) domain: ExecutionDomain,
     pub(crate) parent: Option<TaskContext>,
@@ -89,9 +102,9 @@ impl<T> TaskRequest<T> {
     }
 }
 
-/// Awaitable owned result
+/// An awaitable handle to an owned task's result.
 ///
-/// Note: Dropping the handle does not cancel it's active work
+/// Dropping the handle does not cancel its active work.
 #[must_use = "await the handle to observe task completion or failure"]
 pub struct TaskHandle<T = ()> {
     pub(crate) context: TaskContext,
