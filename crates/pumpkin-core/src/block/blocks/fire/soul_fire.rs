@@ -5,7 +5,7 @@ use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::BlockAccessor;
 
-use crate::block::{BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs};
+use crate::block::{BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, PlacedArgs};
 
 use super::FireBlockBase;
 use crate::block::OnEntityCollisionArgs;
@@ -28,6 +28,10 @@ impl SoulFireBlock {
 }
 
 impl BlockBehaviour for SoulFireBlock {
+    fn placed(&self, args: PlacedArgs<'_>) {
+        FireBlockBase::try_light_portal(&args);
+    }
+
     fn on_entity_collision(&self, args: OnEntityCollisionArgs<'_>) {
         FireBlockBase::apply_fire_collision(&args, true);
     }
