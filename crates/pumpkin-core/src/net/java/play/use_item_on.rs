@@ -225,6 +225,7 @@ impl JavaClient {
                 server,
             );
             if result.consumes_action() {
+                let committed = player.commit_used_hand_stack(slot_index, &before, &item);
                 if (used_item || !is_vehicle) && Arc::ptr_eq(&player.world(), &world) {
                     let block = world.get_block(&position);
                     trigger_item_used_on_block_advancement(
@@ -236,7 +237,9 @@ impl JavaClient {
                         is_vehicle.then(|| world.get_block_state_id(&position)),
                     );
                 }
-                sync_used_hand_item(player, hand, slot_index, &before, &item);
+                if let Some(stack) = committed {
+                    publish_used_hand_item(player, hand, slot_index, &before, &stack);
+                }
 
                 if is_vehicle {
                     Self::send_vehicle_block_use_feedback(
@@ -718,18 +721,6 @@ fn trigger_item_used_on_block_advancement(
     );
 }
 
-fn sync_used_hand_item(
-    player: &Player,
-    hand: Hand,
-    slot_index: usize,
-    before: &ItemStack,
-    after: &ItemStack,
-) {
-    if let Some(stack) = player.commit_used_hand_stack(slot_index, before, after) {
-        publish_used_hand_item(player, hand, slot_index, before, &stack);
-    }
-}
-
 fn publish_used_hand_item(
     player: &Player,
     hand: Hand,
@@ -905,6 +896,94 @@ mod tests {
             version,
             BlockPos::new(-7, 64, 12)
         ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn anchor_debits_before_advancement_completion() -> TestResult {
+        use crate::{
+            plugin::{
+                BoxFuture, EventPriority, EventRwHandler,
+                api::events::player::player_advancement_done::PlayerAdvancementDoneEvent,
+            },
+            server::Server,
+        };
+        use pumpkin_data::block_properties::RespawnAnchorLikeProperties;
+        struct ReplaceHand(std::sync::atomic::AtomicU8);
+        impl EventRwHandler<PlayerAdvancementDoneEvent> for ReplaceHand {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PlayerAdvancementDoneEvent,
+            ) -> BoxFuture<'a, ()> {
+                let inventory = event.player.inventory();
+                let held = inventory.held_item();
+                self.0
+                    .store(held.item_count, std::sync::atomic::Ordering::Relaxed);
+                inventory.set_held_item(held.copy_with_count(held.item_count));
+                Box::pin(std::future::ready(()))
+            }
+        }
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let (player, _peer) = java_rider(&server, &world, "Anchor")?;
+        player.get_entity().set_pos(Vector3::new(8.5, 64.0, 7.5));
+        let position = BlockPos::new(8, 64, 8);
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(8, 64, 8, Block::RESPAWN_ANCHOR.default_state.id);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+        let advancement = Advancement::ADVENTURE_USE_LODESTONE;
+        {
+            let mut advancements = player
+                .advancements
+                .lock()
+                .map_err(|_| "Advancement lock poisoned")?;
+            advancements.set_player(&player);
+            advancements.active_listeners.insert(
+                "minecraft:item_used_on_block",
+                vec![ActiveCriterionListener {
+                    advancement,
+                    criterion: "use_lodestone",
+                    conditions: Arc::new(CriterionConditions::ItemUsedOnBlock(
+                        ItemUsedOnBlockPredicate::from_value(&serde_json::Value::Null),
+                    )),
+                }],
+            )
+        };
+
+        let observer = Arc::new(ReplaceHand(0.into()));
+        server
+            .plugin_manager
+            .register_blocking(observer.clone(), EventPriority::Normal, None);
+        let stack = ItemStack::new(2, &Item::GLOWSTONE);
+        player.inventory().set_held_item(stack.clone());
+        player
+            .client
+            .java()
+            .ok_or("Java client")?
+            .handle_use_item_on(
+                &player,
+                &SUseItemOn {
+                    hand: VarInt(0),
+                    position,
+                    face: VarInt(i32::from(BlockDirection::Up.to_index())),
+                    cursor_pos: Vector3::new(0.5, 0.5, 0.5),
+                    inside_block: false,
+                    is_against_world_border: false,
+                    sequence: VarInt(1),
+                },
+                &server,
+            )
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(
+            RespawnAnchorLikeProperties::from_state_id(world.get_block_state_id(&position)).charges,
+            1
+        );
+        assert!(player.has_advancement(advancement));
+        assert_eq!(observer.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_ne!(player.inventory().held_item().uid, stack.uid);
+        assert_eq!(player.inventory().held_item().item_count, 1);
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

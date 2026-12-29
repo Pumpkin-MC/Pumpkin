@@ -1560,6 +1560,23 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         }
     }
 
+    /// An explosion may still own a cause that has left the world.
+    fn damage_from_explosion(
+        &self,
+        caller: &dyn EntityBase,
+        amount: f32,
+        explosion: &Explosion<'_>,
+    ) -> bool {
+        self.damage_with_context(
+            caller,
+            amount,
+            explosion.damage_type(),
+            None,
+            explosion.source(),
+            explosion.indirect_source(),
+        )
+    }
+
     fn damage_with_context(
         &self,
         caller: &dyn EntityBase,

@@ -73,17 +73,16 @@ impl TntMinecart {
     }
 
     /// Vanilla `primeFuse`; callers check `isPrimed` first like vanilla.
-    pub(super) fn prime_fuse(&self, entity: &Entity, cause: Option<&dyn EntityBase>) {
+    pub(super) fn prime_fuse(&self, entity: &Entity, cause: Option<Arc<dyn EntityBase>>) {
         let world = entity.world.load();
         if !world.level_info.load().game_rules.tnt_explodes {
             return;
         }
 
-        let owner = cause.and_then(|source| world.get_entity_by_id(source.get_entity().entity_id));
         *self
             .ignition_source
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = owner;
+            .unwrap_or_else(PoisonError::into_inner) = cause;
         self.fuse.store(Self::FUSE, Ordering::Relaxed);
         world.send_entity_status(entity, EntityStatus::TntPrime, ActorEventID::PrimeTNTCart);
         if !entity.silent.load(Ordering::Relaxed) {

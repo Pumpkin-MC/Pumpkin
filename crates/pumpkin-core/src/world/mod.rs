@@ -8588,7 +8588,7 @@ impl World {
         let (_save_guard, raids_data, snapshot) = loop {
             let guard = self.dimension_data_save_lock.lock().await;
             let delay = delays.next().filter(|_| save_all_entities);
-            let raids_data = {
+            let raids_data = save_all_entities.then(|| {
                 let _raids_tick = self
                     .raids_tick_lock
                     .lock()
@@ -8597,7 +8597,7 @@ impl World {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .to_save_data()
-            };
+            });
             let snapshot = self
                 .snapshot_dragon_fight(save_all_entities, delay.is_some())
                 .await;
@@ -8615,9 +8615,19 @@ impl World {
         };
         let folder = self.level.level_folder.dim_folder.clone();
         tokio::task::spawn_blocking(move || {
-            let raids = pumpkin_world::world_info::data_files::write_raids(&folder, &raids_data)
-                .map_err(|err| format!("Failed to save raids: {err}"));
             let (fight, IncompleteSnapshots { busy, refused }) = snapshot?;
+            // Only a complete dimension snapshot covers every wave's raiders.
+            // A periodic dragon arena save can omit their chunks entirely.
+            let raids = if !busy.is_empty() || !refused.is_empty() {
+                Err(format!(
+                    "Incomplete entity snapshots in chunks {busy:?}, refused {refused:?}"
+                ))
+            } else if let Some(raids) = raids_data {
+                pumpkin_world::world_info::data_files::write_raids(&folder, &raids)
+                    .map_err(|err| format!("Failed to save raids: {err}"))
+            } else {
+                Ok(())
+            };
             if let Some(data) = fight {
                 pumpkin_world::world_info::data_files::write_saved_data(
                     &folder,
@@ -8625,14 +8635,6 @@ impl World {
                     data,
                 )
                 .map_err(|err| format!("Failed to save dragon fight: {err}"))?;
-            }
-            if !busy.is_empty() || !refused.is_empty() {
-                let incomplete =
-                    format!("Incomplete entity snapshots in chunks {busy:?}, refused {refused:?}");
-                return Err(match raids {
-                    Ok(()) => incomplete,
-                    Err(error) => format!("{error}, {incomplete}"),
-                });
             }
             raids
         })

@@ -436,13 +436,76 @@ impl AbstractMinecart {
         );
     }
 
+    fn hurt_cart(
+        &self,
+        amount: f32,
+        damage_type: DamageType,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+        retained: Option<&Arc<dyn EntityBase>>,
+    ) -> bool {
+        let entity = &self.vehicle.entity;
+        if !entity.is_alive() {
+            return true;
+        }
+        // Plugins cancel the hit before a TNT cart can prime or explode.
+        let world = entity.world.load_full();
+        if !self.vehicle.damage_event_allows(amount, source) {
+            return false;
+        }
+        if !self.vehicle.is_alive_in(&world) {
+            // A removed vehicle absorbed the hit. Returning false would deflect the arrow.
+            return self.vehicle.entity.is_removed();
+        }
+        let credit = || {
+            retained.cloned().or_else(|| {
+                cause.and_then(|cause| world.get_entity_by_id(cause.get_entity().entity_id))
+            })
+        };
+        // Vanilla `MinecartTNT.hurtServer`: a burning arrow sets the cart off even before the
+        // invulnerability check. Only arrows do (MC-119000), whatever `mobGriefing` says
+        // (MC-312790), and the arrow's speed powers the blast (MC-312963).
+        if let MinecartKind::Tnt(minecart) = &self.kind
+            && let Some(arrow) = source.filter(|source| {
+                is_abstract_arrow(source.get_entity().entity_type) && source.is_on_fire()
+            })
+        {
+            minecart.explode(
+                self,
+                arrow.get_entity().velocity.load().length_squared(),
+                credit(),
+            );
+            if !self.vehicle.is_alive_in(&world) {
+                return true;
+            }
+        }
+        if entity.is_invulnerable_to(&damage_type, cause) {
+            return false;
+        }
+
+        // `MinecartTNT.shouldSourceDestroy`
+        let should_source_destroy = matches!(self.kind, MinecartKind::Tnt(_))
+            && tnt::damage_source_ignites_tnt(&damage_type, source);
+        let destroys = self.vehicle.hurt(amount, cause, should_source_destroy);
+        if !self.vehicle.is_alive_in(&world) {
+            return entity.is_removed();
+        }
+        if destroys {
+            self.destroy(&world, &damage_type, source, credit);
+        } else if creative_attacker(cause) {
+            // A creative player's projectile discards the cart too (MC-21098).
+            self.vehicle.discard(&world, source);
+        }
+        true
+    }
+
     /// Vanilla `VehicleEntity.destroy(level, source)` and the `MinecartTNT` override.
     fn destroy(
         &self,
         world: &Arc<World>,
         damage_type: &DamageType,
         source: Option<&dyn EntityBase>,
-        cause: Option<&dyn EntityBase>,
+        credit: impl FnOnce() -> Option<Arc<dyn EntityBase>>,
     ) {
         let entity = &self.vehicle.entity;
         if let MinecartKind::Tnt(minecart) = &self.kind
@@ -450,7 +513,7 @@ impl AbstractMinecart {
                 || entity.velocity.load().horizontal_length_squared() >= tnt::IGNITE_SPEED_SQUARED)
         {
             if !minecart.is_primed() {
-                minecart.prime_fuse(entity, cause);
+                minecart.prime_fuse(entity, credit());
                 let mut rng = rand::rng();
                 minecart.set_fuse(rng.random_range(0..20) + rng.random_range(0..20));
             }
@@ -817,6 +880,21 @@ impl EntityBase for AbstractMinecart {
         VehicleEntity::ignore_explosion(explosion, world)
     }
 
+    fn damage_from_explosion(
+        &self,
+        _caller: &dyn EntityBase,
+        amount: f32,
+        explosion: &crate::world::Explosion<'_>,
+    ) -> bool {
+        self.hurt_cart(
+            amount,
+            explosion.damage_type(),
+            explosion.source(),
+            explosion.indirect_source(),
+            explosion.retained_cause(),
+        )
+    }
+
     fn damage_with_context(
         &self,
         _caller: &dyn EntityBase,
@@ -826,56 +904,7 @@ impl EntityBase for AbstractMinecart {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
-        let entity = &self.vehicle.entity;
-        if !entity.is_alive() {
-            return true;
-        }
-        // Plugins cancel the hit before a TNT cart can prime or explode.
-        let world = entity.world.load_full();
-        if !self.vehicle.damage_event_allows(amount, source) {
-            return false;
-        }
-        if !self.vehicle.is_alive_in(&world) {
-            // A removed vehicle absorbed the hit. Returning false would deflect the arrow.
-            return self.vehicle.entity.is_removed();
-        }
-        // Vanilla `MinecartTNT.hurtServer`: a burning arrow sets the cart off even before the
-        // invulnerability check. Only arrows do (MC-119000), whatever `mobGriefing` says
-        // (MC-312790), and the arrow's speed powers the blast (MC-312963).
-        if let MinecartKind::Tnt(minecart) = &self.kind
-            && let Some(arrow) = source.filter(|source| {
-                is_abstract_arrow(source.get_entity().entity_type) && source.is_on_fire()
-            })
-        {
-            let credit =
-                cause.and_then(|cause| world.get_entity_by_id(cause.get_entity().entity_id));
-            minecart.explode(
-                self,
-                arrow.get_entity().velocity.load().length_squared(),
-                credit,
-            );
-            if !self.vehicle.is_alive_in(&world) {
-                return true;
-            }
-        }
-        if entity.is_invulnerable_to(&damage_type, cause) {
-            return false;
-        }
-
-        // `MinecartTNT.shouldSourceDestroy`
-        let should_source_destroy = matches!(self.kind, MinecartKind::Tnt(_))
-            && tnt::damage_source_ignites_tnt(&damage_type, source);
-        let destroys = self.vehicle.hurt(amount, cause, should_source_destroy);
-        if !self.vehicle.is_alive_in(&world) {
-            return entity.is_removed();
-        }
-        if destroys {
-            self.destroy(&world, &damage_type, source, cause);
-        } else if creative_attacker(cause) {
-            // A creative player's projectile discards the cart too (MC-21098).
-            self.vehicle.discard(&world, source);
-        }
-        true
+        self.hurt_cart(amount, damage_type, source, cause, None)
     }
 
     /// Vanilla `Entity.kill`; a container cart's contents drop in `on_remove`.
@@ -939,6 +968,62 @@ mod tests {
     use pumpkin_util::text::TextComponent;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chained_cart_keeps_the_disconnected_igniter() -> TestResult {
+        use crate::world::vehicle_tests::{java_rider, vehicle_world};
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let (player, _peer) = java_rider(&server, &world, "Igniter")?;
+        let pos = Vector3::new(8.5, 64.0, 8.5);
+        player.get_entity().set_pos(pos.add_raw(12.0, 0.0, 0.0));
+        let chunk = pumpkin_world::chunk::ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(8, 63, 8, pumpkin_data::Block::STONE.default_state.id);
+        world
+            .level
+            .loaded_chunks
+            .insert(pumpkin_util::math::vector2::Vector2::new(0, 0), chunk);
+        let first = Arc::new(AbstractMinecart::new(world.clone(), pos, MinecartType::Tnt));
+        let next = Arc::new(AbstractMinecart::new(
+            world.clone(),
+            pos.add_raw(1.0, 0.0, 0.0),
+            MinecartType::Tnt,
+        ));
+        assert!(world.spawn_entity(first.clone()));
+        assert!(world.spawn_entity(next.clone()));
+        let (MinecartKind::Tnt(a), MinecartKind::Tnt(b)) = (&first.kind, &next.kind) else {
+            return Err("Missing TNT carts".into());
+        };
+        assert!(first.damage_with_context(
+            first.as_ref(),
+            1.0,
+            DamageType::IN_FIRE,
+            None,
+            None,
+            Some(player.as_ref())
+        ));
+        let id = player.gameprofile.id;
+        player.remove().await;
+        drop(player);
+        assert!(world.get_player_by_uuid(id).is_none());
+        assert!(a.ignition_source().is_some());
+        a.set_fuse(0);
+        a.tick(first.as_ref());
+        assert!(first.get_entity().is_removed());
+        assert!(
+            b.is_primed(),
+            "damage {}, removed {}",
+            next.vehicle.get_damage(),
+            next.get_entity().is_removed()
+        );
+        assert_eq!(
+            b.ignition_source()
+                .map(|owner| owner.get_entity().entity_uuid),
+            Some(id)
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn hopper_suction_preserves_debited_source_until_destination_accepts() -> TestResult {

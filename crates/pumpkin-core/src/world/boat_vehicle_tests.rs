@@ -7920,6 +7920,72 @@ async fn empty_hand_pot_use_only_queues_the_negative_wobble() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_campfire_debits_before_statistics_and_rejects_stale_food() -> TestResult {
+    use crate::{
+        block::entities::campfire::CampfireBlockEntity,
+        plugin::api::events::player::player_statistic_increment::PlayerStatisticIncrementEvent,
+    };
+    use pumpkin_data::{
+        block_properties::CampfireLikeProperties, item::Item, item_stack::ItemStack,
+    };
+    use pumpkin_protocol::bedrock::server::inventory_transaction::TransactionData;
+    use pumpkin_util::math::position::BlockPos;
+    struct ReplaceFood(std::sync::atomic::AtomicU8);
+    impl EventRwHandler<PlayerStatisticIncrementEvent> for ReplaceFood {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerStatisticIncrementEvent,
+        ) -> BoxFuture<'a, ()> {
+            let inventory = event.player.inventory();
+            let held = inventory.held_item();
+            self.0.store(held.item_count, Ordering::Relaxed);
+            inventory.set_held_item(held.copy_with_count(held.item_count));
+            Box::pin(std::future::ready(()))
+        }
+    }
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let chunk = boat_placement_platform(&world);
+    let pos = BlockPos::new(8, 63, 8);
+    chunk.set_block_absolute_y(8, 63, 8, Block::CAMPFIRE.default_state.id);
+    let campfire = Arc::new(CampfireBlockEntity::new(pos));
+    world.add_block_entity(campfire.clone());
+    let (player, _packets) = bedrock_rider(&server, &world, "Chef").await?;
+    player.get_entity().set_pos(BOAT_PLACEMENT_OFFSET);
+    let client = player.client.bedrock().ok_or("Bedrock client")?;
+    let observer = Arc::new(ReplaceFood(0.into()));
+    server
+        .plugin_manager
+        .register_blocking(observer.clone(), EventPriority::Normal, None);
+    let use_stack = |stack: &ItemStack| {
+        let mut packet = bedrock_use_item_transaction(0, stack, 0);
+        if let TransactionData::UseItem(data) = &mut packet.transaction_data {
+            data.client_prediction = 1;
+            data.item_in_hand_network_id = Some(stack.uid);
+        }
+        client.handle_inventory_action(&player, packet);
+    };
+    let food = ItemStack::new(2, &Item::BEEF);
+    player.inventory().set_held_item(food.clone());
+    use_stack(&food);
+    assert_eq!(campfire.items[0].lock().unwrap().item, &Item::BEEF);
+    assert_eq!(observer.0.load(Ordering::Relaxed), 1);
+    assert_eq!(player.inventory().held_item().item_count, 1);
+    assert_ne!(player.inventory().held_item().uid, food.uid);
+    use_stack(&food);
+    assert!(campfire.items[1].lock().unwrap().is_empty());
+    let shovel = ItemStack::new(1, &Item::IRON_SHOVEL);
+    player.inventory().set_held_item(shovel.clone());
+    use_stack(&shovel);
+    assert!(!CampfireLikeProperties::from_state_id(world.get_block_state_id(&pos)).lit);
+    client.clear_player();
+    client.close().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_boat_pot_uses_the_live_hand_and_leaves_canonical_air() -> TestResult {
     use crate::block::entities::decorated_pot::DecoratedPotBlockEntity;
     use pumpkin_data::{block_properties::LeverLikeProperties, item::Item, item_stack::ItemStack};
@@ -11877,6 +11943,38 @@ async fn busy_boat_reports_incomplete_save_without_losing_dragon_fight() -> Test
     .ok_or("missing fight save")?;
     assert_eq!(saved.get_bool("previously_killed"), Some(true));
     world.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn incomplete_vehicle_save_preserves_the_previous_raid_wave() -> TestResult {
+    use crate::entity::ai::test_support::world_in_dimension;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::{difficulty::Difficulty, math::position::BlockPos};
+    use pumpkin_world::world_info::data_files::read_raids;
+    let folder = tempfile::tempdir()?;
+    let world = world_in_dimension(&folder, Dimension::THE_END);
+    let pos = BlockPos::new(8, 64, 8);
+    let set_wave = |wave| {
+        let mut raid = super::raid::Raid::new(1, pos, Difficulty::Normal);
+        raid.started = true;
+        raid.groups_spawned = wave;
+        world.raids.lock().unwrap().raid_map.insert(1, raid);
+    };
+    let saved_wave = || read_raids(&world.level.level_folder.dim_folder).raids[0].groups_spawned;
+    set_wave(1);
+    world.save_for_shutdown().await?;
+    assert_eq!(saved_wave(), 1);
+    set_wave(2);
+    let claim = world.claim_vehicle_drop(pos.chunk_position());
+    assert!(world.save_for_shutdown().await.is_err());
+    assert_eq!(saved_wave(), 1);
+    drop(claim);
+    world.save_dimension_data(false).await?;
+    assert_eq!(saved_wave(), 1);
+    world.save_for_shutdown().await?;
+    assert_eq!(saved_wave(), 2);
+    world.level.shutdown().await;
     Ok(())
 }
 

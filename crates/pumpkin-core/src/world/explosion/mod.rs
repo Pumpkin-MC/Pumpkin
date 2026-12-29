@@ -196,6 +196,10 @@ impl<'a> Explosion<'a> {
         }
     }
 
+    pub(crate) const fn retained_cause(&self) -> Option<&Arc<dyn EntityBase>> {
+        self.indirect_source.as_ref()
+    }
+
     /// Credited explosions with a source deal `player_explosion` damage, which changes the death message.
     #[must_use]
     pub fn damage_type(&self) -> DamageType {
@@ -492,14 +496,7 @@ impl<'a> Explosion<'a> {
             {
                 let damage =
                     calc.get_entity_damage_amount(self, entity_base.as_ref(), exposure as f32);
-                entity_base.damage_with_context(
-                    entity_base.as_ref(),
-                    damage,
-                    self.damage_type(),
-                    None,
-                    self.source,
-                    self.indirect_source(),
-                );
+                entity_base.damage_from_explosion(entity_base.as_ref(), damage, self);
             }
 
             // Calculate and apply knockback
