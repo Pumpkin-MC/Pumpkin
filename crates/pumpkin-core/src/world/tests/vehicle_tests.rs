@@ -978,6 +978,7 @@ async fn check_passenger_teleport(remount: PortalRemount) -> TestResult {
             pitch: None,
             relative_rotation: false,
             missing_respawn_block: false,
+            portal_ticket: None,
         },
     );
 
@@ -2847,6 +2848,7 @@ async fn check_portal_seat(case: PortalRider) -> TestResult {
                 pitch: None,
                 relative_rotation: false,
                 missing_respawn_block: false,
+                portal_ticket: None,
             },
         );
     }
@@ -3086,6 +3088,7 @@ async fn check_player_teleport_seat(
                 pitch: None,
                 relative_rotation: false,
                 missing_respawn_block: false,
+                portal_ticket: None,
             },
         );
     }

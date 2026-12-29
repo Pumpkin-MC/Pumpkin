@@ -5855,7 +5855,8 @@ impl Player {
             yaw,
             pitch,
             missing_respawn_block,
-            ..
+            portal_ticket,
+            relative_rotation,
         } = transition;
         let current_world = self.living_entity.entity.world.load_full();
         // `PlayerChangeWorldEvent` needs both angles; an omitted one shows the current
@@ -5868,9 +5869,17 @@ impl Player {
             return false;
         }
         let (current_yaw, current_pitch) = (entity.yaw.load(), entity.pitch.load());
-        let (requested_yaw, requested_pitch) = (yaw, pitch);
-        let yaw = yaw.unwrap_or(current_yaw);
-        let pitch = pitch.unwrap_or(current_pitch);
+        let yaw_turn = yaw.filter(|_| relative_rotation);
+        let (requested_yaw, requested_pitch) = if relative_rotation {
+            (
+                yaw.map(|turn| current_yaw + turn),
+                pitch.map(|turn| current_pitch + turn),
+            )
+        } else {
+            (yaw, pitch)
+        };
+        let yaw = requested_yaw.unwrap_or(current_yaw);
+        let pitch = requested_pitch.unwrap_or(current_pitch);
 
         let Some(server) = new_world.server.upgrade() else {
             return false;
@@ -5922,10 +5931,8 @@ impl Player {
                 if self.is_sleeping() {
                     self.stop_sleep_in_bed(true, true);
                 }
-                // An axis a plugin cleared stays relative to the view after waking.
-                let (event_yaw, event_pitch) = (yaw, pitch);
-                let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
-                let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
+                // Events see absolute angles. Only keep the portal turn when plugins left it intact.
+                let yaw_turn = yaw_turn.filter(|_| yaw == requested_yaw);
 
                 // Exclude boarding on either side while detach callbacks and the
                 // asynchronous world change run. The first transfer owns this interval.
@@ -6057,9 +6064,16 @@ impl Player {
 
                 self.send_permission_lvl_update();
 
-                player.get_entity().set_pos(position);
-                player.get_entity().set_rotation(yaw, pitch);
-                player.get_entity().last_pos.store(position);
+                let event_yaw = yaw_turn.map(|turn| entity.yaw.load() + turn).or(yaw);
+                if cause == TeleportCause::NetherPortal {
+                    entity.velocity.store(entity.nether_portal_velocity(self.known_movement(), event_yaw));
+                }
+                entity.set_pos(position);
+                entity.set_rotation(
+                    event_yaw.unwrap_or_else(|| entity.yaw.load()),
+                    pitch.unwrap_or_else(|| entity.pitch.load()),
+                );
+                entity.last_pos.store(position);
 
                 // Registered after positioning, so spawns carry the new position.
                 new_world.add_arriving_player(&player);
@@ -6080,8 +6094,10 @@ impl Player {
 
                 // TODO: a world change fires both `PlayerChangeWorldEvent` and
                 // `PlayerTeleportEvent`, so plugins see two events for one teleport.
-                player.send_teleport(position, event_yaw, event_pitch, cause);
-                if cause == TeleportCause::EndPortal && current_world.dimension != Dimension::THE_END {
+                player.send_teleport(position, event_yaw, pitch, cause, yaw_turn);
+                if cause == TeleportCause::NetherPortal
+                    || (cause == TeleportCause::EndPortal && current_world.dimension != Dimension::THE_END)
+                {
                     if let Some(client) = player.client.java() {
                         client.try_send_packet(&pumpkin_protocol::java::client::play::CWorldEvent::new(
                             pumpkin_data::world::WorldEvent::SoundPortalTravel as i32,
@@ -6090,7 +6106,9 @@ impl Player {
                             false,
                         ));
                     }
-                    new_world.place_portal_ticket(BlockPos::floored_v(position));
+                    new_world.place_portal_ticket(
+                        portal_ticket.unwrap_or_else(|| BlockPos::floored_v(position)),
+                    );
                 }
 
                 if let Some(vehicle_id) = portal.and_then(|ride| ride.vehicle_id) {
@@ -6324,7 +6342,7 @@ impl Player {
         else {
             return false;
         };
-        self.send_teleport(position, yaw, pitch, cause);
+        self.send_teleport(position, yaw, pitch, cause, None);
         true
     }
 
@@ -6335,6 +6353,7 @@ impl Player {
         yaw: Option<f32>,
         pitch: Option<f32>,
         cause: TeleportCause,
+        yaw_turn: Option<f32>,
     ) {
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
         self.living_entity.entity.cancel_gateway();
@@ -6349,20 +6368,23 @@ impl Player {
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
                 client.reset_flying_ticks();
-                let keep_delta = cause == TeleportCause::EndGateway
-                    || (cause == TeleportCause::EndPortal
-                        && self.world().dimension == Dimension::THE_END);
+                let keep_delta = matches!(
+                    cause,
+                    TeleportCause::EndGateway | TeleportCause::NetherPortal
+                ) || (cause == TeleportCause::EndPortal
+                    && self.world().dimension == Dimension::THE_END);
                 let packet = CPlayerPosition::new(
                     teleport_id.into(),
                     position,
                     Vector3::new(0.0, 0.0, 0.0),
-                    yaw.unwrap_or(0.0),
+                    yaw_turn.or(yaw).unwrap_or(0.0),
                     pitch.unwrap_or(0.0),
                     [
                         keep_delta.then_some(PositionFlag::DeltaX),
                         keep_delta.then_some(PositionFlag::DeltaY),
                         keep_delta.then_some(PositionFlag::DeltaZ),
-                        yaw.is_none().then_some(PositionFlag::YRot),
+                        (cause == TeleportCause::NetherPortal).then_some(PositionFlag::RotateDelta),
+                        (yaw_turn.is_some() || yaw.is_none()).then_some(PositionFlag::YRot),
                         pitch.is_none().then_some(PositionFlag::XRot),
                     ]
                     .into_iter()
@@ -9727,7 +9749,7 @@ impl EntityBase for Player {
             if !current() {
                 return None;
             }
-            self.send_teleport(position, yaw, pitch, cause);
+            self.send_teleport(position, yaw, pitch, cause, None);
             if cause == TeleportCause::EndGateway {
                 world.place_portal_ticket(BlockPos::floored_v(position));
             }
