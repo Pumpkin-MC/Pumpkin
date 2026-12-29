@@ -270,11 +270,11 @@ impl BlockBehaviour for SculkSensorBlock {
         if args.block.id == BlockId::CALIBRATED_SCULK_SENSOR {
             let mut props = CalibratedSculkSensorLikeProperties::default(args.block);
             props.facing = args.player.living_entity.entity.get_horizontal_facing();
-            props.waterlogged = args.replacing.water_source();
+            props.waterlogged = args.replaces_water_source();
             props.to_state_id(args.block)
         } else {
             let mut props = SculkSensorLikeProperties::default(args.block);
-            props.waterlogged = args.replacing.water_source();
+            props.waterlogged = args.replaces_water_source();
             props.to_state_id(args.block)
         }
     }
@@ -318,18 +318,6 @@ impl BlockBehaviour for SculkSensorBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        let calibrated = args.block.id == BlockId::CALIBRATED_SCULK_SENSOR;
-        if args.world.get_block_entity(args.position).is_none() {
-            if calibrated {
-                args.world
-                    .add_block_entity(Arc::new(CalibratedSculkSensorBlockEntity::new(
-                        *args.position,
-                    )));
-            } else {
-                args.world
-                    .add_block_entity(Arc::new(SculkSensorBlockEntity::new(*args.position)));
-            }
-        }
         if args.old_state_id.to_block() != args.block
             && !args
                 .world

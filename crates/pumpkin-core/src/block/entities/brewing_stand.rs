@@ -762,6 +762,10 @@ impl crate::block::entities::BlockEntity for BrewingStandBlockEntity {
         self
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     #[allow(clippy::too_many_lines)]
     fn tick(&self, world: &Arc<crate::world::World>) {
         let _ = self.world.set(Arc::downgrade(world));

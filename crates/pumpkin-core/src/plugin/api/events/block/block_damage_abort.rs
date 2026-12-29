@@ -7,6 +7,7 @@ use crate::{entity::player::Player, world::World};
 
 /// An event that occurs when a player stops damaging/mining a block before breaking it.
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct BlockDamageAbortEvent {
     pub player: Arc<Player>,
     pub block_pos: BlockPos,

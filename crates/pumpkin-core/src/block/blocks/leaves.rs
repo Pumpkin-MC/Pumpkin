@@ -25,7 +25,7 @@ pub struct LeavesBlock;
 pub fn get_distance_at(block: &Block, state_id: BlockStateId) -> u8 {
     if block.has_tag(&tag::Block::MINECRAFT_PREVENTS_NEARBY_LEAF_DECAY) {
         0
-    } else if block.has_tag(&tag::Block::MINECRAFT_LEAVES) {
+    } else if block.has_built_in_tag(&tag::Block::MINECRAFT_LEAVES) {
         OakLeavesLikeProperties::from_state_id(state_id).distance
     } else {
         DECAY_DISTANCE
@@ -88,7 +88,7 @@ impl BlockBehaviour for LeavesBlock {
     }
 
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
-        let state_id = args.world.get_block_state_id(args.position);
+        let state_id = args.state_id;
         let props = OakLeavesLikeProperties::from_state_id(state_id);
         let updated_props = update_distance(&**args.world, args.position, props);
         let new_state_id = updated_props.to_state_id(args.block);
@@ -99,7 +99,7 @@ impl BlockBehaviour for LeavesBlock {
     }
 
     fn random_tick(&self, args: RandomTickArgs<'_>) {
-        let state_id = args.world.get_block_state_id(args.position);
+        let state_id = args.state_id;
         let props = OakLeavesLikeProperties::from_state_id(state_id);
         if !props.persistent && props.distance == DECAY_DISTANCE {
             let event = crate::plugin::api::events::block::leaves_decay::LeavesDecayEvent::new(

@@ -1008,7 +1008,7 @@ fn sculk_vein_rechecks_neighbor_support_after_decoration_and_resume() {
     let wet = BlockPos::new(4, -48, 0);
     let replaced = BlockPos::new(7, -48, 0);
     for encode in [
-        |chunk: &ChunkData| Ok(chunk.internal_to_bytes()),
+        ChunkData::internal_to_bytes,
         ChunkData::internal_to_pump_bytes as fn(&ChunkData) -> _,
     ] {
         for support_removed_first in [false, true] {
@@ -1089,4 +1089,92 @@ fn sculk_vein_rechecks_neighbor_support_after_decoration_and_resume() {
             );
         }
     }
+}
+
+#[test]
+fn sulfur_pool_places_a_wet_block_entity_below_source_water() {
+    use crate::generation::{
+        feature::configured_features::CONFIGURED_FEATURES, proto_chunk::WorldgenPhaseSnapshot,
+    };
+    use pumpkin_data::{
+        Block,
+        block_properties::{PotentSulfurLikeProperties, PotentSulfurState},
+        configured_feature::ConfiguredFeature,
+        placed_feature::PlacedFeature,
+    };
+    use pumpkin_util::{
+        math::position::BlockPos,
+        random::{RandomGenerator, legacy_rand::LegacyRand},
+    };
+    let generator = get_world_gen(
+        Seed(42),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let mut chunk = ProtoChunk::new(0, 0, &generator);
+    for x in 0..16 {
+        for z in 0..16 {
+            for y in -4..=0 {
+                chunk.set_block_state(x, y, z, Block::SULFUR.default_state);
+            }
+        }
+    }
+    let min_y = chunk.generation_bottom_y();
+    let height = chunk.generation_height();
+    assert!(
+        CONFIGURED_FEATURES[&ConfiguredFeature::SulfurPool].generate(
+            &mut chunk,
+            &TestBlockRegistry,
+            min_y,
+            height,
+            PlacedFeature::SulfurPool,
+            &mut RandomGenerator::Legacy(LegacyRand::from_seed(42)),
+            BlockPos::new(8, 0, 8),
+        )
+    );
+    assert!(!chunk.block_ticks.is_empty());
+    for tick in &chunk.block_ticks {
+        assert_eq!(tick.value, &Block::CAVE_AIR);
+        assert_eq!(tick.delay, 0);
+        assert_eq!(
+            chunk.get_block_state(&tick.position.0).to_block(),
+            &Block::CAVE_AIR
+        );
+    }
+    assert!(!chunk.post_processing.is_empty());
+    assert_eq!(chunk.pending_block_entities.len(), 1);
+    let entity = &chunk.pending_block_entities[0];
+    assert_eq!(entity.get_string("id"), Some("minecraft:potent_sulfur"));
+    assert_eq!(entity.get_int("x"), Some(8));
+    assert_eq!(entity.get_int("z"), Some(8));
+    let pos = BlockPos::new(8, entity.get_int("y").unwrap(), 8);
+    let state = chunk.get_block_state(&pos.0);
+    assert_eq!(state.to_block(), &Block::POTENT_SULFUR);
+    assert_eq!(
+        PotentSulfurLikeProperties::from_state_id(state).potent_sulfur_state,
+        PotentSulfurState::Wet
+    );
+    assert_eq!(
+        chunk.get_block_state(&pos.up().0),
+        Block::WATER.default_state.id
+    );
+
+    let guest = chunk.pending_block_entities.pop().unwrap();
+    let snapshot = WorldgenPhaseSnapshot::new(&chunk);
+    chunk.add_block_entity(guest.clone());
+    chunk.add_block_entity(guest);
+    let checkpoint = snapshot.begin_vanilla_features(&mut chunk);
+    chunk.ensure_block_entity(pos, state.to_state());
+    let edits = checkpoint.finish(&mut chunk);
+    snapshot.restore(&mut chunk, Some(edits));
+    assert_eq!(chunk.pending_block_entities.len(), 1);
+
+    let mut snapshot = WorldgenPhaseSnapshot::new(&chunk);
+    snapshot.set_block_state(&mut chunk, 8, pos.0.y, 8, Block::STONE.default_state);
+    snapshot.restore(&mut chunk, None);
+    assert_eq!(chunk.pending_block_entities.len(), 1);
+    chunk.set_block_state(8, pos.0.y, 8, Block::STONE.default_state);
+    assert!(chunk.take_pending_block_entities().is_empty());
 }

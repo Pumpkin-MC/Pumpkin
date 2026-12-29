@@ -291,7 +291,8 @@ impl EntityBase for CushionEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::{java_sound_recipient, server};
+    use crate::entity::ai::test_support::java_sound_recipient;
+    use crate::test_support::TestServer;
     use pumpkin_data::{dimension::Dimension, entity::EntityType};
     use pumpkin_util::GameMode;
     use pumpkin_util::math::vector2::Vector2;
@@ -300,8 +301,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn entity_drops_controls_items_without_preventing_destruction()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = java_sound_recipient(&server, &world, "CushionBreaker")?;
         for (drops_enabled, gamemode, expected_drops) in [
@@ -350,8 +350,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fire_added_after_placement_breaks_cushions_only_when_overlapping()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         world
             .level
@@ -436,8 +435,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fire_destroys_cushion_with_tiny_overlap() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
 
         world

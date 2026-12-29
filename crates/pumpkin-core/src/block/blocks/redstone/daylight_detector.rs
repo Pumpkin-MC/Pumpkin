@@ -1,14 +1,12 @@
 use std::sync::Arc;
 
-use crate::block::entities::daylight_detector::DaylightDetectorBlockEntity;
-use pumpkin_data::game_event::GameEvent;
 use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::{cos, position::BlockPos};
 use pumpkin_world::world::BlockFlags;
 
 use crate::block::{
     BlockActionResult, BlockBehaviour, BrokenArgs, EmitsRedstonePowerArgs, GetRedstonePowerArgs,
-    NormalUseArgs, PlacedArgs,
+    NormalUseArgs,
 };
 use crate::world::World;
 
@@ -18,11 +16,6 @@ type DaylightDetectorProperties = pumpkin_data::block_properties::DaylightDetect
 pub struct DaylightDetectorBlock;
 
 impl BlockBehaviour for DaylightDetectorBlock {
-    fn placed(&self, args: PlacedArgs<'_>) {
-        args.world
-            .add_block_entity(Arc::new(DaylightDetectorBlockEntity::new(*args.position)));
-    }
-
     fn broken(&self, args: BrokenArgs<'_>) {
         args.world.remove_block_entity(args.position);
     }
@@ -37,6 +30,7 @@ impl BlockBehaviour for DaylightDetectorBlock {
             return BlockActionResult::Pass;
         }
 
+        drop(player_abilities);
         let state = args.world.get_block_state(args.position);
         let mut props = DaylightDetectorProperties::from_state_id(state.id);
         props.inverted = !props.inverted;
@@ -44,9 +38,10 @@ impl BlockBehaviour for DaylightDetectorBlock {
         let new_state = props.to_state_id(args.block);
         args.world
             .set_block_state(args.position, new_state, BlockFlags::NOTIFY_LISTENERS);
-        args.world.emit_game_event(
-            GameEvent::BlockChange.name(),
-            args.position.to_centered_f64(),
+        args.world.block_change_event(
+            Some(args.player.as_ref()),
+            args.position,
+            new_state.to_state(),
         );
 
         Self::update_signal_strength(args.world, args.position);

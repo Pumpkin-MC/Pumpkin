@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::item::registry::should_try_block_placement;
+use pumpkin_data::item::Item;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_protocol::bedrock::server::inventory_transaction::HandSlot;
 
@@ -57,7 +58,7 @@ impl BedrockClient {
                             .get_slot(screen_slot)
                             .get_cloned_stack();
                         if !current_stack.is_empty() {
-                            player.drop_item(current_stack);
+                            player.throw_item(current_stack);
 
                             player_screen_handler
                                 .get_slot(screen_slot)
@@ -96,7 +97,7 @@ impl BedrockClient {
                 let old_stack = descriptor_to_stack(&action.old_item);
                 let new_stack = descriptor_to_stack(&action.new_item);
                 if old_stack.is_empty() && !new_stack.is_empty() {
-                    player.drop_item(new_stack);
+                    player.throw_item(new_stack);
                 }
             } else if let Some(window_id) = action.window_id {
                 if let Some(screen_slot) =
@@ -224,7 +225,10 @@ impl BedrockClient {
                             )
                         };
                         if let Some(used_stack) = used() {
-                            if before_use.is_damageable() && used_stack.is_empty() {
+                            if before_use.is_damageable()
+                                && used_stack.is_empty()
+                                && held_item.item == &Item::AIR
+                            {
                                 player.increment_stat(
                                     pumpkin_data::statistic::StatisticCategory::Broken,
                                     i32::from(before_use.item.id),
@@ -270,7 +274,9 @@ impl BedrockClient {
 
                     let server_held = player.inventory().held_item();
                     if !server_held.is_empty()
-                        && server_held.item.has_tag(&tag::Item::MINECRAFT_BOATS)
+                        && server_held
+                            .item
+                            .has_built_in_tag(&tag::Item::MINECRAFT_BOATS)
                     {
                         // Bedrock sends ClickBlock (not ClickAir) when placing a boat on a block.
                         if Arc::ptr_eq(&world, &player.world()) {
@@ -281,12 +287,12 @@ impl BedrockClient {
                     } else {
                         let mut stack = held_item;
                         // TODO: vanilla ItemStack.useOn awards ITEM_USED after Item.useOn, only on a successful item interaction
-                        if !stack.is_empty() {
-                            player.increment_stat(
-                                pumpkin_data::statistic::StatisticCategory::Used,
-                                stack.item.id as i32,
-                                1,
-                            );
+                        if !stack.is_empty()
+                            && server
+                                .item_registry
+                                .should_record_use_on(stack.item, || block)
+                        {
+                            crate::item::record_item_use(player, stack.item);
                             stack = player.inventory().held_item();
                         }
                         // A statistic handler may have moved the player to another world.
@@ -314,24 +320,17 @@ impl BedrockClient {
                                 if let Some(placed_block) =
                                     pumpkin_data::Block::from_item_id(item_id)
                                 {
-                                    let dummy_use_item_on =
-                                        pumpkin_protocol::java::server::play::SUseItemOn {
-                                            hand: VarInt(0),
-                                            position: data.block_position,
-                                            face: VarInt(i32::from(data.block_face)),
-                                            cursor_pos: data.click_position,
-                                            inside_block: false,
-                                            is_against_world_border: false,
-                                            sequence: VarInt(0),
-                                        };
+                                    let place_context = crate::block::BlockPlaceContext {
+                                        clicked_pos: data.block_position,
+                                        clicked_face: face,
+                                        cursor_pos: data.click_position,
+                                    };
 
                                     if let Ok(Some(_)) = server.block_registry.place_block(
                                         player,
                                         placed_block,
                                         &server,
-                                        &dummy_use_item_on,
-                                        data.block_position,
-                                        face,
+                                        &place_context,
                                         &stack,
                                     ) && player.gamemode.load() != GameMode::Creative
                                     {
@@ -386,11 +385,7 @@ impl BedrockClient {
                         player.inventory().set_stack_in_hand(hand, held.clone());
                     }
                     if !held.is_empty() {
-                        player.increment_stat(
-                            pumpkin_data::statistic::StatisticCategory::Used,
-                            held.item.id as i32,
-                            1,
-                        );
+                        crate::item::record_item_use(player, held.item);
                     }
 
                     let event = PlayerInteractEvent::new(
@@ -551,7 +546,7 @@ impl BedrockClient {
                         {
                             server
                                 .item_registry
-                                .use_on_entity(&mut stack, player, event.target);
+                                .use_on_entity(&mut stack, player, &event.target);
                         }
                         if native_interaction.is_none() && !stack.are_equal(&before) {
                             player.increment_stat(

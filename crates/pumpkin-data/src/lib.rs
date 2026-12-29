@@ -295,6 +295,9 @@ pub mod bedrock_voxel_shape;
 #[path = "generated/tag.rs"]
 pub mod tag;
 
+#[cfg(feature = "tag")]
+pub mod loaded_tags;
+
 #[cfg(feature = "noise_router")]
 #[rustfmt::skip]
 #[path = "generated/noise_router.rs"]
@@ -315,11 +318,6 @@ pub mod suspicious_effects;
 #[rustfmt::skip]
 #[path = "generated/effect.rs"]
 pub mod effect;
-
-#[cfg(feature = "effect")]
-#[rustfmt::skip]
-#[path = "generated/status_effect.rs"]
-pub mod status_effect;
 
 #[cfg(feature = "structures")]
 #[rustfmt::skip]

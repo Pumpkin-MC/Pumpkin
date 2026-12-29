@@ -8,13 +8,12 @@ use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::tag::{Block as BlockTag, Taggable};
 use pumpkin_data::translation;
-use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId};
+use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId, Property, PropertyKey};
 use pumpkin_macros::pumpkin_block_from_tag;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
-use pumpkin_util::math::wrap_degrees;
 use pumpkin_world::world::BlockFlags;
 
 use crate::block::registry::BlockActionResult;
@@ -412,8 +411,7 @@ impl BedBlock {
             entity.yaw.load(),
         )
         .unwrap_or_else(|| bed_pos.up().to_f64().add_raw(0.0, STAND_UP_HEIGHT, 0.0));
-        let look_direction = bed_pos.to_f64().sub(&stand_up).normalize();
-        let yaw = wrap_degrees(look_direction.z.atan2(look_direction.x).to_degrees() as f32 - 90.0);
+        let yaw = dismount_helper::look_at_yaw(stand_up, bed_pos);
         entity.set_pos(stand_up);
         entity.set_rotation(yaw, 0.0);
     }
@@ -440,6 +438,12 @@ impl BedBlock {
                 || find_stand_up_position_at_offset(entity_type, world, pos, &offsets, false),
             )
         }
+    }
+
+    /// False for a block without the property, which a data pack can add to the bed tags.
+    #[must_use]
+    pub fn is_occupied(block: &Block, state_id: BlockStateId) -> bool {
+        block.get_property(state_id, PropertyKey::Occupied) == Some(Property::Occupied(true))
     }
 
     /// Vanilla `AbstractBedBlock.getSleepHeight`: the top of the bed's shape, if it has one.
@@ -541,9 +545,8 @@ fn find_stand_up_position_at_offset(
 }
 
 fn is_bunk_bed(world: &World, pos: &BlockPos) -> bool {
-    world
-        .get_block(&pos.down())
-        .has_tag(&BlockTag::MINECRAFT_BEDS)
+    let below = world.get_block(&pos.down());
+    below == &Block::STRAW_BED || below.has_built_in_tag(&BlockTag::MINECRAFT_BEDS)
 }
 
 fn is_facing_angle(direction: BlockDirection, yaw: f32) -> bool {
@@ -594,6 +597,22 @@ fn entity_prevents_sleep(entity: &Entity) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_bed_is_occupied() {
+        let occupied = |block: &'static Block| {
+            block
+                .states
+                .iter()
+                .filter(|state| BedBlock::is_occupied(block, state.id))
+                .count()
+        };
+        assert_eq!(
+            occupied(&Block::WHITE_BED),
+            Block::WHITE_BED.states.len() / 2
+        );
+        assert_eq!(occupied(&Block::STONE), 0);
+    }
 
     #[test]
     fn stand_up_offset_order_matches_vanilla() {

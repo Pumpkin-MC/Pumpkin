@@ -7,7 +7,7 @@ use pumpkin_util::text::TextComponent;
 /// a compound with a `raw` field, e.g. `{raw: "A Partner"}`. The raw value is a
 /// text component of its own, so it may also be a styled compound such as
 /// `{raw: {text: "A Partner", color: "red"}}`.
-fn read_component(tag: &NbtTag) -> Option<TextComponent> {
+pub(super) fn read_component(tag: &NbtTag) -> Option<TextComponent> {
     match tag {
         NbtTag::String(value) => Some(TextComponent::text(value.to_string())),
         NbtTag::Compound(compound) => {

@@ -1,8 +1,9 @@
 use crate::block::blocks::redstone::block_receives_redstone_power;
+use crate::block::blocks::weathering_copper::change_over_time;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, ExplodeArgs, GetStateForNeighborUpdateArgs, NormalUseArgs,
-    OnNeighborUpdateArgs, OnPlaceArgs, PathComputationType,
+    OnNeighborUpdateArgs, OnPlaceArgs, PathComputationType, RandomTickArgs,
 };
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
@@ -24,7 +25,7 @@ type TrapDoorProperties = pumpkin_data::block_properties::OakTrapdoorLikePropert
 
 fn toggle_trapdoor(player: Option<&Player>, world: &Arc<World>, block_pos: &BlockPos) {
     let (block, block_state) = world.get_block_and_state_id(block_pos);
-    if !block.has_tag(&tag::Block::MINECRAFT_TRAPDOORS) {
+    if !block.has_built_in_tag(&tag::Block::MINECRAFT_TRAPDOORS) {
         return;
     }
     let mut trapdoor_props = TrapDoorProperties::from_state_id(block_state);
@@ -65,7 +66,11 @@ fn toggle_trapdoor(player: Option<&Player>, world: &Arc<World>, block_pos: &Bloc
     } else {
         pumpkin_data::game_event::GameEvent::BlockClose
     };
-    world.emit_game_event(game_event.name(), block_pos.to_centered_f64());
+    world.game_event(
+        player.map(|p| p as &dyn crate::entity::EntityBase),
+        game_event,
+        block_pos.to_centered_f64(),
+    );
 }
 
 fn can_open_trapdoor(block: &Block) -> bool {
@@ -74,14 +79,14 @@ fn can_open_trapdoor(block: &Block) -> bool {
 
 fn get_sound(block: &Block, open: bool) -> Sound {
     if open {
-        if block.has_tag(&tag::Block::MINECRAFT_WOODEN_TRAPDOORS) {
+        if block.has_built_in_tag(&tag::Block::MINECRAFT_WOODEN_TRAPDOORS) {
             Sound::BlockWoodenTrapdoorOpen
         } else if block == &Block::IRON_TRAPDOOR {
             Sound::BlockIronTrapdoorOpen
         } else {
             Sound::BlockCopperTrapdoorOpen
         }
-    } else if block.has_tag(&tag::Block::MINECRAFT_WOODEN_TRAPDOORS) {
+    } else if block.has_built_in_tag(&tag::Block::MINECRAFT_WOODEN_TRAPDOORS) {
         Sound::BlockWoodenTrapdoorClose
     } else if block == &Block::IRON_TRAPDOOR {
         Sound::BlockIronTrapdoorClose
@@ -151,12 +156,12 @@ impl BlockBehaviour for TrapDoorBlock {
 
         let player_facing = args.player.get_entity().get_horizontal_facing();
         // placing into the clicked position means the clicked block is replaceable
-        let replaces_clicked_block = *args.position == args.use_item_on.position;
+        let replaces_clicked_block = *args.position == args.place_context.clicked_pos;
 
         let (facing, half) = trapdoor_placement(
             args.direction,
             player_facing,
-            args.use_item_on.cursor_pos.y,
+            args.place_context.cursor_pos.y,
             replaces_clicked_block,
         );
         trapdoor_props.facing = facing;
@@ -236,6 +241,10 @@ impl BlockBehaviour for TrapDoorBlock {
                     .emit_game_event(game_event.name(), args.position.to_centered_f64());
             }
         }
+    }
+
+    fn random_tick(&self, args: RandomTickArgs<'_>) {
+        change_over_time(args.world, args.position, args.block);
     }
 
     fn is_pathfindable(&self, state: &BlockState, computation_type: PathComputationType) -> bool {

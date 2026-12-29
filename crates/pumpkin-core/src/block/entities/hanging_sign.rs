@@ -4,7 +4,8 @@ use std::sync::{
 };
 
 use super::BlockEntity;
-use crate::block::entities::sign::Text;
+use crate::block::entities::sign::{SignEntityRef, Text};
+use crate::world::World;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use std::sync::Mutex;
@@ -31,7 +32,9 @@ impl BlockEntity for HangingSignBlockEntity {
     where
         Self: Sized,
     {
-        let allow_op_features = nbt.get_bool("allow_op_features").unwrap_or(false);
+        let allow_op_features = nbt
+            .get_numeric_byte("allow_op_features")
+            .is_some_and(|value| value != 0);
         let front_text = nbt
             .get("front_text")
             .map(|tag| Text::from_nbt_tag(tag, allow_op_features))
@@ -40,7 +43,9 @@ impl BlockEntity for HangingSignBlockEntity {
             .get("back_text")
             .map(|tag| Text::from_nbt_tag(tag, allow_op_features))
             .unwrap_or_default();
-        let is_waxed = nbt.get_bool("is_waxed").unwrap_or(false);
+        let is_waxed = nbt
+            .get_numeric_byte("is_waxed")
+            .is_some_and(|value| value != 0);
         Self {
             position,
             front_text,
@@ -96,8 +101,25 @@ impl BlockEntity for HangingSignBlockEntity {
             &self.is_waxed,
             stack,
         );
-        // Item data must not be able to enable op-level click commands.
-        self.allow_op_features.store(false, Ordering::Relaxed);
+    }
+
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
+    fn tick(&self, world: &Arc<World>) {
+        drop(SignEntityRef::Hanging(self).editor(world));
+    }
+
+    fn collect_loot_components(
+        &self,
+        _stack: &mut pumpkin_data::item_stack::ItemStack,
+        _tool: Option<&pumpkin_data::item_stack::ItemStack>,
+    ) {
+    }
+
+    fn remove_components_from_tag(&self, nbt: &mut NbtCompound) {
+        SignEntityRef::remove_components(nbt);
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

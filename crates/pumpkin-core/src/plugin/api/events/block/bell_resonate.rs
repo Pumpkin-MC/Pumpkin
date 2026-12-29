@@ -7,6 +7,7 @@ use crate::world::World;
 /// An event that occurs when a bell resonates and highlights nearby raiders.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct BellResonateEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,

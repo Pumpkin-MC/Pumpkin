@@ -204,6 +204,10 @@ impl BlockEntity for BellBlockEntity {
         Self::new(position)
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         if self.ringing.load() {
             self.ring_ticks.fetch_add(1);
@@ -354,6 +358,52 @@ mod tests {
                 .filter(|packet| packet.id == CBlockEvent::to_id(CURRENT_MC_VERSION))
                 .count();
             assert_eq!(bell_events, usize::from(enabled));
+        }
+
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn block_event_reaches_players_within_64_blocks_only() -> TestResult {
+        use crate::entity::ai::test_support::read_java_packets_through_marker;
+
+        // Vanilla `runBlockEvents` sends to players within 64 blocks, not to chunk viewers.
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        *world.active_chunks.write().map_err(|_| "active chunks")? =
+            Arc::new(std::iter::once(pos.chunk_position()).collect());
+        world.set_block_state(&pos, Block::BELL.default_state.id, BlockFlags::empty());
+        world.add_block_entity(Arc::new(BellBlockEntity::new(pos)));
+
+        let mut viewers = Vec::new();
+        for (name, x) in [("NearViewer", 8.0 + 63.5), ("FarViewer", 8.0 + 64.5)] {
+            let (viewer, peer) = test_support::java_sound_recipient(&server, &world, name)?;
+            viewer.get_entity().set_pos(Vector3::new(x, 64.0, 8.0));
+            viewer.watched_section.store(Cylindrical::new(
+                pos.chunk_position(),
+                std::num::NonZeroU8::new(8).ok_or("Missing view distance")?,
+            ));
+            viewers.push((viewer, TCPNetworkDecoder::new(BufReader::new(peer))));
+        }
+
+        world.add_synced_block_event(pos, &Block::BELL, BellBlockEntity::EVENT_RING, 2);
+        world.flush_synced_block_events();
+        for ((viewer, decoder), expected) in viewers.iter_mut().zip([1, 0]) {
+            let client = viewer.client.java().ok_or("Missing Java client")?;
+            assert!(client.try_send_packet(&CKeepAlive::new(1)));
+            let packets = read_java_packets_through_marker(decoder, CURRENT_MC_VERSION, 1).await?;
+            let bell_events = packets
+                .iter()
+                .filter(|packet| packet.id == CBlockEvent::to_id(CURRENT_MC_VERSION))
+                .count();
+            assert_eq!(bell_events, expected);
         }
 
         server.shutdown().await;

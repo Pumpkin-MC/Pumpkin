@@ -1,7 +1,9 @@
 use pumpkin_data::{
     Block, BlockDirection, BlockState,
     block_properties::{BeehiveProperties, HorizontalFacing},
+    data_component_impl::BeesImpl,
 };
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
     math::position::BlockPos,
     random::{RandomGenerator, RandomImpl},
@@ -65,9 +67,18 @@ impl BeehiveTreeDecorator {
                 let state_id = props.to_state_id(&Block::BEE_NEST);
                 chunk.set_block_state(&pos.0, BlockState::from_id(state_id));
                 let num_bees = 2 + random.next_bounded_i32(2);
-                for _ in 0..num_bees {
-                    let _ = random.next_bounded_i32(599);
-                }
+                let bees = (0..num_bees)
+                    .map(|_| {
+                        BeesImpl::bee_occupant(NbtCompound::new(), random.next_bounded_i32(599))
+                    })
+                    .collect();
+                let mut hive = NbtCompound::new();
+                hive.put_string("id", "minecraft:beehive".to_string());
+                hive.put_int("x", pos.0.x);
+                hive.put_int("y", pos.0.y);
+                hive.put_int("z", pos.0.z);
+                hive.put_list("bees", bees);
+                chunk.add_block_entity(&pos.0, hive);
                 decorations.push(pos);
                 break;
             }

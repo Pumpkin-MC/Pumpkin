@@ -26,7 +26,7 @@ impl BlockBehaviour for LayeredSnowBlock {
         }
         // Vanilla `SnowLayerBlock.canBeReplaced`: clicking the snow itself requires the top face;
         // clicking a neighbour into the snow stacks from any face.
-        if *args.position == args.use_item_on.position {
+        if *args.position == args.place_context.clicked_pos {
             args.direction == BlockDirection::Up
         } else {
             true

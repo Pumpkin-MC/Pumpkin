@@ -137,9 +137,12 @@ impl BlockBehaviour for NetherPortalBlock {
             args.position,
             target_world.dimension.minecraft_name
         );
-        args.entity
-            .get_entity()
-            .try_use_portal(args.entity, target_world, *args.position);
+        args.entity.get_entity().try_use_portal(
+            args.entity,
+            target_world,
+            *args.position,
+            crate::world::portal::PortalType::Nether,
+        );
     }
 
     fn on_state_replaced(&self, args: OnStateReplacedArgs<'_>) {

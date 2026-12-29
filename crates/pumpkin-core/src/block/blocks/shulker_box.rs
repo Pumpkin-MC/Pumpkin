@@ -3,7 +3,6 @@ use std::sync::Mutex;
 
 use crate::block::{
     GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, OnPlaceArgs, OnSyncedBlockEventArgs,
-    PlacedArgs,
 };
 use crate::block::{
     registry::BlockActionResult,
@@ -71,13 +70,6 @@ impl BlockBehaviour for ShulkerBoxBlock {
             return true;
         }
         false
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        {
-            let barrel_block_entity = ShulkerBoxBlockEntity::new(*args.position);
-            args.world.add_block_entity(Arc::new(barrel_block_entity));
-        }
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {

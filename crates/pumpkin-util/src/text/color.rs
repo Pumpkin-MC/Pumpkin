@@ -60,7 +60,7 @@ impl<'de> Deserialize<'de> for Color {
         if s == "reset" {
             Ok(Self::Reset)
         } else if let Some(hex) = s.strip_prefix('#') {
-            if s.len() != 7 {
+            if s.len() != 7 || !s.is_ascii() {
                 return Err(serde::de::Error::custom(
                     "Hex color must be in the format '#RRGGBB'",
                 ));
@@ -204,27 +204,9 @@ impl RGBColor {
     /// Finds the closest standard 16 Minecraft named color using Euclidean RGB distance.
     #[must_use]
     pub fn to_nearest_named(&self) -> NamedColor {
-        const ALL_NAMED: [NamedColor; 16] = [
-            NamedColor::Black,
-            NamedColor::DarkBlue,
-            NamedColor::DarkGreen,
-            NamedColor::DarkAqua,
-            NamedColor::DarkRed,
-            NamedColor::DarkPurple,
-            NamedColor::Gold,
-            NamedColor::Gray,
-            NamedColor::DarkGray,
-            NamedColor::Blue,
-            NamedColor::Green,
-            NamedColor::Aqua,
-            NamedColor::Red,
-            NamedColor::LightPurple,
-            NamedColor::Yellow,
-            NamedColor::White,
-        ];
         let mut closest = NamedColor::White;
         let mut min_dist = u32::MAX;
-        for named in ALL_NAMED {
+        for named in NamedColor::ALL {
             let rgb = named.to_rgb();
             let dr = i32::from(self.red) - i32::from(rgb.red);
             let dg = i32::from(self.green) - i32::from(rgb.green);
@@ -414,6 +396,25 @@ pub enum NamedColor {
 }
 
 impl NamedColor {
+    pub const ALL: [Self; 16] = [
+        Self::Black,
+        Self::DarkBlue,
+        Self::DarkGreen,
+        Self::DarkAqua,
+        Self::DarkRed,
+        Self::DarkPurple,
+        Self::Gold,
+        Self::Gray,
+        Self::DarkGray,
+        Self::Blue,
+        Self::Green,
+        Self::Aqua,
+        Self::Red,
+        Self::LightPurple,
+        Self::Yellow,
+        Self::White,
+    ];
+
     /// Converts this named color to its corresponding RGB values.
     ///
     /// # Returns
@@ -492,10 +493,10 @@ impl std::fmt::Display for NamedColor {
     }
 }
 
-impl TryFrom<&str> for NamedColor {
-    type Error = ();
+impl std::str::FromStr for NamedColor {
+    type Err = ();
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "black" => Ok(Self::Black),
             "dark_blue" => Ok(Self::DarkBlue),
@@ -515,6 +516,14 @@ impl TryFrom<&str> for NamedColor {
             "white" => Ok(Self::White),
             _ => Err(()),
         }
+    }
+}
+
+impl TryFrom<&str> for NamedColor {
+    type Error = <Self as std::str::FromStr>::Err;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
     }
 }
 

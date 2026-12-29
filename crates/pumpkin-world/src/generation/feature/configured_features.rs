@@ -92,9 +92,9 @@ pub static BONE_MEAL_FEATURES: LazyLock<
         pumpkin_data::tag::RegistryKey::WorldgenConfiguredFeature,
         "minecraft:can_spawn_from_bone_meal",
     )
-    .into_iter()
-    .flatten()
-    .filter_map(|name| pumpkin_data::configured_feature::ConfiguredFeature::from_name(name))
+    .unwrap_or_default()
+    .iter()
+    .filter_map(pumpkin_data::configured_feature::ConfiguredFeature::from_name)
     .collect()
 });
 
@@ -583,7 +583,7 @@ mod tests {
         assert!(tag_values.is_some());
         let values = tag_values.unwrap();
         assert_eq!(values.len(), 8);
-        assert!(values.contains(&"flower_default"));
-        assert!(values.contains(&"wildflower"));
+        assert!(values.contains("flower_default"));
+        assert!(values.contains("wildflower"));
     }
 }

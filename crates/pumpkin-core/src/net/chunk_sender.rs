@@ -8,11 +8,7 @@ use std::sync::{Arc, Weak};
 use tracing::warn;
 
 use crate::net::java::chunk_data::CChunkData;
-use pumpkin_data::packet::CURRENT_MC_VERSION;
-use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::CUnloadChunk;
-use pumpkin_protocol::ser::NetworkWriteExt;
-use pumpkin_protocol::{ClientPacket, MultiVersionJavaPacket};
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::biome::cached_chunk_resolver::CachedChunkBiomeResolver;
@@ -21,7 +17,7 @@ use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 use pumpkin_world::level::{Level, SyncChunk};
 
 use crate::net::ClientPlatform;
-use crate::net::java::Enqueued;
+use crate::net::java::{Enqueued, JavaClient};
 
 const MIN_CHUNKS_PER_TICK: f32 = 0.01;
 const MAX_CHUNKS_PER_TICK: f32 = 64.0;
@@ -530,24 +526,14 @@ impl ChunkSender {
 
                 let chunk = &candidate.chunk;
                 let mut chunk_buf = Vec::with_capacity(32 * 1024);
-                if chunk_buf
-                    .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
-                    .is_err()
-                {
-                    return None;
-                }
                 let biomes = CachedChunkBiomeResolver::new(
                     chunk,
                     &batch.loaded_chunks,
                     batch.biome_zoom_seed,
                 )
                 .fill_sections();
-                if CChunkData::new(chunk, &biomes, batch.has_skylight)
-                    .write_packet_data(&mut chunk_buf, &CURRENT_MC_VERSION)
-                    .is_err()
-                {
-                    return None;
-                }
+                let packet = CChunkData::new(chunk, &biomes, batch.has_skylight);
+                JavaClient::write_packet(&packet, &mut chunk_buf).ok()?;
 
                 Some(EncodedChunk {
                     position: pos,
@@ -584,24 +570,14 @@ impl ChunkSender {
 
                 let chunk = &candidate.chunk;
                 let mut chunk_buf = Vec::with_capacity(32 * 1024);
-                if chunk_buf
-                    .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
-                    .is_err()
-                {
-                    return None;
-                }
                 let biomes = CachedChunkBiomeResolver::new(
                     chunk,
                     &batch.loaded_chunks,
                     batch.biome_zoom_seed,
                 )
                 .fill_sections();
-                if CChunkData::new(chunk, &biomes, batch.has_skylight)
-                    .write_packet_data(&mut chunk_buf, &CURRENT_MC_VERSION)
-                    .is_err()
-                {
-                    return None;
-                }
+                let packet = CChunkData::new(chunk, &biomes, batch.has_skylight);
+                JavaClient::write_packet(&packet, &mut chunk_buf).ok()?;
 
                 let encoded = EncodedChunk {
                     position: pos,

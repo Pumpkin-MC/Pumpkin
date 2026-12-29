@@ -5,12 +5,15 @@ use crate::entity::player::Player;
 
 use super::PlayerEvent;
 
-/// A request to transfer a player to another server.
+/// A transfer request that a blocking handler can cancel or redirect.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerTransferEvent {
     pub player: Arc<Player>,
+    #[event(writable)]
     pub host: String,
+    #[event(writable)]
     pub port: u16,
 }
 
