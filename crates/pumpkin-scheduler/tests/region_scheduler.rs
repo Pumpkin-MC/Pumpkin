@@ -1637,25 +1637,26 @@ async fn cancelling_a_parked_root_runs_cleanup_in_its_reservation_before_join() 
     assert!(matches!(region.owner().join().now_or_never(), Some(Ok(()))));
 }
 
+struct CheckCleanupRoute(RegionRoute);
+
+impl Drop for CheckCleanupRoute {
+    fn drop(&mut self) {
+        assert_eq!(
+            pumpkin_scheduler::RegionContext::current().unwrap().route(),
+            self.0
+        );
+    }
+}
+
 #[tokio::test]
 async fn stopping_a_parked_callback_runs_cleanup_in_its_reservation() {
-    use pumpkin_scheduler::RegionContext;
-
-    struct Cleanup(RegionRoute);
-
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            assert_eq!(RegionContext::current().unwrap().route(), self.0);
-        }
-    }
-
     let region = start(1, 1, 0, 2, 8192);
     let target = region.clone();
     let (entered, started) = oneshot::channel();
     let child = region
         .submit_owned(region.route(), 0, move |parent| async move {
             let child = target.submit_callback(&parent, 0, move |context| async move {
-                let _cleanup = Cleanup(context.route());
+                let _cleanup = CheckCleanupRoute(context.route());
                 entered.send(()).unwrap();
                 std::future::pending::<Result<(), SchedulerError>>().await
             })?;
@@ -2483,7 +2484,8 @@ async fn stopping_a_parked_group_drains_invocations_and_releases_the_other_owner
     let b = start(2, 1, 0, 1, 4096);
     let (entered, ready) = oneshot::channel();
     let members = vec![a.owner().clone(), b.owner().clone()];
-    let group = tokio::spawn(RegionOwner::run_group(members, |_| async move {
+    let group = tokio::spawn(RegionOwner::run_group(members, |context| async move {
+        let _cleanup = CheckCleanupRoute(context.route());
         entered.send(()).unwrap();
         std::future::pending::<Result<(), SchedulerError>>().await
     }));

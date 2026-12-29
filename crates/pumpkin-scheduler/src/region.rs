@@ -284,6 +284,19 @@ struct ReservedFuture<'a, F> {
     future: Pin<&'a mut Option<F>>,
 }
 
+impl<T, F: Future<Output = Result<T, SchedulerError>>> ReservedFuture<'_, F> {
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Result<T, SchedulerError>> {
+        let future = self
+            .future
+            .as_mut()
+            .as_pin_mut()
+            .ok_or(SchedulerError::Stopped)?;
+        let result = ready!(future.poll(cx));
+        self.future.set(None);
+        Poll::Ready(result)
+    }
+}
+
 impl<F> Drop for ReservedFuture<'_, F> {
     fn drop(&mut self) {
         if self.future.is_some() {
@@ -1252,16 +1265,8 @@ impl<S: Send + 'static> RegionOwner<S> {
                 } else if !self.is_active() {
                     return Poll::Ready(Err(SchedulerError::Stopped));
                 }
-                let future = reserved
-                    .future
-                    .as_mut()
-                    .as_pin_mut()
-                    .ok_or(SchedulerError::Stopped)?;
-                match future.poll(cx) {
-                    Poll::Ready(result) => {
-                        reserved.future.set(None);
-                        Poll::Ready(result)
-                    }
+                match reserved.poll(cx) {
+                    Poll::Ready(result) => Poll::Ready(result),
                     Poll::Pending => {
                         let signal = stopped.get_or_insert_with(|| self.stopped.clone());
                         let _ = ready!(signal.poll_unpin(cx));
@@ -1330,14 +1335,22 @@ impl<S: Send + 'static> RegionOwner<S> {
                 group = Self::acquire_group(&owners).await?;
                 RegionContext::group(&group)?
             };
-            let mut future = std::pin::pin!(async { work(context.clone()).await });
+            let mut work = Some(work);
+            let slot = std::pin::pin!(None::<Fut>);
+            let mut reserved = ReservedFuture {
+                context: &context,
+                future: slot,
+            };
             context
                 .clone()
                 .scope(poll_fn(|cx| {
                     // The reservations span awaits, but join only drains callbacks
                     // that are running or explicitly retained by another worker.
                     let _invocation = context.retain_for_poll()?;
-                    future.as_mut().poll(cx)
+                    if let Some(start) = work.take() {
+                        reserved.future.set(Some(start(context.clone())));
+                    }
+                    reserved.poll(cx)
                 }))
                 .await
         });
