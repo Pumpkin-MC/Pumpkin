@@ -578,6 +578,10 @@ impl World {
     }
 
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "world initialization keeps its state fields together"
+    )]
     pub fn load(
         level: Arc<Level>,
         level_info: Arc<ArcSwap<LevelData>>,
@@ -4124,6 +4128,8 @@ impl World {
         }
     }
 
+    const PENDING_STRUCTURE_SPAWN: &str = "PumpkinPendingStructureSpawn";
+
     /// Makes saved entities in a loaded chunk live once.
     // TODO: vanilla adds loaded entities between ticks (`processPendingLoads`). Here a task
     // adds them at once, so code running mid-tick, like entity ticks or block ticks in a
@@ -4156,7 +4162,14 @@ impl World {
             let Some(root) = load_entity_from_nbt(entity_nbt, Vector3::default(), self) else {
                 continue;
             };
-            for entity in self_and_passengers(&root) {
+            let members = self_and_passengers(&root);
+            if let Some(id) = entity_nbt.get_uuid(Self::PENDING_STRUCTURE_SPAWN)
+                && let Some(spawn) = members.iter().find(|e| e.get_entity().entity_uuid == id)
+                && !self.allow_entity_spawn(spawn.as_ref())
+            {
+                continue;
+            }
+            for entity in members {
                 match entity.get_mob() {
                     Some(mob) => mob.mob_init_data_tracker(),
                     None => entity.init_data_tracker(),
@@ -4988,6 +5001,15 @@ impl World {
         entity: Arc<dyn EntityBase>,
         before_spawn: impl FnOnce() -> bool,
     ) -> bool {
+        if !self.allow_entity_spawn(entity.as_ref()) {
+            return false;
+        }
+
+        entity.init_data_tracker();
+        self.add_entity_with(entity, before_spawn)
+    }
+
+    fn allow_entity_spawn(self: &Arc<Self>, entity: &dyn EntityBase) -> bool {
         let mut event = crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent::new(
             entity.get_entity().entity_id,
             entity.get_entity().entity_type.id.to_string(),
@@ -4997,12 +5019,7 @@ impl World {
         if let Some(server) = self.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
-        if event.cancelled {
-            return false;
-        }
-
-        entity.init_data_tracker();
-        self.add_entity_with(entity, before_spawn)
+        !event.cancelled
     }
 
     /// Fires [`CreatureSpawnEvent`], then spawns the entity; `false` if either event is cancelled.
@@ -7940,7 +7957,7 @@ impl ChunkSaveHook for World {
     ) -> std::io::Result<Vec<NbtCompound>> {
         self.prepare_generated_entities(chunk, generated)
             .map(|prepared| {
-                let (_, entity) = prepared.ok_or_else(|| {
+                let (kind, entity) = prepared.ok_or_else(|| {
                     std::io::Error::other(format!(
                         "Invalid generated entity in chunk ({}, {})",
                         chunk.x, chunk.z
@@ -7969,7 +7986,14 @@ impl ChunkSaveHook for World {
                     }
                 }
                 let mut record = NbtCompound::new();
-                root.unwrap_or(entity).write_nbt(&mut record);
+                root.as_ref().unwrap_or(&entity).write_nbt(&mut record);
+                // Defer the cancellable event until activation, even for a mounted spawn.
+                if matches!(kind, GenerationSpawn::Structure { .. }) {
+                    record.put_uuid(
+                        Self::PENDING_STRUCTURE_SPAWN,
+                        entity.get_entity().entity_uuid,
+                    );
+                }
                 Ok(record)
             })
             .collect()

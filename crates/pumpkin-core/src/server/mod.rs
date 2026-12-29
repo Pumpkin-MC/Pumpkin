@@ -1069,7 +1069,17 @@ impl Server {
     }
 
     async fn finish_unload(&self, world_to_unload: Arc<World>) -> Result<(), String> {
-        world_to_unload.close_storage().await?;
+        let close = world_to_unload.close_storage().await;
+        // A failed region drain must keep storage reserved. Once the writers have
+        // stopped, a failed generation save must not leave a closed world registered.
+        if close.is_err()
+            && !world_to_unload
+                .level
+                .shut_down_chunk_system
+                .load(Ordering::Relaxed)
+        {
+            return close;
+        }
         world_to_unload.unload().await;
         // Unload handlers can reopen regions after shutdown flushed them.
         world_to_unload.level.flush_all_regions().await;
@@ -1090,7 +1100,7 @@ impl Server {
             new_list
         });
 
-        Ok(())
+        close
     }
 
     pub(crate) fn save_world_spawn(&self, world: &World) -> Result<(), WorldInfoError> {

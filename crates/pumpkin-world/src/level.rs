@@ -171,7 +171,7 @@ pub struct Level {
 
     pub chunk_saver: Arc<ChunkSaver>,
     entity_saver: Arc<EntitySaver>,
-    generation_saves: Mutex<FxHashSet<Vector2<i32>>>,
+    generation_saves: Mutex<generation_saves::PendingBatches>,
 
     pub(crate) coordinator: WorldCoordinator,
 
@@ -1394,6 +1394,10 @@ impl Level {
             .await?;
         if deleted {
             self.coordinator.replace_partial(generator, None);
+            self.generation_saves
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&pos);
         }
         Ok(deleted)
     }
