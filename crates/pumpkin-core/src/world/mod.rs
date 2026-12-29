@@ -1299,9 +1299,11 @@ impl World {
 
     pub async fn shutdown(&self) -> Result<(), String> {
         *self.transfers_open.write().await = false;
-        let result = self.save_for_shutdown().await;
-        self.close_storage().await;
-        result
+        let save = self.save_for_shutdown().await;
+        match (self.close_storage().await, save) {
+            (Err(close), Err(save)) => Err(format!("{close}. {save}")),
+            (close, save) => close.and(save),
+        }
     }
 
     pub(crate) fn claim_pending_drop(&self, pos: Vector3<f64>) -> CargoClaim {
@@ -1387,7 +1389,7 @@ impl World {
         self.write_dimension_data(true).await
     }
 
-    pub(crate) async fn close_storage(&self) {
+    pub(crate) async fn close_storage(&self) -> Result<(), String> {
         let chunks: Vec<Vector2<i32>> = self
             .block_entities
             .iter()
@@ -1407,7 +1409,10 @@ impl World {
             error!("Failed to save POI: {e}");
         }
 
-        self.level.shutdown().await;
+        self.level
+            .try_shutdown()
+            .await
+            .map_err(|err| err.to_string())
     }
 
     /// Vanilla `ServerLevel.isAllowedToEnterPortal`.
@@ -7448,10 +7453,7 @@ impl World {
             .iter()
             .filter_map(pumpkin_data::structures::StructureKeys::from_name)
             .collect();
-        self.level
-            .world_gen
-            .load()
-            .has_structure_piece_at(pos, &wanted)
+        self.level.world_gen().has_structure_piece_at(pos, &wanted)
     }
 
     /// A random living player in this world.

@@ -2,6 +2,35 @@ mod late_peaceful_tests;
 mod tnt_bench;
 
 #[tokio::test]
+async fn shutdown_reports_save_and_storage_failures_together()
+-> Result<(), Box<dyn std::error::Error>> {
+    use pumpkin_world::chunk::ChunkData;
+
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let data = pumpkin_world::world_info::data_files::minecraft_data_dir(
+        &world.level.level_folder.dim_folder,
+    );
+    std::fs::create_dir_all(data.join("raids.dat"))?;
+
+    // A region callback cannot drain its own directory.
+    let pos = Vector2::new(0, 0);
+    world
+        .level
+        .insert_loaded_chunk(pos, ChunkData::empty_sync(0, 0));
+    world.level.maintain_regions().await?;
+    let regions = world.level.regions();
+    let route = regions.region_at(pos).ok_or("missing test region")?;
+    let session = regions.owner(route)?.begin(route).await?;
+    let error = session.context().scope(world.shutdown()).await.unwrap_err();
+    drop(session);
+    assert!(error.contains("Failed to save raids"), "{error}");
+    assert!(error.contains("active operation"), "{error}");
+    world.level.try_shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn std::error::Error>>
 {
     use crate::{

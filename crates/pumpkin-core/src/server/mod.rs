@@ -266,27 +266,28 @@ fn worker_pool(
         .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))
 }
 
-/// Keep the caller's plugin reentry context until the request is cancelled.
-/// A dropped request leaves the same tracked cleanup running on the server.
+/// Unload events can reenter the guest that requested the unload. Poll them
+/// in the caller's task so they inherit its admission. If the caller leaves,
+/// the server finishes the same tracked future instead of restarting cleanup.
 struct PendingWorldUnload<'a> {
     runtime: &'a tokio::runtime::Handle,
-    cleanup: Option<crate::plugin::BoxFuture<'static, ()>>,
+    pending: Option<crate::plugin::BoxFuture<'static, Result<(), String>>>,
 }
 
 impl Future for PendingWorldUnload<'_> {
-    type Output = ();
+    type Output = Result<(), String>;
 
     fn poll(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<()> {
-        // Take the future first so a panic cannot cause a second poll.
-        let Some(mut cleanup) = self.cleanup.take() else {
-            return std::task::Poll::Ready(());
+    ) -> std::task::Poll<Self::Output> {
+        // Never resume a completed or panicking callback on another task.
+        let Some(mut unload) = self.pending.take() else {
+            return std::task::Poll::Pending;
         };
-        let result = cleanup.as_mut().poll(cx);
+        let result = unload.as_mut().poll(cx);
         if result.is_pending() {
-            self.cleanup = Some(cleanup);
+            self.pending = Some(unload);
         }
         result
     }
@@ -294,8 +295,12 @@ impl Future for PendingWorldUnload<'_> {
 
 impl Drop for PendingWorldUnload<'_> {
     fn drop(&mut self) {
-        if let Some(cleanup) = self.cleanup.take() {
-            self.runtime.spawn(cleanup);
+        if let Some(unload) = self.pending.take() {
+            self.runtime.spawn(async move {
+                if let Err(error) = unload.await {
+                    error!("Failed to complete world unload: {error}");
+                }
+            });
         }
     }
 }
@@ -1037,6 +1042,11 @@ impl Server {
     }
 
     pub async fn unload_world(&self, name: &str) -> Result<(), String> {
+        if pumpkin_world::region::RegionDirectory::check_can_drain().is_err() {
+            return Err(format!(
+                "Cannot unload world '{name}' from a region operation"
+            ));
+        }
         let world_to_unload = self
             .get_world_by_name(name)
             .ok_or_else(|| format!("World '{name}' not found"))?;
@@ -1055,7 +1065,7 @@ impl Server {
             .try_write()
             .map_err(|_| format!("Cannot unload world '{name}' during a transfer"))?;
         if !*admission {
-            return Err(format!("World '{name}' is already closing"));
+            return Err(format!("World '{name}' is already unloading"));
         }
         let player_count =
             world_to_unload.players.load().len() + world_to_unload.players_in_credits.load().len();
@@ -1075,46 +1085,45 @@ impl Server {
             .finish_vehicle_dimension(&world_to_unload)
             .await
             .map_err(|error| format!("Cannot close vehicle storage in {name}: {error}"))?;
-        let server = world_to_unload
-            .server
-            .upgrade()
-            .ok_or("Server dropped during unload")?;
-        // Closing storage is irreversible. Once admission closes, the server
-        // must finish unregistering the world even if the caller goes away.
-        let name = name.to_owned();
+        // Closing storage retires owners permanently. Once started, finish removing
+        // the world even if the command or plugin waiting for it is cancelled.
+        let server = world_to_unload.server.upgrade().ok_or("Server stopped")?;
         *admission = false;
         drop(admission);
-        let cleanup = self.tasks.track_future(async move {
-            server.finish_world_unload(&world_to_unload, &name).await;
-        });
+        let unload = self
+            .tasks
+            .track_future(async move { server.finish_unload(world_to_unload).await });
         PendingWorldUnload {
             runtime: &self.runtime,
-            cleanup: Some(Box::pin(cleanup)),
+            pending: Some(Box::pin(unload)),
         }
-        .await;
-        Ok(())
+        .await
     }
 
-    async fn finish_world_unload(&self, world_to_unload: &Arc<World>, name: &str) {
-        world_to_unload.close_storage().await;
+    async fn finish_unload(&self, world_to_unload: Arc<World>) -> Result<(), String> {
+        world_to_unload.close_storage().await?;
         world_to_unload.unload().await;
         // Unload handlers can reopen regions after shutdown flushed them.
         world_to_unload.level.flush_all_regions().await;
         self.player_data_storage
-            .close_vehicle_dimension(world_to_unload);
+            .close_vehicle_dimension(&world_to_unload);
         if !Arc::ptr_eq(&world_to_unload.level_info, &self.level_info)
-            && let Err(err) = self.save_world_spawn(world_to_unload)
+            && let Err(err) = self.save_world_spawn(&world_to_unload)
         {
-            error!("Failed to save level.dat for {name}: {err}");
+            error!(
+                "Failed to save level.dat for {}: {err}",
+                world_to_unload.level.level_folder.root_folder.display()
+            );
         }
         // Break the Level-to-World reference after the last unload callback.
         world_to_unload.level.world_portal.store(Arc::new(None));
 
         self.worlds.rcu(|w_list| {
             let mut new_list = (**w_list).clone();
-            new_list.retain(|w| !Arc::ptr_eq(w, world_to_unload));
+            new_list.retain(|w| !Arc::ptr_eq(w, &world_to_unload));
             new_list
         });
+        Ok(())
     }
 
     pub(crate) fn save_world_spawn(&self, world: &World) -> Result<(), WorldInfoError> {
@@ -1828,7 +1837,9 @@ impl Server {
             }
         }
         for world in worlds.iter() {
-            world.close_storage().await;
+            if let Err(err) = world.close_storage().await {
+                error!("Failed to close dimension storage during shutdown: {err}");
+            }
         }
         let map_manager = self.map_manager.clone();
         match tokio::task::spawn_blocking(move || map_manager.save_all()).await {
@@ -2336,6 +2347,14 @@ impl Server {
 
         let worlds = self.worlds.load();
         worlds.par_iter().for_each(|world| {
+            // A busy owner can defer publication until the next tick.
+            if world.level.regions().needs_maintenance()
+                && let Some(Err(err)) =
+                    futures::FutureExt::now_or_never(world.level.maintain_regions())
+                && !world.level.regions().is_closed()
+            {
+                warn!("Failed to maintain regions: {err}");
+            }
             world.tick(self);
         });
 
@@ -2802,6 +2821,79 @@ mod worldgen_tests {
         assert_eq!(server.level_info.load().spawn_x, primary.spawn_x);
         server.shutdown().await;
         Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn world_unload_inherits_guest_context_and_finishes_on_cancellation() {
+        use crate::plugin::{
+            BoxFuture, EventRoHandler,
+            api::events::{EventPriority, world::world_load::WorldUnloadEvent},
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        use tokio::sync::Notify;
+
+        tokio::task_local! { static GUEST: (); }
+        #[derive(Default)]
+        struct Handler {
+            started: Notify,
+            resume: Notify,
+            inherited: AtomicBool,
+            finished: AtomicBool,
+        }
+        impl EventRoHandler<WorldUnloadEvent> for Handler {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<super::Server>,
+                _event: &'a WorldUnloadEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    self.inherited
+                        .store(GUEST.try_with(|()| ()).is_ok(), Ordering::Release);
+                    self.started.notify_one();
+                    self.resume.notified().await;
+                    self.finished.store(true, Ordering::Release);
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir().unwrap();
+        let server = crate::entity::ai::test_support::server(&folder)
+            .await
+            .unwrap();
+        let handler = Arc::new(Handler::default());
+        server
+            .plugin_manager
+            .register_nonblocking::<WorldUnloadEvent, _>(
+                handler.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        let world = server.create_world("arena".to_owned(), super::Dimension::OVERWORLD);
+        let mut unload = Box::pin(GUEST.scope((), server.unload_world("arena")));
+        tokio::select! {
+            () = handler.started.notified() => (),
+            result = &mut unload => panic!("Unload returned before the handler ran: {result:?}"),
+            () = tokio::time::sleep(std::time::Duration::from_secs(15)) => panic!("Unload stalled"),
+        }
+        assert!(handler.inherited.load(Ordering::Acquire));
+        drop(unload);
+        let retry = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            server.unload_world("arena"),
+        )
+        .await
+        .expect("A second unload waited for the first unload handler");
+        assert!(retry.unwrap_err().contains("already unloading"));
+        handler.resume.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(15), server.shutdown())
+            .await
+            .unwrap();
+        assert!(handler.finished.load(Ordering::Acquire));
+        assert!(server.get_world_by_name("arena").is_none());
+        assert!(world.level.world_portal.load().is_none());
     }
 
     #[test]
