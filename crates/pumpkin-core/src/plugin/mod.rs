@@ -5,13 +5,12 @@ use pumpkin_config::PluginsConfig;
 use std::{
     any::Any,
     borrow::Cow,
-    cell::Cell,
     collections::{HashMap, HashSet},
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
     pin::{Pin, pin},
     sync::{
-        Arc, Mutex as SyncMutex, PoisonError, RwLock as SyncRwLock,
+        Arc, Mutex as SyncMutex, OnceLock, PoisonError, RwLock as SyncRwLock,
         atomic::{AtomicBool, AtomicU64},
     },
     thread::ThreadId,
@@ -633,30 +632,17 @@ impl Default for PluginManager {
     }
 }
 
-thread_local! {
-    static IN_BLOCKING_DISPATCH: Cell<bool> = const { Cell::new(false) };
-}
+/// Runs on a thread about to block on event handlers; the result is kept until they are done.
+pub type BlockingDispatchGuard = fn() -> Option<Box<dyn Any>>;
 
-/// Sets [`in_blocking_dispatch`] until dropped, also when a handler panics.
-struct BlockingDispatch(bool);
+static BLOCKING_DISPATCH_GUARD: OnceLock<BlockingDispatchGuard> = OnceLock::new();
 
-impl BlockingDispatch {
-    fn enter() -> Self {
-        Self(IN_BLOCKING_DISPATCH.replace(true))
-    }
-}
-
-impl Drop for BlockingDispatch {
-    fn drop(&mut self) {
-        IN_BLOCKING_DISPATCH.set(self.0);
-    }
-}
-
-/// Whether this thread is blocked on the event handler it polls, see
-/// [`PluginManager::fire_blocking`]. A plugin whose own call fired the event cannot run then.
-#[must_use]
-pub fn in_blocking_dispatch() -> bool {
-    IN_BLOCKING_DISPATCH.get()
+/// Lets a plugin runtime know when [`PluginManager::fire_blocking`] blocks a thread.
+///
+/// A plugin whose own call fired the event cannot run until every handler, native ones too, is
+/// done. Only the first guard counts.
+pub fn set_blocking_dispatch_guard(guard: BlockingDispatchGuard) {
+    let _ = BLOCKING_DISPATCH_GUARD.set(guard);
 }
 
 impl PluginManager {
@@ -2519,7 +2505,7 @@ impl PluginManager {
 
     fn block_on_dispatch(server: &Arc<Server>, dispatch: Pin<&mut dyn Future<Output = ()>>) {
         let dispatch = || {
-            let _dispatch = BlockingDispatch::enter();
+            let _guard = BLOCKING_DISPATCH_GUARD.get().and_then(|guard| guard());
             server.runtime.block_on(dispatch);
         };
         if tokio::runtime::Handle::try_current().is_ok() {
