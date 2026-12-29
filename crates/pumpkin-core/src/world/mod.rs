@@ -4544,6 +4544,9 @@ impl World {
         let base = entity.get_entity();
         base.is_alive()
             && !base.removed.load(Ordering::Acquire)
+            && entity
+                .get_living_entity()
+                .is_none_or(crate::entity::living::LivingEntity::is_alive)
             && self
                 .get_entity_by_id(base.entity_id)
                 .is_some_and(|registered| registered.get_entity().entity_uuid == base.entity_uuid)

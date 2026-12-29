@@ -259,6 +259,15 @@ impl MobEntity {
             .take()
     }
 
+    pub(crate) fn peek_new_pending_vehicle(&self) -> Option<Arc<dyn EntityBase>> {
+        self.pending_vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|pending| !pending.is_existing)
+            .map(|pending| pending.entity.clone())
+    }
+
     pub(crate) fn take_pending_riders(&self) -> Vec<Arc<dyn EntityBase>> {
         std::mem::take(
             &mut *self

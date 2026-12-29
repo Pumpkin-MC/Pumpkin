@@ -86,16 +86,33 @@ impl NetherPortalBlock {
         entity.set_rotation(yaw, 0.0);
         entity.body_yaw.store(yaw);
         finalize_spawn(&mob, world, EntitySpawnReason::Structure, None);
+        Self::admit_spawned_piglin(world, &mob)
+    }
+
+    fn admit_spawned_piglin(world: &Arc<World>, mob: &Arc<dyn EntityBase>) -> bool {
+        let entity = mob.get_entity();
+        let new_jockey_mount = mob
+            .get_mob()
+            .and_then(|m| m.get_mob_entity().peek_new_pending_vehicle());
         entity.set_portal_cooldown();
 
         if !world.spawn_entity(mob.clone()) {
             return false;
         }
-        if let Some(m) = mob.get_mob() {
+        if let Some(m) = mob.get_mob()
+            && m.get_mob_entity().living_entity.is_alive()
+        {
             m.play_ambient_sound();
         }
         if let Some(vehicle) = entity.get_vehicle() {
             vehicle.get_entity().set_portal_cooldown();
+        } else if let Some(mount) = new_jockey_mount
+            && !mount.get_entity().is_removed()
+            && world
+                .get_entity_by_id(mount.get_entity().entity_id)
+                .is_some()
+        {
+            mount.get_entity().set_portal_cooldown();
         }
         true
     }
@@ -298,6 +315,69 @@ mod tests {
         ));
 
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn portal_spawn_cancelled_mount_still_sets_new_chicken_cooldown()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support, passive::chicken::ChickenEntity};
+        use crate::plugin::{
+            BoxFuture, EventPriority, EventRwHandler,
+            api::events::entity::entity_mount::EntityMountEvent,
+        };
+        use crate::server::Server;
+
+        struct CancelMountOn(i32);
+
+        impl EventRwHandler<EntityMountEvent> for CancelMountOn {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut EntityMountEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.mount_id == self.0 {
+                        event.cancelled = true;
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = Vector3::new(0.5, 64.0, 0.5);
+        let chicken = from_type(&EntityType::CHICKEN, pos, &world, Uuid::new_v4());
+        let piglin = from_type(&EntityType::ZOMBIFIED_PIGLIN, pos, &world, Uuid::new_v4());
+        let mob = piglin.get_mob().ok_or("expected Mob")?;
+        mob.as_zombie()
+            .ok_or("expected ZombieEntityBase")?
+            .set_baby(true);
+        mob.get_mob_entity().set_pending_vehicle(chicken.clone());
+
+        server
+            .plugin_manager
+            .register_blocking::<EntityMountEvent, _>(
+                Arc::new(CancelMountOn(chicken.get_entity().entity_id)),
+                EventPriority::Normal,
+                None,
+            );
+
+        assert!(NetherPortalBlock::admit_spawned_piglin(&world, &piglin));
+        assert!(!piglin.get_entity().has_vehicle());
+        assert!(!chicken.get_entity().has_passengers());
+        assert_eq!(
+            chicken.get_entity().portal_cooldown.load(Ordering::Relaxed),
+            300
+        );
+        let chicken_ref = chicken
+            .cast_any()
+            .downcast_ref::<ChickenEntity>()
+            .ok_or("expected ChickenEntity")?;
+        assert!(!chicken_ref.is_chicken_jockey());
+
+        server.shutdown().await;
         Ok(())
     }
 }
