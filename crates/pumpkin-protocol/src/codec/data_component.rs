@@ -1854,14 +1854,13 @@ fn adventure_predicate_type(name: &str) -> Option<usize> {
         .position(|&kind| kind == name)
 }
 
-// Java NbtPredicate uses TagParser.LENIENT_CODEC. The wire value can be
-// either a compound or a flattened SNBT compound.
 fn valid_adventure_payload(name: &str, tag: &NbtTag) -> bool {
-    if name.strip_prefix("minecraft:").unwrap_or(name) == "custom_data" {
-        // Check the wire type here. Parsing flattened SNBT belongs to the shared item codec.
-        matches!(tag, NbtTag::Compound(_) | NbtTag::String(_))
-    } else {
-        !matches!(tag, NbtTag::End)
+    match name.strip_prefix("minecraft:").unwrap_or(name) {
+        "damage" => valid_damage_predicate(tag),
+        // Java NbtPredicate uses TagParser.LENIENT_CODEC. Parsing flattened
+        // SNBT belongs to the shared item codec.
+        "custom_data" => matches!(tag, NbtTag::Compound(_) | NbtTag::String(_)),
+        _ => !matches!(tag, NbtTag::End),
     }
 }
 
@@ -4134,6 +4133,78 @@ impl DataComponentCodec<Self> for WaxedImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adventure_damage_checks_wire_and_stored_ranges() {
+        let range = |min: i32, max: i32| {
+            let mut bounds = NbtCompound::new();
+            bounds.put_int("min", min);
+            bounds.put_int("max", max);
+            NbtTag::Compound(bounds)
+        };
+        let damage = |field: &str, value: NbtTag| {
+            let mut payload = NbtCompound::new();
+            payload.put(field, value);
+            NbtTag::Compound(payload)
+        };
+        let mut open = NbtCompound::new();
+        open.put_int("min", 2);
+        let mut invalid = NbtCompound::new();
+        invalid.put_string("max", "bad".into());
+        let mut failures = Vec::new();
+        for (tag, valid) in [
+            (NbtTag::Int(1), false),
+            (damage("damage", NbtTag::String("bad".into())), false),
+            (damage("durability", NbtTag::Compound(invalid)), false),
+            (damage("damage", range(5, 2)), false),
+            (damage("damage", range(2, 5)), true),
+            (damage("durability", NbtTag::Compound(open)), true),
+            (damage("damage", NbtTag::Int(3)), true),
+            (NbtTag::Compound(NbtCompound::new()), true),
+        ] {
+            let mut input = vec![1, 1, 0];
+            input
+                .write_nbt_with_version(Some(&tag), &pumpkin_data::packet::CURRENT_MC_VERSION)
+                .unwrap();
+            let read = read_adventure_partial_matchers(&mut input.as_slice()).is_ok();
+            for name in ["damage", "minecraft:damage"] {
+                let mut partial = NbtCompound::new();
+                partial.put(name, tag.clone());
+                let mut predicate = NbtCompound::new();
+                predicate.put_compound("predicates", partial);
+                let written = write_adventure_matchers(&predicate, &mut Vec::new()).is_ok();
+                let stored = NbtTag::Compound(predicate);
+                let checks = [
+                    read,
+                    written,
+                    CanBreakImpl::read_data(&stored).is_some(),
+                    CanPlaceOnImpl::read_data(&stored).is_some(),
+                ];
+                if checks != [valid; 4] {
+                    failures.push((stored, checks));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    fn adventure_damage_rejects_duplicate_partial_aliases() {
+        let mut partial = NbtCompound::new();
+        partial.put_compound("damage", NbtCompound::new());
+        partial.put_compound("minecraft:damage", NbtCompound::new());
+        let mut predicate = NbtCompound::new();
+        predicate.put_compound("predicates", partial);
+        assert!(write_adventure_matchers(&predicate, &mut Vec::new()).is_err());
+        let stored = NbtTag::Compound(predicate);
+        assert_eq!(
+            [
+                CanBreakImpl::read_data(&stored).is_some(),
+                CanPlaceOnImpl::read_data(&stored).is_some(),
+            ],
+            [false, false]
+        );
+    }
 
     #[test]
     fn typed_custom_data_checks_wire_type_in_both_directions() {

@@ -1638,14 +1638,9 @@ impl Level {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         chunk.mark_dirty(true);
-        // A previous attempt may have staged the same bytes but failed to sync.
-        self.entity_saver.forget_chunk_hash(pos);
-        self.entity_saver
-            .save_chunks(&self.level_folder, vec![(pos, chunk)])
-            .await
-            .map_err(io)?;
-        // A cleanup queued before this checkpoint may still hold the cached
-        // chunk. Its next write must include the same graph.
+        // save_chunks can retain a pending write even when its immediate flush
+        // fails. Merge before yielding so a queued cleanup or retry cannot
+        // replace it with an older cached graph.
         if let Some(cached) = self.get_entity_chunk_sync(&pos) {
             merge(
                 &mut cached
@@ -1655,6 +1650,12 @@ impl Level {
             );
             cached.mark_dirty(true);
         }
+        // A previous attempt may have staged the same bytes but failed to sync.
+        self.entity_saver.forget_chunk_hash(pos);
+        self.entity_saver
+            .save_chunks(&self.level_folder, vec![(pos, chunk)])
+            .await
+            .map_err(io)?;
         self.entity_saver.sync_regions(&[pos]).await.map_err(io)?;
         #[cfg(unix)]
         std::fs::File::open(&self.level_folder.entities_folder)
@@ -2128,6 +2129,68 @@ mod tests {
             reopened.shutdown().await;
         }
         assert!(stale.is_empty(), "stale (bulk, missing) reads: {stale:?}");
+    }
+
+    #[tokio::test]
+    async fn checkpoint_retries_staged_vehicle_with_dirty_cached_records() {
+        let mut lost = Vec::new();
+        for (chunk, extension) in [
+            (
+                ChunkConfig::Anvil(pumpkin_config::chunk::AnvilChunkConfig::default()),
+                "mca",
+            ),
+            (ChunkConfig::Pump, "pump"),
+        ] {
+            let folder = TempDir::new().unwrap();
+            let config = LevelConfig {
+                chunk,
+                ..LevelConfig::default()
+            };
+            let open = || {
+                Level::from_root_folder(
+                    &config,
+                    folder.path().to_path_buf(),
+                    0,
+                    Dimension::OVERWORLD,
+                )
+                .unwrap()
+            };
+            let level = open();
+            let pos = Vector2::new(0, 0);
+            let cached = level.get_entity_chunk(pos).await;
+            let mut other = NbtCompound::new();
+            other.put_string("id", "example:unknown".into());
+            cached.data.lock().unwrap().push(other.clone());
+            cached.mark_dirty(true);
+            let mut vehicle = NbtCompound::new();
+            vehicle.put_string("id", "minecraft:oak_boat".into());
+            // Block file creation only after the region is open.
+            let blocker = level
+                .level_folder
+                .entities_folder
+                .join(format!("r.0.0.{extension}"));
+            std::fs::create_dir_all(&blocker).unwrap();
+            let merged = std::cell::Cell::new(false);
+            assert!(
+                level
+                    .checkpoint_vehicle(pos, |records| {
+                        merged.set(true);
+                        records.push(vehicle.clone());
+                    })
+                    .await
+                    .is_err()
+            );
+            assert!(merged.get());
+            std::fs::remove_dir(blocker).unwrap();
+            level.sync_entity_chunks(&[pos]).await.unwrap();
+            let reopened = open();
+            if *reopened.get_entity_chunk(pos).await.data.lock().unwrap() != vec![other, vehicle] {
+                lost.push(extension);
+            }
+            reopened.shutdown().await;
+            level.shutdown().await;
+        }
+        assert!(lost.is_empty(), "lost checkpoint in {lost:?}");
     }
 
     #[tokio::test]

@@ -333,6 +333,35 @@ pub fn adventure_predicates(tag: &NbtTag) -> Vec<&NbtCompound> {
     }
 }
 
+/// Java's DamagePredicate uses MinMaxBounds.Ints for both optional fields.
+#[must_use]
+pub fn valid_damage_predicate(tag: &NbtTag) -> bool {
+    tag.extract_compound().is_some_and(|predicate| {
+        ["damage", "durability"]
+            .iter()
+            .all(|field| predicate.get(field).is_none_or(valid_damage_range))
+    })
+}
+
+fn valid_damage_range(tag: &NbtTag) -> bool {
+    // Codec.INT calls Number.intValue, truncating fractional bounds toward zero.
+    #[expect(clippy::cast_possible_truncation)]
+    fn integer(tag: &NbtTag) -> Option<i32> {
+        match tag {
+            NbtTag::Float(value) => Some(*value as i32),
+            NbtTag::Double(value) => Some(*value as i32),
+            _ => tag.as_numeric_int(),
+        }
+    }
+
+    let NbtTag::Compound(bounds) = tag else {
+        return integer(tag).is_some();
+    };
+    let min = bounds.get("min").map_or(Some(i32::MIN), integer);
+    let max = bounds.get("max").map_or(Some(i32::MAX), integer);
+    matches!((min, max), (Some(min), Some(max)) if min <= max)
+}
+
 /// Rejects predicates the writer can't send: over the bounds or with non-string matchers.
 // TODO: stored items over the bounds are dropped on load, like any invalid component;
 // migrate or quarantine them instead.
@@ -340,7 +369,13 @@ fn read_adventure_predicate(data: &NbtTag) -> Option<NbtTag> {
     let preds = adventure_predicates(data);
     let fits = preds.len() <= MAX_ADVENTURE_PREDICATES
         && preds.iter().all(|p| {
-            p.get("state").is_none_or(|s| {
+            p.get_compound("predicates").is_none_or(|partial| {
+                match (partial.get("damage"), partial.get("minecraft:damage")) {
+                    (Some(_), Some(_)) => false,
+                    (Some(tag), None) | (None, Some(tag)) => valid_damage_predicate(tag),
+                    (None, None) => true,
+                }
+            }) && p.get("state").is_none_or(|s| {
                 s.extract_compound().is_some_and(|s| {
                     s.child_tags.len() <= MAX_STATE_PROPERTIES
                         && s.child_tags.values().all(state_matcher_is_valid)
