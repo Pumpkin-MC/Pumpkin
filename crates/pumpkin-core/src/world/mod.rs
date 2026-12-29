@@ -6687,6 +6687,8 @@ impl World {
     /// Sends output-signal updates and persists the block entities changed since the last
     /// flush. Only queued entities are visited: vanilla `BlockEntity.setChanged` does this work
     /// for the changed entity only, right when it changes.
+    // TODO: regional ticks need one queue per region cell (32x32 chunks). Draining this
+    // world-wide queue from one region would update comparators in regions it does not own.
     pub(crate) fn flush_block_entities(self: &Arc<Self>) {
         /// Rounds before the rest waits for the next tick, in case callbacks keep changing
         /// each other.
