@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::origin::{INVOCATION_ID, TaskOrigin};
+use pumpkin_scheduler::RegionContext;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use wasmtime::component::{TaskGroupHook, TaskGroupId};
 
@@ -33,10 +35,10 @@ pub struct RootAdmission {
 struct RootAdmissionState {
     id: u64,
     next_chain_id: AtomicU64,
-    /// The chain holding the permit. Empty once its last lease is gone or its grace after
-    /// the root ended ran out, so a copied context of a finished chain is not admitted.
-    holder: Mutex<Weak<ChainHold>>,
-    gate: Arc<Semaphore>,
+    /// Each live chain can accept callbacks. Serialized stores share one permit,
+    /// while regions can have several unrelated plugin calls in flight.
+    holders: Mutex<HashMap<u64, Weak<ChainHold>>>,
+    gate: Option<Arc<Semaphore>>,
     /// See [`DETACHED_ADMISSION_GRACE`].
     detached_grace: Duration,
     deadlines: OnceLock<mpsc::Sender<(Instant, Weak<ChainHold>)>>,
@@ -65,13 +67,25 @@ impl RootAdmission {
         Self::with_detached_grace(DETACHED_ADMISSION_GRACE)
     }
 
+    pub fn concurrent() -> Self {
+        Self::with_gate(None, DETACHED_ADMISSION_GRACE)
+    }
+
+    pub fn is_concurrent(&self) -> bool {
+        self.state.gate.is_none()
+    }
+
     pub fn with_detached_grace(detached_grace: Duration) -> Self {
+        Self::with_gate(Some(Arc::new(Semaphore::new(1))), detached_grace)
+    }
+
+    fn with_gate(gate: Option<Arc<Semaphore>>, detached_grace: Duration) -> Self {
         Self {
             state: Arc::new(RootAdmissionState {
                 id: NEXT_ROOT_ADMISSION_ID.fetch_add(1, Ordering::Relaxed),
                 next_chain_id: AtomicU64::new(1),
-                holder: Mutex::new(Weak::new()),
-                gate: Arc::new(Semaphore::new(1)),
+                holders: Mutex::new(HashMap::new()),
+                gate,
                 detached_grace,
                 deadlines: OnceLock::new(),
             }),
@@ -94,60 +108,62 @@ impl RootAdmission {
         }
         let hold = self
             .state
-            .holder
+            .holders
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .get(&context.chain_id)?
             .upgrade()?;
-        (hold.context.chain_id == context.chain_id)
-            .then_some(RootAdmissionGuard { hold, root: false })
+        Some(RootAdmissionGuard { hold, root: false })
     }
 
     pub async fn acquire_root(&self) -> wasmtime::Result<RootAdmissionGuard> {
         let context = self.root_context();
         let waiting_since = Instant::now();
-        tracing::trace!(
-            wasm_plugin_admission_id = context.admission_id,
-            wasm_plugin_chain_id = context.chain_id,
-            "Waiting for legacy Wasm plugin root admission"
-        );
-
-        let permit = Arc::clone(&self.state.gate)
-            .acquire_owned()
-            .await
-            .map_err(|_| wasmtime::Error::msg("Wasm plugin root admission is closed"))?;
+        let permit = if let Some(gate) = &self.state.gate {
+            tracing::trace!(
+                "Waiting for plugin call chain {} in admission {}",
+                context.chain_id,
+                context.admission_id
+            );
+            Some(
+                Arc::clone(gate)
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| wasmtime::Error::msg("Plugin root admission is closed"))?,
+            )
+        } else {
+            None
+        };
         let acquired_at = Instant::now();
         tracing::trace!(
-            wasm_plugin_admission_id = context.admission_id,
-            wasm_plugin_chain_id = context.chain_id,
-            wasm_plugin_admission_wait_micros =
-                acquired_at.duration_since(waiting_since).as_micros(),
-            "Acquired legacy Wasm plugin root admission"
+            "Admitted plugin call chain {} after {} microseconds",
+            context.chain_id,
+            acquired_at.duration_since(waiting_since).as_micros()
         );
 
         let hold = Arc::new(ChainHold {
             context,
             acquired_at,
             state: Arc::clone(&self.state),
-            permit: Mutex::new(Some(permit)),
+            permit: Mutex::new(permit),
         });
-        *self
-            .state
-            .holder
+        self.state
+            .holders
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&hold);
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(context.chain_id, Arc::downgrade(&hold));
         Ok(RootAdmissionGuard { hold, root: true })
     }
 }
 
 impl RootAdmissionGuard {
     pub fn is_current(&self) -> bool {
-        let holder = self
-            .hold
+        self.hold
             .state
-            .holder
+            .holders
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        std::ptr::eq(holder.as_ptr(), Arc::as_ptr(&self.hold))
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&self.hold.context.chain_id)
     }
 
     pub fn context(&self) -> ReentryContext {
@@ -171,12 +187,12 @@ impl Drop for RootAdmissionGuard {
         }
         let state = &self.hold.state;
         let outlived = {
-            let mut holder = state.holder.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut holders = state.holders.lock().unwrap_or_else(PoisonError::into_inner);
             // Leases are only taken under this lock, so the count cannot grow while it is held.
             let outlived = Arc::strong_count(&self.hold) > 1;
-            if !outlived && std::ptr::eq(holder.as_ptr(), Arc::as_ptr(&self.hold)) {
+            if !outlived {
                 // Nothing outlived the root, and nothing may join its chain from now on.
-                *holder = Weak::new();
+                holders.remove(&self.hold.context.chain_id);
             }
             outlived
         };
@@ -215,7 +231,7 @@ impl ChainHold {
                 .name("plugin-admission".into())
                 .spawn(move || Self::watch_deadlines(&rx))
             {
-                tracing::error!(%error, "Could not start plugin admission timer");
+                tracing::error!("Could not start plugin admission timer: {error}");
             }
             tx
         });
@@ -225,12 +241,10 @@ impl ChainHold {
     }
 
     fn watch_deadlines(rx: &mpsc::Receiver<(Instant, Weak<Self>)>) {
-        while let Ok((mut deadline, mut hold)) = rx.recv() {
-            // There is only one permit. A new deadline supersedes a released chain.
-            while let Ok(next) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            {
-                (deadline, hold) = next;
-            }
+        // All chains on this policy have the same grace period. In regional
+        // mode several can outlive their callers, so each needs its own deadline.
+        while let Ok((deadline, hold)) = rx.recv() {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
             if let Some(hold) = hold.upgrade() {
                 hold.revoke();
             }
@@ -240,16 +254,11 @@ impl ChainHold {
     /// Takes the admission from this chain: no new work joins it, and the next root may
     /// start. Work already running in the chain keeps running.
     fn revoke(&self) {
-        {
-            let mut holder = self
-                .state
-                .holder
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if std::ptr::eq(holder.as_ptr(), self) {
-                *holder = Weak::new();
-            }
-        }
+        self.state
+            .holders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.context.chain_id);
         let permit = self
             .permit
             .lock()
@@ -257,10 +266,8 @@ impl ChainHold {
             .take();
         if let Some(permit) = permit {
             tracing::debug!(
-                wasm_plugin_admission_id = self.context.admission_id,
-                wasm_plugin_chain_id = self.context.chain_id,
-                wasm_plugin_admission_held_micros = self.acquired_at.elapsed().as_micros(),
-                "Revoking legacy Wasm plugin root admission from work that outlived its root"
+                "Released plugin call chain {} after its caller returned",
+                self.context.chain_id
             );
             drop(permit);
         }
@@ -269,11 +276,16 @@ impl ChainHold {
 
 impl Drop for ChainHold {
     fn drop(&mut self) {
+        // A detached call can finish before its deadline.
+        self.state
+            .holders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.context.chain_id);
         tracing::trace!(
-            wasm_plugin_admission_id = self.context.admission_id,
-            wasm_plugin_chain_id = self.context.chain_id,
-            wasm_plugin_admission_held_micros = self.acquired_at.elapsed().as_micros(),
-            "Releasing legacy Wasm plugin root admission"
+            "Finished plugin call chain {} after {} microseconds",
+            self.context.chain_id,
+            self.acquired_at.elapsed().as_micros()
         );
     }
 }
@@ -412,7 +424,13 @@ pub struct ReentryState {
 struct TaskGroups {
     /// The group whose thread Wasmtime is running, so the import it polls is that group's.
     entered: Option<TaskGroupId>,
-    contexts: HashMap<TaskGroupId, ReentryContext>,
+    contexts: HashMap<TaskGroupId, GroupContext>,
+}
+
+#[derive(Default)]
+struct GroupContext {
+    chain: Option<ReentryContext>,
+    origin: Option<TaskOrigin>,
 }
 
 impl ReentryState {
@@ -432,12 +450,41 @@ impl ReentryState {
     /// Binds the task group of a host-to-guest call, and every subtask it starts, to `context`
     /// until Wasmtime disposes of the group.
     pub fn bind_group(&self, group: TaskGroupId, context: ReentryContext) {
-        self.groups().contexts.insert(group, context);
+        self.groups().contexts.entry(group).or_default().chain = Some(context);
     }
 
     fn entered_context(&self) -> Option<ReentryContext> {
         let groups = self.groups();
-        groups.contexts.get(&groups.entered?).copied()
+        groups.contexts.get(&groups.entered?)?.chain
+    }
+
+    /// A guest subtask can outlive its caller. The call chain can still be
+    /// valid after that invocation has released its regions.
+    pub fn active_region(&self) -> Option<RegionContext> {
+        if let Ok(scoped) = REENTRY_CONTEXT.try_with(|scoped| *scoped) {
+            let region = RegionContext::current()?;
+            return self.has_active_context(scoped?.context).then_some(region);
+        }
+        DRIVER_REENTRY.with_borrow(|driver| {
+            if !std::ptr::eq(driver.as_deref()?, self) {
+                return None;
+            }
+            let origin = {
+                let groups = self.groups();
+                groups.contexts.get(&groups.entered?)?.origin.clone()?
+            };
+            self.context_for_origin(&origin)?;
+            origin.region
+        })
+    }
+
+    pub fn context_for_origin(&self, origin: &TaskOrigin) -> Option<ReentryContext> {
+        self.active_contexts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(id, _)| *id == origin.id)
+            .map(|(_, context)| *context)
     }
 
     fn groups(&self) -> std::sync::MutexGuard<'_, TaskGroups> {
@@ -486,7 +533,22 @@ impl ReentryState {
 struct GroupHook(Arc<ReentryState>);
 
 impl TaskGroupHook for GroupHook {
-    fn handle_start(&mut self, _: TaskGroupId) -> wasmtime::Result<()> {
+    fn handle_start(&mut self, group: TaskGroupId) -> wasmtime::Result<()> {
+        // Concurrent calls in the same invocation can enter different regions.
+        if let Ok(id) = INVOCATION_ID.try_with(|&id| id) {
+            let origin = TaskOrigin {
+                id,
+                region: RegionContext::current(),
+            };
+            let chain = self.0.context_for_origin(&origin);
+            self.0.groups().contexts.insert(
+                group,
+                GroupContext {
+                    chain,
+                    origin: Some(origin),
+                },
+            );
+        }
         Ok(())
     }
 
@@ -516,7 +578,7 @@ impl TaskGroupHook for GroupHook {
 
 pub struct ActiveContextRegistration {
     state: Arc<ReentryState>,
-    id: u64,
+    pub id: u64,
 }
 
 impl Drop for ActiveContextRegistration {
