@@ -1148,10 +1148,7 @@ impl World {
     ) -> Result<(), super::region::RegionAccessError> {
         let ticking_server = server.clone();
         let push_entities = server.tick_rate_manager.runs_normally();
-        if server.advanced_config.world.region_tick_scheduler
-            || server.plugin_manager.has_loaded_plugins()
-            || !server.plugin_manager.handlers.load().is_empty()
-        {
+        if server.advanced_config.world.region_tick_scheduler {
             self.run_player_batches(players.to_vec(), move |_, player| {
                 player.tick(&ticking_server);
             })
@@ -1171,8 +1168,10 @@ impl World {
             .await?;
         } else {
             let players = players.to_vec();
+            let serial_for_plugins = server.plugin_manager.has_loaded_plugins()
+                || !server.plugin_manager.handlers.load().is_empty();
             self.run_simulation(move |world| {
-                if players.len() <= 1 {
+                if players.len() <= 1 || serial_for_plugins {
                     for player in &players {
                         if Arc::ptr_eq(&player.world(), &world) {
                             player.tick(&ticking_server);

@@ -689,16 +689,15 @@ impl PathNavigation {
             self.is_idle.store(true, Ordering::Relaxed);
             return false;
         };
-        if new_path.same_as(self.path.as_ref())
-            && let Some(existing) = &self.path
-        {
+        let reused = new_path.same_as(self.path.as_ref());
+        if reused && let Some(existing) = &self.path {
             new_path.set_next_node_index(existing.get_next_node_index());
         }
         self.install_path(new_path, entity);
         if trim && self.path.as_ref().is_some_and(|path| !path.is_done()) {
             self.trim_path(entity);
         }
-        if self.publish_path(entity) {
+        if self.publish_path(entity) && !reused {
             self.recompute_path(entity);
         }
         if self.path.as_ref().is_none_or(Path::is_done) {
@@ -987,9 +986,6 @@ impl PathNavigation {
         } else if let Some(target) = self.target_pos {
             self.path = None;
             self.path = self.create_path(entity, target.0.to_f64(), self.reach_range);
-            if self.path.as_ref().is_some_and(|path| !path.is_done()) {
-                self.trim_path_if_needed(entity);
-            }
             self.time_last_recompute = world_age;
             self.has_delayed_recomputation = self.publish_path(entity);
         }
@@ -1012,8 +1008,11 @@ impl PathNavigation {
                 }
                 let trimmed = self.path.as_ref().is_some_and(|path| !path.is_done())
                     && self.trim_path_if_needed(entity);
-                if (changed || trimmed) && self.publish_path(entity) {
-                    self.recompute_path(entity);
+                if changed || trimmed {
+                    let stale = self.publish_path(entity);
+                    if changed && stale {
+                        self.recompute_path(entity);
+                    }
                 }
             }
         }
