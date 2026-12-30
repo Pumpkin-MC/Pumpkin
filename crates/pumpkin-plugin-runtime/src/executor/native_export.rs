@@ -143,10 +143,9 @@ mod tests {
             let engine = Engine::new(&config).expect("test engine");
             let store = Store::new(&engine, ());
             let spawner = Arc::new(HandleSpawner(tokio::runtime::Handle::current()));
-            let executor =
-                crate::StoreExecutor::start(store, crate::LegacySyncReentry::new(), spawner)
-                    .await
-                    .expect("start concurrent store");
+            let executor = crate::StoreExecutor::start(store, crate::ReentryPolicy::new(), spawner)
+                .await
+                .expect("start concurrent store");
             let handle = executor.handle();
 
             // Simulate a concurrent native export that blocks waiting on a host import which

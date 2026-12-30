@@ -44,6 +44,10 @@ impl Default for WanderingTraderSpawner {
 }
 
 impl WanderingTraderSpawner {
+    pub(in crate::world) fn is_due(&self) -> bool {
+        self.tick_delay.load(Relaxed) <= 1
+    }
+
     pub fn tick(&self, world: &Arc<World>) {
         if !world.level_info.load().game_rules.spawn_wandering_traders {
             return;
@@ -185,4 +189,33 @@ impl WanderingTraderSpawner {
         }
         true
     }
+}
+
+#[tokio::test]
+async fn traders_use_the_rule_after_precipitation() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use crate::world::{Precipitation, TickingChunks};
+    use pumpkin_data::dimension::Dimension;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::regional_server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let set_traders = |enabled| {
+        world.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.game_rules.spawn_mobs = true;
+            info.game_rules.spawn_wandering_traders = enabled;
+            info
+        });
+    };
+    set_traders(false);
+    let delay = &world.wandering_trader_spawner.tick_delay;
+    delay.store(1, Relaxed);
+    let plan = world.plan_weather_and_spawning(TickingChunks::default(), 0, true);
+    assert!(matches!(plan.precipitation, Precipitation::Shared));
+    set_traders(true);
+    world.apply_weather_and_spawning(plan);
+    assert_eq!(delay.load(Relaxed), DEFAULT_TICK_DELAY);
+    server.shutdown().await;
+    Ok(())
 }

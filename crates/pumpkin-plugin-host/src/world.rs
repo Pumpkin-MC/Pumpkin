@@ -1348,8 +1348,8 @@ impl WorldHandle {
     }
 
     /// Sets the current time of day in ticks.
-    pub fn set_time_of_day(&self, time: u64) {
-        self.0.set_time_of_day(time as i64);
+    pub fn set_time_of_day(&self, time: u64) -> HostResult<(), String> {
+        self.0.set_time_of_day(time as i64)
     }
 
     /// Returns the total age of the world in ticks.
@@ -1953,7 +1953,7 @@ impl WorldHandle {
 
     /// Saves all chunk data, block entities, and entities for this world to disk.
     pub async fn save(&self) -> Result<(), String> {
-        self.0.save().await
+        Box::pin(self.0.save()).await
     }
 
     /// Sets a custom chunk generator for this world using a registered generator ID.
@@ -2172,17 +2172,8 @@ impl WorldHandle {
     }
 
     /// Sets the total age of the world in ticks.
-    pub fn set_world_age(&self, age: i64) {
-        let level_time = {
-            let mut lt = self
-                .0
-                .level_time
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            lt.world_age = age.max(0);
-            lt.clone()
-        };
-        level_time.send_time(&self.0);
+    pub fn set_world_age(&self, age: i64) -> HostResult<(), String> {
+        self.0.set_world_age(age)
     }
 
     /// Returns this world's difficulty level.

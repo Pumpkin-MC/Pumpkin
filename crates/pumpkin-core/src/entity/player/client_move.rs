@@ -54,6 +54,14 @@ impl Player {
         pos.clamp(-2.0E7, 2.0E7)
     }
 
+    pub(crate) const fn clamp_client_position(pos: Vector3<f64>) -> Vector3<f64> {
+        Vector3::new(
+            Self::clamp_horizontal(pos.x),
+            Self::clamp_vertical(pos.y),
+            Self::clamp_horizontal(pos.z),
+        )
+    }
+
     fn packed_rot(degrees: f32) -> u8 {
         (degrees * 256.0 / 360.0).rem_euclid(256.0) as u8
     }
@@ -215,13 +223,7 @@ impl Player {
 
         let entity = self.get_entity();
         let last_pos = entity.pos.load();
-        let mut target = requested.position.map(|pos| {
-            Vector3::new(
-                Self::clamp_horizontal(pos.x),
-                Self::clamp_vertical(pos.y),
-                Self::clamp_horizontal(pos.z),
-            )
-        });
+        let mut target = requested.position.map(Self::clamp_client_position);
 
         if self.is_movement_locked.load(Ordering::Relaxed) {
             self.apply_and_broadcast_look(requested);
@@ -268,6 +270,14 @@ impl Player {
                     cancelled = true;
                 }
             }}
+            // A plugin can redirect a move after we locked the packet's destination.
+            // Replaying the packet would fire the move event twice.
+            if target != Some(pos)
+                && let Some(destination) = target
+                && !self.world().permits_plugin_teleport(destination)
+            {
+                cancelled = true;
+            }
             if cancelled {
                 self.reject_client_move();
                 return ClientMoveOutcome::Rejected;
@@ -513,9 +523,19 @@ impl Player {
                 entity,
                 &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
             );
-        } else if pos_changed && rot_changed {
-            world.send_to_tracking_players_editioned(
-                entity,
+            if rot_changed {
+                world.send_to_tracking_players(entity, &CHeadRot::new(entity_id.into(), head));
+            }
+            return;
+        }
+
+        let Some(tracked) = world.entity_tracker.get_tracked_entity(entity_id) else {
+            return;
+        };
+        let head = rot_changed.then(|| CHeadRot::new(entity_id.into(), head));
+        if pos_changed && rot_changed {
+            tracked.send_player_move(
+                &world,
                 &CUpdateEntityPosRot::new(
                     entity_id.into(),
                     packed_delta(last_pos, pos),
@@ -523,24 +543,28 @@ impl Player {
                     pitch,
                     on_ground,
                 ),
-                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
+                head.as_ref(),
             );
         } else if pos_changed {
-            world.send_to_tracking_players_editioned(
-                entity,
+            tracked.send_player_move(
+                &world,
                 &CUpdateEntityPos::new(entity_id.into(), packed_delta(last_pos, pos), on_ground),
-                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
+                None,
             );
         } else if rot_changed {
-            world.send_to_tracking_players_editioned(
-                entity,
+            tracked.send_player_move(
+                &world,
                 &CUpdateEntityRot::new(entity_id.into(), yaw, pitch, on_ground),
-                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
+                head.as_ref(),
             );
+        } else {
+            return;
         }
-
-        if rot_changed {
-            world.send_to_tracking_players(entity, &CHeadRot::new(entity_id.into(), head));
+        if tracked.has_bedrock_watchers() {
+            tracked.send_to_tracking_players_bedrock(
+                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
+                &world,
+            );
         }
     }
 }
