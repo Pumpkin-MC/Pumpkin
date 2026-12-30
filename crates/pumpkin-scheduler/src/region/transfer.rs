@@ -55,8 +55,8 @@ impl<S: Send + 'static> RegionOwner<S> {
             })
         }
         .fuse();
-        let stopped = self.stopped.clone().fuse();
-        let other_stopped = other.stopped.clone().fuse();
+        let stopped = self.status.stopped.clone().fuse();
+        let other_stopped = other.status.stopped.clone().fuse();
         futures::pin_mut!(acquire, stopped, other_stopped);
         futures::select_biased! {
             _ = stopped => Err(SchedulerError::Stopped),

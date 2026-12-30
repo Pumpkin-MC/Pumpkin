@@ -13,10 +13,16 @@ use std::sync::atomic::Ordering;
 impl World {
     // A kick can be cancelled, so check the destination before detaching from the old world.
     pub(crate) async fn can_enter_chunk(&self, player: &Player, position: Vector3<f64>) -> bool {
-        !matches!(player.client.as_ref(), ClientPlatform::Java(_))
+        let chunk = BlockPos::floored_v(position).chunk_position();
+        let needs_region = self
+            .server
+            .upgrade()
+            .is_some_and(|server| server.advanced_config.world.region_tick_scheduler)
+            && self.regions().region_at(chunk).is_none();
+        (!matches!(player.client.as_ref(), ClientPlatform::Java(_)) && !needs_region)
             || self
                 .level
-                .try_get_or_fetch_chunk(BlockPos::floored_v(position).chunk_position(), |_| ())
+                .try_get_or_fetch_chunk(chunk, |_| ())
                 .await
                 .is_some()
     }
@@ -41,11 +47,15 @@ impl World {
         };
         // A cancelled or deferred center send keeps the chunk pending. The batch path
         // fires `ChunkSend` again and parks the chunk for a later retry if cancelled there.
-        if java_client
-            .send_chunks(&[chunk])
-            .await
-            .sent
-            .contains(&center_chunk)
+        // During a world transfer, a packet callback can need one of the
+        // same regions. Let the regular chunk sender handle the center chunk
+        // after the transfer releases them.
+        if pumpkin_scheduler::RegionContext::current().is_none()
+            && java_client
+                .send_chunks(&[chunk])
+                .await
+                .sent
+                .contains(&center_chunk)
         {
             let mut sender = player
                 .chunk_sender

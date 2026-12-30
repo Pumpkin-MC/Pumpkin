@@ -15,23 +15,41 @@ pub trait StorePolicy: sealed::StorePolicy + Clone + Send + Sync + 'static {
     fn lease(&self, context: ReentryContext) -> Option<RootAdmissionGuard>;
 }
 
-/// Serializes synchronous guest roots while allowing callbacks from the active
-/// causal chain to re-enter stores already on that chain.
+/// Controls whether unrelated plugin calls can run while another call is waiting.
+///
+/// Calls back into the same operation keep the same call context, allowing synchronous reentry.
+/// When region scheduling is enabled, unrelated calls can progress while region locks protect game state.
 #[derive(Clone, Debug)]
-pub struct LegacySyncReentry {
+pub struct ReentryPolicy {
     root_admission: RootAdmission,
 }
 
-impl LegacySyncReentry {
-    pub const NAME: &'static str = "LegacySyncReentry";
+impl ReentryPolicy {
+    pub const NAME: &'static str = "ReentryPolicy";
 
-    /// Creates one admission authority. Clone and share this policy across all
-    /// Stores that can participate in the same synchronous plugin call graph.
+    /// Allows one independent plugin call at a time, including its nested callbacks.
+    /// Share this policy across Stores that can call each other synchronously.
     #[must_use]
     pub fn new() -> Self {
         Self {
             root_admission: RootAdmission::new(),
         }
+    }
+
+    /// Allows unrelated plugin calls to run concurrently. A plugin waiting for a
+    /// region must leave the region free to call back into another plugin.
+    /// Guest calls can interleave across awaits in the same Store. Synchronous
+    /// borrows of Store data still run one at a time.
+    #[must_use]
+    pub fn concurrent() -> Self {
+        Self {
+            root_admission: RootAdmission::concurrent(),
+        }
+    }
+
+    #[must_use]
+    pub fn is_concurrent(&self) -> bool {
+        self.root_admission.is_concurrent()
     }
 
     /// A policy whose detached work keeps a root's admission for `grace` after the root
@@ -87,15 +105,15 @@ impl LegacySyncReentry {
     }
 }
 
-impl Default for LegacySyncReentry {
+impl Default for ReentryPolicy {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl sealed::StorePolicy for LegacySyncReentry {}
+impl sealed::StorePolicy for ReentryPolicy {}
 
-impl StorePolicy for LegacySyncReentry {
+impl StorePolicy for ReentryPolicy {
     const NAME: &'static str = Self::NAME;
 
     fn lease(&self, context: ReentryContext) -> Option<RootAdmissionGuard> {

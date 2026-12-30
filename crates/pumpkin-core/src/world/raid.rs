@@ -995,6 +995,27 @@ impl Raids {
         Some((id, triggered))
     }
 
+    /// A raid already waiting on an unloaded village has no players or
+    /// raiders to update. A newly inactive raid still needs its last update
+    /// to remove the boss bar.
+    pub(super) fn tick_if_idle(&mut self, world: &World) -> bool {
+        if !self.raid_map.is_empty() {
+            let info = world.level_info.load();
+            if !info.game_rules.raids
+                || info.difficulty == Difficulty::Peaceful
+                || self.raid_map.values().any(|raid| {
+                    raid.active
+                        || raid.status != RaidStatus::Ongoing
+                        || world.level.is_chunk_loaded(&raid.center.chunk_position())
+                })
+            {
+                return false;
+            }
+        }
+        self.tick_counter += 1;
+        true
+    }
+
     pub fn tick(&mut self, world: &Arc<World>) {
         self.tick_counter += 1;
 

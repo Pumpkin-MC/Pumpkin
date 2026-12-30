@@ -880,26 +880,30 @@ impl ScheduledQueues {
         ticks: &mut TickData,
     ) {
         self.blocks
-            .merge(&mut ticks.block_ticks, |index, next, out| {
+            .merge(&mut ticks.block_ticks, |index, next, out, limit| {
                 let entry = &self.chunks[index];
                 let live = loaded.get(&entry.position)?;
                 if !Arc::ptr_eq(live.value(), &entry.chunk) {
                     return None;
                 }
-                let (head, saved) = live.block_ticks.drain_due(entry.block_time, next, out);
+                let (head, saved) = live
+                    .block_ticks
+                    .drain_due(entry.block_time, next, out, limit);
                 if saved {
                     live.mark_dirty(true);
                 }
                 head
             });
         self.fluids
-            .merge(&mut ticks.fluid_ticks, |index, next, out| {
+            .merge(&mut ticks.fluid_ticks, |index, next, out, limit| {
                 let entry = &self.chunks[index];
                 let live = loaded.get(&entry.position)?;
                 if !Arc::ptr_eq(live.value(), &entry.chunk) {
                     return None;
                 }
-                let (head, saved) = live.fluid_ticks.drain_due(entry.fluid_time, next, out);
+                let (head, saved) = live
+                    .fluid_ticks
+                    .drain_due(entry.fluid_time, next, out, limit);
                 if saved {
                     live.mark_dirty(true);
                 }
