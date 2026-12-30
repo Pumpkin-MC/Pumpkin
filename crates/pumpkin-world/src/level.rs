@@ -322,6 +322,31 @@ impl Drop for VeinOwner<'_> {
     }
 }
 
+const CHUNK_READ_CACHE_SLOTS: usize = 16;
+
+struct ChunkReadCache {
+    level_ptr: usize,
+    entries: [Option<(Vector2<i32>, SyncChunk)>; CHUNK_READ_CACHE_SLOTS],
+}
+
+thread_local! {
+    static CHUNK_READ_CACHE: std::cell::RefCell<Option<ChunkReadCache>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Scoped thread-local cache for [`Level::read_chunk_sync`], valid only while chunk
+/// unloads are held by an [`UnloadHold`].
+pub struct ChunkReadCacheGuard {
+    previous: Option<ChunkReadCache>,
+}
+
+impl Drop for ChunkReadCacheGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        CHUNK_READ_CACHE.with_borrow_mut(|slot| *slot = previous);
+    }
+}
+
 /// Defers every chunk unload while scheduled ticks run. See [`Level::hold_unloads`].
 pub struct UnloadHold<'a>(&'a Level);
 
@@ -2376,12 +2401,54 @@ impl Level {
         }
     }
 
+    /// Enables a thread-local 4x4 chunk cache for [`Self::read_chunk_sync`] on the current
+    /// thread while `hold` prevents chunk unloads.
+    #[must_use]
+    pub fn chunk_read_cache(&self, _hold: &UnloadHold<'_>) -> ChunkReadCacheGuard {
+        let cache = ChunkReadCache {
+            level_ptr: std::ptr::from_ref(self) as usize,
+            entries: std::array::from_fn(|_| None),
+        };
+        let previous = CHUNK_READ_CACHE.with_borrow_mut(|slot| slot.replace(cache));
+        ChunkReadCacheGuard { previous }
+    }
+
     pub fn read_chunk_sync<R, F: FnOnce(&SyncChunk) -> R>(
         &self,
         coordinates: &Vector2<i32>,
         f: F,
     ) -> Option<R> {
-        self.loaded_chunks.get(coordinates).map(|x| f(x.value()))
+        let level_ptr = std::ptr::from_ref(self) as usize;
+        let slot_idx = ((coordinates.x & 3) | ((coordinates.y & 3) << 2)) as usize;
+        let mut f = Some(f);
+        let hit = CHUNK_READ_CACHE.with(|cell| {
+            let borrow = cell.try_borrow().ok()?;
+            let cache = borrow.as_ref()?;
+            if cache.level_ptr != level_ptr {
+                return None;
+            }
+            let (pos, chunk) = cache.entries[slot_idx].as_ref()?;
+            if pos == coordinates {
+                f.take().map(|func| func(chunk))
+            } else {
+                None
+            }
+        });
+        if hit.is_some() {
+            return hit;
+        }
+        let f = f?;
+        let guard = self.loaded_chunks.get(coordinates)?;
+        let chunk = guard.value();
+        CHUNK_READ_CACHE.with(|cell| {
+            if let Ok(mut borrow) = cell.try_borrow_mut()
+                && let Some(cache) = borrow.as_mut()
+                && cache.level_ptr == level_ptr
+            {
+                cache.entries[slot_idx] = Some((*coordinates, chunk.clone()));
+            }
+        });
+        Some(f(chunk))
     }
 
     pub fn read_entity_chunk_sync<R, F: Fn(&SyncEntityChunk) -> R>(

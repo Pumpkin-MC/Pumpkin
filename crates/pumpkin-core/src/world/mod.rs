@@ -544,6 +544,7 @@ pub struct World {
     has_any_poi_cached: std::sync::atomic::AtomicBool,
     has_any_raid_cached: std::sync::atomic::AtomicBool,
     any_player_hero_of_village_cached: std::sync::atomic::AtomicBool,
+    any_trading_or_sleeping_villager_cached: std::sync::atomic::AtomicBool,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
     pub worldborder: std::sync::Mutex<Worldborder>,
     /// The world's time, including counting ticks for weather, time cycles, and statistics.
@@ -805,6 +806,7 @@ impl World {
             has_any_poi_cached: std::sync::atomic::AtomicBool::new(false),
             has_any_raid_cached: std::sync::atomic::AtomicBool::new(false),
             any_player_hero_of_village_cached: std::sync::atomic::AtomicBool::new(true),
+            any_trading_or_sleeping_villager_cached: std::sync::atomic::AtomicBool::new(true),
             worldborder: std::sync::Mutex::new(Worldborder::new(
                 0.0,
                 0.0,
@@ -1511,7 +1513,22 @@ impl World {
             .store(true, Ordering::Release);
     }
 
-    fn refresh_island_world_caches(&self, players: &[Arc<Player>]) {
+    #[must_use]
+    pub(crate) fn any_trading_or_sleeping_villager_cached(&self) -> bool {
+        self.any_trading_or_sleeping_villager_cached
+            .load(Ordering::Acquire)
+    }
+
+    pub(crate) fn mark_trading_or_sleeping_villager_active(&self) {
+        self.any_trading_or_sleeping_villager_cached
+            .store(true, Ordering::Release);
+    }
+
+    fn refresh_island_world_caches(
+        &self,
+        players: &[Arc<Player>],
+        entities: &[Arc<dyn EntityBase>],
+    ) {
         let has_poi = self
             .portal_poi
             .lock()
@@ -1532,6 +1549,18 @@ impl World {
         });
         self.any_player_hero_of_village_cached
             .store(any_hero, Ordering::Release);
+        let any_busy_villager = !has_poi
+            && entities.iter().any(|entity| {
+                entity.get_entity().entity_type == &EntityType::VILLAGER
+                    && entity
+                        .cast_any()
+                        .downcast_ref::<crate::entity::passive::villager::VillagerEntity>()
+                        .is_some_and(|villager| {
+                            villager.is_trading.load(Ordering::Relaxed) || villager.is_sleeping()
+                        })
+            });
+        self.any_trading_or_sleeping_villager_cached
+            .store(any_busy_villager, Ordering::Release);
     }
 
     fn take_poi_chunks(

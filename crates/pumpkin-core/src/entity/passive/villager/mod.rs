@@ -1263,6 +1263,10 @@ impl ScreenHandlerFactory for VillagerEntity {
         );
 
         self.is_trading.store(true, Ordering::Relaxed);
+        self.get_entity()
+            .world
+            .load()
+            .mark_trading_or_sleeping_villager_active();
         *self
             .trading_player
             .lock()

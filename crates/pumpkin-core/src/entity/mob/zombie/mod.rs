@@ -474,6 +474,9 @@ impl ZombieEntityBase {
         let entity = &self.mob_entity.living_entity.entity;
         let world = entity.world.load();
         let has_poi = world.has_any_poi_cached();
+        if !has_poi && !world.any_trading_or_sleeping_villager_cached() {
+            return true;
+        }
         let villager_blocks_audit = |candidate: &dyn EntityBase| {
             candidate
                 .cast_any()

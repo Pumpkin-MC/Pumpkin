@@ -786,16 +786,20 @@ fn prune_contacts(
     active.extend(reaches.iter().map(|reach| reach.block_writes.is_some()));
 
     if reaches.len() >= 128 {
+        let unloads = world.level.hold_unloads();
         let can_prune: Vec<bool> = reaches
             .par_iter()
             .zip(checks.par_iter())
-            .map_init(FxHashMap::default, |sections, (reach, check)| {
-                if reach.block_writes.is_none() || !matches!(check, BlockWriteCheck::Contact) {
-                    return false;
-                }
-                let contact = contact_box(reach.body);
-                !contact_may_change_blocks(world, &contact, sections)
-            })
+            .map_init(
+                || (world.level.chunk_read_cache(&unloads), FxHashMap::default()),
+                |(_chunk_cache, sections), (reach, check)| {
+                    if reach.block_writes.is_none() || !matches!(check, BlockWriteCheck::Contact) {
+                        return false;
+                    }
+                    let contact = contact_box(reach.body);
+                    !contact_may_change_blocks(world, &contact, sections)
+                },
+            )
             .collect();
         for (slot, prunable) in can_prune.into_iter().enumerate() {
             if prunable {
@@ -1123,6 +1127,7 @@ pub(crate) fn partition_with_passive_writes(
     })
 }
 
+#[expect(clippy::too_many_lines)]
 fn join_entities(
     nodes: &[(i32, TickReach)],
     idle_entities: &[(i32, BoundingBox)],
@@ -1169,25 +1174,125 @@ fn join_entities(
             player_grid.insert(offset, *body, budget)?;
         }
     }
-    query.stamps.resize(first_player.max(players.len()), 0);
-    for (slot, (_, reach)) in nodes.iter().enumerate() {
-        entity_grid.union_overlapping(sets, query, slot, &reach.entities, budget)?;
-        if player_grid.boxes.is_empty() {
-            budget.spend(players.len())?;
-            for (offset, (_, body)) in players.iter().enumerate() {
-                if overlaps(&reach.players, body) {
-                    sets.union(slot, first_player + offset);
+    let query_len = first_player.max(players.len());
+    if nodes.len() >= 256 {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let shared_remaining = AtomicUsize::new(budget.remaining);
+        let exhausted = AtomicBool::new(false);
+        let player_grid_ref = &player_grid;
+        let entity_grid_ref = &*entity_grid;
+        let chunk_edges: Option<Vec<Vec<(usize, usize)>>> = nodes
+            .par_chunks(64)
+            .enumerate()
+            .map_init(
+                || Query::new(query_len),
+                |local_query, (chunk_idx, chunk)| {
+                    if exhausted.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    let initial = shared_remaining.load(Ordering::Relaxed);
+                    let mut local_budget = PlanningBudget { remaining: initial };
+                    let mut edges = Vec::with_capacity(chunk.len() * 2);
+                    let base_slot = chunk_idx * 64;
+                    for (offset, (_, reach)) in chunk.iter().enumerate() {
+                        let slot = base_slot + offset;
+                        if entity_grid_ref
+                            .collect_overlapping_edges(
+                                local_query,
+                                slot,
+                                &reach.entities,
+                                &mut local_budget,
+                                &mut edges,
+                            )
+                            .is_none()
+                        {
+                            exhausted.store(true, Ordering::Relaxed);
+                            return None;
+                        }
+                        if player_grid_ref.boxes.is_empty() {
+                            if local_budget.spend(players.len()).is_none() {
+                                exhausted.store(true, Ordering::Relaxed);
+                                return None;
+                            }
+                            for (p_offset, (_, body)) in players.iter().enumerate() {
+                                if overlaps(&reach.players, body) {
+                                    edges.push((slot, first_player + p_offset));
+                                }
+                            }
+                        } else if player_grid_ref
+                            .for_each_overlapping(
+                                local_query,
+                                &reach.players,
+                                &mut local_budget,
+                                |p_offset| {
+                                    edges.push((slot, first_player + p_offset));
+                                },
+                            )
+                            .is_none()
+                        {
+                            exhausted.store(true, Ordering::Relaxed);
+                            return None;
+                        }
+                    }
+                    let spent = initial - local_budget.remaining;
+                    let mut cur = shared_remaining.load(Ordering::Relaxed);
+                    loop {
+                        let Some(next) = cur.checked_sub(spent) else {
+                            exhausted.store(true, Ordering::Relaxed);
+                            return None;
+                        };
+                        match shared_remaining.compare_exchange_weak(
+                            cur,
+                            next,
+                            Ordering::Relaxed,
+                            Ordering::Relaxed,
+                        ) {
+                            Ok(_) => break,
+                            Err(actual) => cur = actual,
+                        }
+                    }
+                    Some(edges)
+                },
+            )
+            .collect();
+        let chunk_edges = chunk_edges?;
+        budget.remaining = shared_remaining.load(Ordering::Relaxed);
+        for edges in chunk_edges {
+            for (a, b) in edges {
+                sets.union(a, b);
+            }
+        }
+        for (slot, (_, reach)) in nodes.iter().enumerate() {
+            if !reach.links.is_empty() {
+                budget.spend(reach.links.len())?;
+                for link in &reach.links {
+                    let other = *slots.entry(*link).or_insert_with(|| sets.push());
+                    sets.union(slot, other);
                 }
             }
-        } else {
-            player_grid.for_each_overlapping(query, &reach.players, budget, |offset| {
-                sets.union(slot, first_player + offset);
-            })?;
         }
-        budget.spend(reach.links.len())?;
-        for link in &reach.links {
-            let other = *slots.entry(*link).or_insert_with(|| sets.push());
-            sets.union(slot, other);
+    } else {
+        query.stamps.resize(query_len, 0);
+        for (slot, (_, reach)) in nodes.iter().enumerate() {
+            entity_grid.union_overlapping(sets, query, slot, &reach.entities, budget)?;
+            if player_grid.boxes.is_empty() {
+                budget.spend(players.len())?;
+                for (offset, (_, body)) in players.iter().enumerate() {
+                    if overlaps(&reach.players, body) {
+                        sets.union(slot, first_player + offset);
+                    }
+                }
+            } else {
+                player_grid.for_each_overlapping(query, &reach.players, budget, |offset| {
+                    sets.union(slot, first_player + offset);
+                })?;
+            }
+            budget.spend(reach.links.len())?;
+            for link in &reach.links {
+                let other = *slots.entry(*link).or_insert_with(|| sets.push());
+                sets.union(slot, other);
+            }
         }
     }
     Some(())
@@ -1202,6 +1307,9 @@ fn join_block_writes(
     let entity_grid = &mut buffers.primary;
     let block_grid = &mut buffers.secondary;
     let query = &mut buffers.query;
+    query
+        .stamps
+        .resize(nodes.len().max(entity_grid.boxes.len()), 0);
     let sets = &mut buffers.sets;
     for (slot, (_, reach)) in nodes.iter().enumerate() {
         block_grid.insert(slot, reach.block_reads, budget)?;
@@ -1368,7 +1476,7 @@ struct Cell {
     lowest_top: f64,
     highest_bottom: f64,
     /// Every member is already in one set.
-    merged: bool,
+    merged: std::sync::atomic::AtomicBool,
 }
 
 /// Boxes bucketed by column. Slots are inserted in order from zero.
@@ -1466,7 +1574,7 @@ impl Grid {
                         members: CellMembers::One(slot),
                         lowest_top: area.max.y,
                         highest_bottom: area.min.y,
-                        merged: false,
+                        merged: std::sync::atomic::AtomicBool::new(false),
                     });
             }
         }
@@ -1535,20 +1643,20 @@ impl Grid {
         Some(())
     }
 
-    fn union_overlapping(
-        &mut self,
-        sets: &mut DisjointSets,
+    fn collect_overlapping_edges(
+        &self,
         query: &mut Query,
         slot: usize,
         area: &BoundingBox,
         budget: &mut PlanningBudget,
+        edges: &mut Vec<(usize, usize)>,
     ) -> Option<()> {
         let medium_size = self.cell_size();
         query.next();
         for (cells, size) in [
-            (&mut self.small_cells, SMALL_CELL_SIZE),
-            (&mut self.cells, medium_size),
-            (&mut self.wide_cells, WIDE_CELL_SIZE),
+            (&self.small_cells, SMALL_CELL_SIZE),
+            (&self.cells, medium_size),
+            (&self.wide_cells, WIDE_CELL_SIZE),
         ] {
             if cells.is_empty() {
                 continue;
@@ -1556,7 +1664,7 @@ impl Grid {
             let [xs, zs] = budget.cells(area, size)?;
             for x in xs {
                 for z in zs.clone() {
-                    let Some(cell) = cells.get_mut(&(x, z)) else {
+                    let Some(cell) = cells.get(&(x, z)) else {
                         continue;
                     };
                     let members = cell.members.as_slice();
@@ -1569,7 +1677,64 @@ impl Grid {
                         && area.min.y <= cell.lowest_top
                         && area.max.y >= cell.highest_bottom;
                     if covered {
-                        if cell.merged {
+                        if cell.merged.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                            budget.spend(1)?;
+                            edges.push((slot, members[0]));
+                        } else {
+                            budget.spend(members.len())?;
+                            for &member in members {
+                                edges.push((slot, member));
+                            }
+                        }
+                        continue;
+                    }
+                    budget.spend(members.len())?;
+                    for &member in members {
+                        if query.visit(member) && overlaps(area, &self.boxes[member]) {
+                            edges.push((slot, member));
+                        }
+                    }
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn union_overlapping(
+        &self,
+        sets: &mut DisjointSets,
+        query: &mut Query,
+        slot: usize,
+        area: &BoundingBox,
+        budget: &mut PlanningBudget,
+    ) -> Option<()> {
+        let medium_size = self.cell_size();
+        query.next();
+        for (cells, size) in [
+            (&self.small_cells, SMALL_CELL_SIZE),
+            (&self.cells, medium_size),
+            (&self.wide_cells, WIDE_CELL_SIZE),
+        ] {
+            if cells.is_empty() {
+                continue;
+            }
+            let [xs, zs] = budget.cells(area, size)?;
+            for x in xs {
+                for z in zs.clone() {
+                    let Some(cell) = cells.get(&(x, z)) else {
+                        continue;
+                    };
+                    let members = cell.members.as_slice();
+                    let (min_x, min_z) = (f64::from(x) * size, f64::from(z) * size);
+                    // `area` spans the column and every member's height, so all members overlap it.
+                    let covered = area.min.x <= min_x
+                        && area.max.x >= min_x + size
+                        && area.min.z <= min_z
+                        && area.max.z >= min_z + size
+                        && area.min.y <= cell.lowest_top
+                        && area.max.y >= cell.highest_bottom;
+                    if covered {
+                        if cell.merged.swap(true, std::sync::atomic::Ordering::Relaxed) {
                             budget.spend(1)?;
                             sets.union(slot, members[0]);
                         } else {
@@ -1577,7 +1742,6 @@ impl Grid {
                             for &member in members {
                                 sets.union(slot, member);
                             }
-                            cell.merged = true;
                         }
                         continue;
                     }

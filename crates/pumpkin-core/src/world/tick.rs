@@ -1375,16 +1375,25 @@ impl World {
             let executing = plan.clone();
             let ticking_server = server.clone();
             self.run_simulation(move |world| {
+                let unload_hold = world.level.hold_unloads();
                 let batches = executing.islands.as_ref().map_or_else(
                     || vec![(0..executing.tickable.len()).collect()],
                     |islands| islands.islands.clone(),
                 );
-                batches.par_iter().with_max_len(1).try_for_each(|batch| {
-                    let _scope = EntityTickScope;
-                    batch.iter().try_for_each(|&index| {
-                        world.tick_entity_turn(&executing, index, &ticking_server, None)
-                    })
-                })?;
+                batches
+                    .par_iter()
+                    .with_max_len(1)
+                    .map_init(
+                        || world.level.chunk_read_cache(&unload_hold),
+                        |_cache, batch| {
+                            let _scope = EntityTickScope;
+                            batch.iter().try_for_each(|&index| {
+                                world.tick_entity_turn(&executing, index, &ticking_server, None)
+                            })
+                        },
+                    )
+                    .try_for_each(|res| res)?;
+                drop(unload_hold);
                 world.finish_entity_ticks(&executing);
                 Ok::<_, pumpkin_scheduler::SchedulerError>(())
             })
@@ -1502,8 +1511,8 @@ impl World {
         players: &[Arc<crate::entity::player::Player>],
         active_chunks: TickingChunks,
     ) -> EntityTicks {
-        self.refresh_island_world_caches(players);
         let entities_to_tick = self.entities.load_full();
+        self.refresh_island_world_caches(players, &entities_to_tick);
         let entity_count = entities_to_tick.len();
         let tickable = self.tickable_entities(&entities_to_tick, &active_chunks);
 
@@ -1584,6 +1593,7 @@ impl World {
         }
     }
 
+    #[expect(clippy::too_many_lines)]
     pub(super) fn plan_entity_islands(
         &self,
         plugins: &crate::plugin::PluginManager,
@@ -1617,10 +1627,16 @@ impl World {
                         passive_writes.push((entity.get_entity().entity_id, reach));
                     }
                 }
+                let unload_hold = self.level.hold_unloads();
                 let reports: Vec<_> = tickable
                     .par_iter()
                     .map_init(
-                        entity_islands::ContactSectionCacheGuard::new,
+                        || {
+                            (
+                                self.level.chunk_read_cache(&unload_hold),
+                                entity_islands::ContactSectionCacheGuard::new(),
+                            )
+                        },
                         |_, (index, _)| {
                             entity_islands::EntityReach::of(
                                 entities_to_tick[*index].as_ref(),
@@ -1629,6 +1645,7 @@ impl World {
                         },
                     )
                     .collect();
+                drop(unload_hold);
                 let block_write_checks: Vec<_> = reports
                     .iter()
                     .zip(tickable)
