@@ -220,12 +220,14 @@ impl World {
         self: &Arc<Self>,
         chunk_pos: Vector2<i32>,
         random_tick_speed: i64,
+        is_raining: bool,
+        is_thundering: bool,
     ) {
         if !self.level.is_chunk_loaded(&chunk_pos) {
             return;
         }
         let mut rand_gen = rng();
-        if self.is_raining() && self.is_thundering() && rand_gen.random_range(0..100_000) == 0 {
+        if is_raining && is_thundering && rand_gen.random_range(0..100_000) == 0 {
             self.tick_thunder(chunk_pos);
         }
         Self::sample_precipitation(&mut rand_gen, chunk_pos, random_tick_speed, |pos| {
@@ -525,7 +527,7 @@ impl World {
             Vector3::new(bb.max.x, support_top, bb.max.z),
         );
         let subject_id = subject.get_entity().entity_id;
-        for other in self.entity_index.query(&self.entities.load(), support_box) {
+        for other in self.entity_index.query(&self.entities, support_box) {
             if other.get_entity().entity_id != subject_id && other.is_collidable(Some(subject)) {
                 let other_bb = other.get_entity().bounding_box.load();
                 if other_bb.max.y <= support_top && other_bb.intersects(&support_box) {

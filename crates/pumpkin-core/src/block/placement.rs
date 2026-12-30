@@ -70,26 +70,18 @@ fn non_living_type_blocks_building(entity_type: &EntityType) -> bool {
 }
 
 fn has_blocking_entity_in_box(world: &World, placed_box: &BoundingBox) -> bool {
-    let players = world.players.load();
-    if players.iter().any(|player| {
-        entity_blocks_block_placement(player.as_ref())
-            && player
-                .get_entity()
-                .bounding_box
-                .load()
-                .intersects(placed_box)
-    }) {
+    if world
+        .entity_index
+        .query_players(&world.players.load(), *placed_box)
+        .any(|player| entity_blocks_block_placement(player.as_ref()))
+    {
         return true;
     }
 
-    world.entities.load().iter().any(|entity| {
-        entity_blocks_block_placement(entity.as_ref())
-            && entity
-                .get_entity()
-                .bounding_box
-                .load()
-                .intersects(placed_box)
-    })
+    world
+        .entity_index
+        .query(&world.entities, *placed_box)
+        .any(|entity| entity_blocks_block_placement(entity.as_ref()))
 }
 
 impl BlockRegistry {

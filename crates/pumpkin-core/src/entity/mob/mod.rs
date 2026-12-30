@@ -842,6 +842,23 @@ impl MobEntity {
         slot.as_ref().and_then(|brain| brain.get(key).cloned())
     }
 
+    /// Read-only inspection of an already-initialized brain without mutating or drawing RNG.
+    /// Returns `None` if the brain is absent, contended, or has pending memory clears.
+    pub fn try_with_existing_brain<R>(&self, callback: impl FnOnce(&Brain) -> R) -> Option<R> {
+        if self.brain_memory_clear_requested.load(Ordering::Acquire) {
+            return None;
+        }
+        let slot = match self.brain.try_lock() {
+            Ok(slot) => slot,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        if self.brain_memory_clear_requested.load(Ordering::Acquire) {
+            return None;
+        }
+        slot.as_ref().map(callback)
+    }
+
     pub fn with_brain<R>(&self, mob: &dyn Mob, callback: impl FnOnce(&mut Brain) -> R) -> R {
         let result = {
             let mut slot = self
@@ -1767,62 +1784,19 @@ pub(crate) fn game_event_listener_links(
     links.extend(
         world
             .entity_index
-            .listeners(world.entities.load_full(), area)
+            .listeners(&world.entities, area)
             .map(|other| other.get_entity().entity_id),
     );
 }
 
 impl MobEntity {
-    /// What this mob can touch next tick, if its species and goals are audited.
-    pub fn audited_reach(&self, mob: &dyn Mob) -> Option<AuditedReach> {
+    /// Horizontal and vertical motion bounds for an audited mob tick.
+    pub fn audited_motion_bounds(&self, mob: &dyn Mob, speed_modifier: f64) -> (f64, f64) {
         let living = &self.living_entity;
         let entity = &living.entity;
-        // Effects, enchanted boots and attachments can act outside the audited movement path.
-        if !mob.has_audited_tick()
-            || !living
-                .active_effects
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty()
-            || !living
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&EquipmentSlot::FEET)
-                .is_empty()
-            || entity.has_vehicle()
-            || entity.has_passengers()
-            || entity.is_leashed()
-        {
-            return None;
-        }
-
-        let mut goals = GoalReach::default();
-        GoalSelector::tick_reach(&self.goals_selector, mob, &mut goals)?;
-        GoalSelector::tick_reach(&self.target_selector, mob, &mut goals)?;
-
-        let (route, path_length) = {
-            let navigator = self
-                .navigator
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let route = navigator
-                .get_path()
-                .filter(|path| !path.is_done())
-                .and_then(|path| {
-                    // A stopped goal can leave its faster route active.
-                    goals.speed = goals.speed.max(navigator.get_speed_modifier());
-                    // Area checked by `shouldRecomputePath`.
-                    let end = path.get_end_node()?.pos.0.to_f64();
-                    let middle = (end + entity.pos.load()) * 0.5;
-                    let radius = (path.get_node_count() - path.get_next_node_index()) as f64 + 1.0;
-                    Some(BoundingBox::new(middle, middle).expand(radius, radius, radius))
-                });
-            (route, f64::from(navigator.max_path_length(living)))
-        };
-
         // `Mob.setSpeed` also sets the forward input to the speed.
-        let speed = living.get_attribute_value(&Attributes::MOVEMENT_SPEED) * goals.speed.max(1.0);
+        let speed =
+            living.get_attribute_value(&Attributes::MOVEMENT_SPEED) * speed_modifier.max(1.0);
         let block_friction = LivingEntity::compute_modified_friction(
             *LEAST_SLIPPERINESS,
             living.get_attribute_value(&Attributes::FRICTION_MODIFIER) as f32,
@@ -1847,6 +1821,124 @@ impl MobEntity {
             // Collision scans include the step-up box, even if no step is taken.
             + f64::from(Entity::max_up_step(mob))
             + super::COLLISION_QUERY_MARGIN;
+        (horizontal, vertical)
+    }
+
+    fn has_nearby_pickup_item(
+        &self,
+        mob: &dyn Mob,
+        world: &World,
+        horizontal: f64,
+        vertical: f64,
+    ) -> bool {
+        if !self.can_pick_up_loot() || !world.level_info.load().game_rules.mob_griefing {
+            return false;
+        }
+        let r = mob.get_pickup_reach();
+        let pickup_area = self.living_entity.entity.bounding_box.load().expand(
+            horizontal + r.x + 1.0,
+            vertical + r.y + 1.0,
+            horizontal + r.z + 1.0,
+        );
+        // Expand search to catch moving items that can travel into `pickup_area` earlier this tick.
+        let search_area = pickup_area.expand(4.0, 4.0, 4.0);
+        world
+            .entity_index
+            .query_types_pure(&world.entities, search_area, |ty| ty == &EntityType::ITEM)
+            .any(|item| {
+                let item_entity = item.get_entity();
+                let item_box = item_entity.bounding_box.load();
+                if item_box.intersects(&pickup_area) {
+                    return true;
+                }
+                let vel = item_entity.velocity.load();
+                let moved_box =
+                    item_box.expand(vel.x.abs() + 0.25, vel.y.abs() + 0.25, vel.z.abs() + 0.25);
+                moved_box.intersects(&pickup_area)
+            })
+    }
+
+    /// What this mob can touch next tick, if its species and goals are audited.
+    pub fn audited_reach(&self, mob: &dyn Mob) -> Option<AuditedReach> {
+        let living = &self.living_entity;
+        let entity = &living.entity;
+        let equipment_blocks_audit = {
+            let equipment = living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let main_hand = equipment.get(&EquipmentSlot::MAIN_HAND);
+            !equipment.get(&EquipmentSlot::FEET).is_empty()
+                || main_hand
+                    .get_data_component::<pumpkin_data::data_component_impl::EnchantmentsImpl>()
+                    .is_some_and(|ench| !ench.enchantment.is_empty())
+                || main_hand
+                    .get_data_component::<pumpkin_data::data_component_impl::KineticWeaponImpl>()
+                    .is_some()
+                || main_hand
+                    .get_data_component::<pumpkin_data::data_component_impl::AttackRangeImpl>()
+                    .is_some()
+        };
+        // Effects, enchanted/kinetic weapons, boots and attachments can act outside the audited path.
+        if !living
+            .active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+            || equipment_blocks_audit
+            || entity.has_vehicle()
+            || entity.has_passengers()
+            || entity.is_leashed()
+        {
+            return None;
+        }
+        if let Some(custom) = mob.custom_audited_reach() {
+            return Some(custom);
+        }
+        if !mob.has_audited_tick() {
+            return None;
+        }
+
+        let mut goals = GoalReach::default();
+        GoalSelector::tick_reach(&self.goals_selector, mob, &mut goals)?;
+        GoalSelector::tick_reach(&self.target_selector, mob, &mut goals)?;
+        if goals.can_knock_back && living.get_attribute_value(&Attributes::ATTACK_KNOCKBACK) > 0.0 {
+            return None;
+        }
+        if self.can_pick_up_loot() {
+            let pickup_reach = mob.get_pickup_reach();
+            goals.entities = goals
+                .entities
+                .max(pickup_reach.x.max(pickup_reach.y).max(pickup_reach.z));
+        }
+
+        let (route, path_length) = {
+            let navigator = self
+                .navigator
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let route = navigator
+                .get_path()
+                .filter(|path| !path.is_done())
+                .and_then(|path| {
+                    // A stopped goal can leave its faster route active.
+                    goals.speed = goals.speed.max(navigator.get_speed_modifier());
+                    // Area checked by `shouldRecomputePath`.
+                    let end = path.get_end_node()?.pos.0.to_f64();
+                    let middle = (end + entity.pos.load()) * 0.5;
+                    let radius = (path.get_node_count() - path.get_next_node_index()) as f64 + 1.0;
+                    Some(BoundingBox::new(middle, middle).expand(radius, radius, radius))
+                });
+            (route, f64::from(navigator.max_path_length(living)))
+        };
+
+        let (horizontal, vertical) = self.audited_motion_bounds(mob, goals.speed);
+        let world = entity.world.load();
+
+        // Pickup follows movement and can replace the equipment checked above.
+        if self.has_nearby_pickup_item(mob, &world, horizontal, vertical) {
+            return None;
+        }
 
         let mut links = entity_islands::links_of(mob);
         links.extend(goals.links);
@@ -1864,8 +1956,9 @@ impl MobEntity {
             entities: goals.entities,
             players: goals.players,
             // Searches also check the nodes next to their furthest ones.
-            block_reads: path_length + 1.0,
+            block_reads: (path_length + 1.0).max(goals.block_reads),
             route,
+            can_knock_back: goals.can_knock_back,
             changes_blocks: goals.changes_blocks,
             global: false,
             links,
@@ -1932,6 +2025,11 @@ pub trait Mob: EntityBase + Send + Sync {
     /// Whether the species' own tick code stays within the reach `MobEntity` computes.
     fn has_audited_tick(&self) -> bool {
         false
+    }
+
+    /// Custom audited reach for brain-driven mobs when safe to bound narrowly.
+    fn custom_audited_reach(&self) -> Option<AuditedReach> {
+        None
     }
 
     /// How far outside its box the species' tick code spawns entities this tick.

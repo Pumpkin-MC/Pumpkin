@@ -652,6 +652,7 @@ mod tests {
         ProtoChunk::spawn_mobs(
             &mut cache,
             &crate::generation::proto_chunk_test::stage_parity::TestBlockRegistry,
+            true,
         );
         cache.chunks[4].upgrade_to_level_chunk(
             &pumpkin_data::dimension::Dimension::OVERWORLD,

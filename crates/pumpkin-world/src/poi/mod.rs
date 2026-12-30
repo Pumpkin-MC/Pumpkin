@@ -525,15 +525,43 @@ pub struct PoiStorage {
     folder: PathBuf,
     /// Loaded regions, keyed by (`region_x`, `region_z`)
     regions: FxHashMap<(i32, i32), PoiRegion>,
+    /// Region files present on disk that have not yet been loaded into `regions`.
+    unloaded_disk_regions: rustc_hash::FxHashSet<(i32, i32)>,
+}
+
+fn parse_poi_region_coords(name: &str) -> Option<(i32, i32)> {
+    let body = name.strip_prefix("r.")?.strip_suffix(".mca")?;
+    let (rx, rz) = body.split_once('.')?;
+    Some((rx.parse().ok()?, rz.parse().ok()?))
 }
 
 impl PoiStorage {
     #[must_use]
     pub fn new(poi_folder: PathBuf) -> Self {
+        let mut unloaded_disk_regions = rustc_hash::FxHashSet::default();
+        if let Ok(entries) = std::fs::read_dir(&poi_folder) {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str()
+                    && let Some(coords) = parse_poi_region_coords(name)
+                {
+                    unloaded_disk_regions.insert(coords);
+                }
+            }
+        }
         Self {
             folder: poi_folder,
             regions: FxHashMap::default(),
+            unloaded_disk_regions,
         }
+    }
+
+    #[must_use]
+    pub fn has_any_poi(&self) -> bool {
+        !self.unloaded_disk_regions.is_empty()
+            || self
+                .regions
+                .values()
+                .any(|region| region.sections.values().any(|entries| !entries.is_empty()))
     }
 
     const fn region_coords(pos: &BlockPos) -> (i32, i32) {
@@ -547,6 +575,7 @@ impl PoiStorage {
     }
 
     fn get_or_load_region(&mut self, rx: i32, rz: i32) -> &mut PoiRegion {
+        self.unloaded_disk_regions.remove(&(rx, rz));
         let path = self.region_path(rx, rz);
         self.regions.entry((rx, rz)).or_insert_with(|| {
             PoiRegion::load(&path).unwrap_or_else(|e| {

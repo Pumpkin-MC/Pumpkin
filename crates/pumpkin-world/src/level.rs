@@ -322,8 +322,74 @@ impl Drop for VeinOwner<'_> {
     }
 }
 
+const CHUNK_READ_CACHE_SLOTS: usize = 16;
+
+struct ChunkReadCache {
+    level_ptr: usize,
+    entries: [Option<(Vector2<i32>, SyncChunk)>; CHUNK_READ_CACHE_SLOTS],
+}
+
+thread_local! {
+    static CHUNK_READ_CACHE: std::cell::RefCell<Option<ChunkReadCache>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Scoped thread-local cache guard for [`Level::read_chunk_sync`], private so callers
+/// can only nest caches via [`UnloadHold::with_chunk_read_cache`] in strict LIFO order.
+struct ChunkReadCacheGuard<'a> {
+    previous: Option<ChunkReadCache>,
+    active: bool,
+    _not_send: std::marker::PhantomData<(&'a UnloadHold<'a>, *const ())>,
+}
+
+impl Drop for ChunkReadCacheGuard<'_> {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let previous = self.previous.take();
+        let _ = CHUNK_READ_CACHE.try_with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                *slot = previous;
+            }
+        });
+    }
+}
+
 /// Defers every chunk unload while scheduled ticks run. See [`Level::hold_unloads`].
 pub struct UnloadHold<'a>(&'a Level);
+
+impl UnloadHold<'_> {
+    /// Runs `f` with a thread-local 4x4 chunk cache enabled for [`Level::read_chunk_sync`]
+    /// on the current thread while this hold prevents chunk unloads.
+    pub fn with_chunk_read_cache<R>(&self, f: impl FnOnce() -> R) -> R {
+        let cache = ChunkReadCache {
+            level_ptr: std::ptr::from_ref(self.0) as usize,
+            entries: std::array::from_fn(|_| None),
+        };
+        let installed = CHUNK_READ_CACHE
+            .try_with(|cell| {
+                cell.try_borrow_mut()
+                    .ok()
+                    .map(|mut slot| slot.replace(cache))
+            })
+            .ok()
+            .flatten();
+        let _guard = installed.map_or_else(
+            || ChunkReadCacheGuard {
+                previous: None,
+                active: false,
+                _not_send: std::marker::PhantomData,
+            },
+            |previous| ChunkReadCacheGuard {
+                previous,
+                active: true,
+                _not_send: std::marker::PhantomData,
+            },
+        );
+        f()
+    }
+}
 
 impl Drop for UnloadHold<'_> {
     fn drop(&mut self) {
@@ -1262,10 +1328,40 @@ impl Level {
         random_tick_speed: i64,
         deferred: &crate::region::DeferredRegions,
     ) -> Vec<RandomTickSample> {
-        let mut random_ticks = Vec::new();
-        if random_tick_speed > 0 {
-            random_ticks.reserve((active_chunks.len() * 3).next_power_of_two());
+        let speed = random_tick_speed.max(0);
+        if speed == 0 {
+            return Vec::new();
         }
+        let len = active_chunks.len();
+        if len >= 128 {
+            use rayon::prelude::*;
+            let work: Vec<(Vector2<i32>, usize)> = active_chunks
+                .filter(|(pos, _)| !deferred.contains_chunk(**pos))
+                .map(|(pos, limit)| (*pos, limit))
+                .collect();
+            return work
+                .par_chunks(64)
+                .map(|batch| {
+                    let mut local = Vec::with_capacity(batch.len() * 3);
+                    for &(pos, section_limit) in batch {
+                        if let Some(chunk) = self.loaded_chunks.get(&pos) {
+                            sample_sections(
+                                chunk.value(),
+                                speed,
+                                section_limit,
+                                rand::random,
+                                &mut local,
+                            );
+                        }
+                    }
+                    local
+                })
+                .reduce(Vec::new, |mut acc, mut part| {
+                    acc.append(&mut part);
+                    acc
+                });
+        }
+        let mut random_ticks = Vec::with_capacity((len * 3).next_power_of_two());
         for (pos, section_limit) in active_chunks {
             if deferred.contains_chunk(*pos) {
                 continue;
@@ -1273,7 +1369,7 @@ impl Level {
             if let Some(chunk) = self.loaded_chunks.get(pos) {
                 sample_sections(
                     chunk.value(),
-                    random_tick_speed.max(0),
+                    speed,
                     section_limit,
                     rand::random,
                     &mut random_ticks,
@@ -2351,7 +2447,37 @@ impl Level {
         coordinates: &Vector2<i32>,
         f: F,
     ) -> Option<R> {
-        self.loaded_chunks.get(coordinates).map(|x| f(x.value()))
+        let level_ptr = std::ptr::from_ref(self) as usize;
+        let slot_idx = ((coordinates.x & 3) | ((coordinates.y & 3) << 2)) as usize;
+        let mut f = Some(f);
+        let hit = CHUNK_READ_CACHE.with(|cell| {
+            let borrow = cell.try_borrow().ok()?;
+            let cache = borrow.as_ref()?;
+            if cache.level_ptr != level_ptr {
+                return None;
+            }
+            let (pos, chunk) = cache.entries[slot_idx].as_ref()?;
+            if pos == coordinates {
+                f.take().map(|func| func(chunk))
+            } else {
+                None
+            }
+        });
+        if hit.is_some() {
+            return hit;
+        }
+        let f = f?;
+        let guard = self.loaded_chunks.get(coordinates)?;
+        let chunk = guard.value();
+        CHUNK_READ_CACHE.with(|cell| {
+            if let Ok(mut borrow) = cell.try_borrow_mut()
+                && let Some(cache) = borrow.as_mut()
+                && cache.level_ptr == level_ptr
+            {
+                cache.entries[slot_idx] = Some((*coordinates, chunk.clone()));
+            }
+        });
+        Some(f(chunk))
     }
 
     pub fn read_entity_chunk_sync<R, F: Fn(&SyncEntityChunk) -> R>(
@@ -2383,11 +2509,26 @@ impl Level {
         id.flatten()
     }
 
-    /// Resolves a block biome using the same quart cells as the chunk sent to the client.
+    /// Resolves a block biome using an already-loaded `chunk` when `position` lies inside it.
     #[must_use]
-    pub fn try_get_biome(&self, position: &BlockPos) -> Option<&'static Biome> {
+    pub fn try_get_biome_in_chunk(
+        &self,
+        chunk: &Arc<ChunkData>,
+        position: &BlockPos,
+    ) -> Option<&'static Biome> {
         let origin = position.chunk_position();
-        let chunk = self.read_chunk_sync(&origin, Arc::clone)?;
+        if origin.x != chunk.x || origin.y != chunk.z {
+            return self.try_get_biome(position);
+        }
+        self.try_get_biome_loaded(origin, chunk, position)
+    }
+
+    fn try_get_biome_loaded(
+        &self,
+        origin: Vector2<i32>,
+        chunk: &ChunkData,
+        position: &BlockPos,
+    ) -> Option<&'static Biome> {
         let min_y = chunk.section.min_y;
         let max_y = min_y + (chunk.section.count as i32) * 16 - 1;
         let quart = crate::generation::biome::get_biome_blend_unclamped(
@@ -2417,11 +2558,33 @@ impl Level {
         )?)
     }
 
+    /// Resolves a block biome using the same quart cells as the chunk sent to the client.
+    #[must_use]
+    pub fn try_get_biome(&self, position: &BlockPos) -> Option<&'static Biome> {
+        let origin = position.chunk_position();
+        let chunk = self.read_chunk_sync(&origin, Arc::clone)?;
+        self.try_get_biome_loaded(origin, &chunk, position)
+    }
+
     /// Resolves the biome at `position` using vanilla's Voronoi `BiomeManager.getBiome` zoom,
     /// falling back to `THE_VOID` when unloaded.
     #[must_use]
     pub fn get_biome(&self, position: &BlockPos) -> &'static Biome {
         self.try_get_biome(position).unwrap_or(&Biome::THE_VOID)
+    }
+
+    pub fn with_structure_spawn_bounds_in_chunk<R>(
+        &self,
+        chunk: &Arc<ChunkData>,
+        position: &BlockPos,
+        f: impl FnOnce(&[crate::chunk::ChunkStructureBounds]) -> R,
+    ) -> Option<R> {
+        let chunk_pos = position.chunk_position();
+        if chunk_pos.x == chunk.x && chunk_pos.y == chunk.z {
+            Some(self.with_structure_spawn_bounds_loaded(chunk, f))
+        } else {
+            self.with_structure_spawn_bounds(position, f)
+        }
     }
 
     pub fn with_structure_spawn_bounds<R>(
@@ -2431,6 +2594,14 @@ impl Level {
     ) -> Option<R> {
         let chunk_pos = position.chunk_position();
         let chunk = self.loaded_chunks.get(&chunk_pos)?.value().clone();
+        Some(self.with_structure_spawn_bounds_loaded(&chunk, f))
+    }
+
+    fn with_structure_spawn_bounds_loaded<R>(
+        &self,
+        chunk: &Arc<ChunkData>,
+        f: impl FnOnce(&[crate::chunk::ChunkStructureBounds]) -> R,
+    ) -> R {
         let world_gen = self.world_gen();
         if let Some(cached) = chunk.structure_spawn_bounds.load().as_ref()
             && cached
@@ -2438,7 +2609,7 @@ impl Level {
                 .as_ref()
                 .is_none_or(|source| std::ptr::eq(source.as_ptr(), Arc::as_ptr(&world_gen)))
         {
-            return Some(f(&cached.bounds));
+            return f(&cached.bounds);
         }
         let mut failed = false;
         let bounds = world_gen
@@ -2471,7 +2642,7 @@ impl Level {
         if !failed {
             chunk.structure_spawn_bounds.store(Some(cached.clone()));
         }
-        Some(f(&cached.bounds))
+        f(&cached.bounds)
     }
 
     pub fn get_entity_chunk_sync(&self, pos: &Vector2<i32>) -> Option<SyncEntityChunk> {

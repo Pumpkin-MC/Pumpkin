@@ -1,4 +1,4 @@
-use super::{Controls, Goal, to_goal_ticks};
+use super::{Controls, Goal, GoalReach, to_goal_ticks};
 
 use crate::entity::ageable::AgeableMob;
 use crate::entity::ai::behavior::hunting::TargetPredicateFn;
@@ -231,7 +231,12 @@ impl ActiveTargetGoal {
 
         let entity = &mob_entity.living_entity.entity;
         let world = entity.world.load();
-        let area = SearchArea::from_eyes(entity, follow_range, follow_range).players_anywhere();
+        let area = SearchArea::from_eyes(entity, follow_range, follow_range);
+        let area = if follow_range > 0.0 {
+            area.players_within(entity.pos.load(), follow_range)
+        } else {
+            area.players_anywhere()
+        };
 
         // Pick the nearest candidate that passes the conditions, not the nearest overall.
         let target_type = self.target_type;
@@ -256,6 +261,49 @@ impl ActiveTargetGoal {
 }
 
 impl Goal for ActiveTargetGoal {
+    fn tick_reach(&self, mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        let mob_entity = mob.get_mob_entity();
+        let follow_range = self.track_target_goal.follow_range(mob_entity);
+        let world = mob.get_entity().world.load();
+        let targets_players = self
+            .target_type
+            .matches(&pumpkin_data::entity::EntityType::PLAYER);
+        if targets_players && (follow_range <= 0.0 || follow_range.is_nan()) {
+            return None;
+        }
+        let players = if targets_players {
+            crate::entity::ai::target_predicate::max_player_distance(follow_range)
+        } else {
+            0.0
+        };
+        let entities = if self.target_type.is_player() {
+            0.0
+        } else {
+            follow_range.max(0.0)
+        };
+        let block_reads = if self.target_predicate.respects_visibility {
+            entities.max(players)
+        } else {
+            0.0
+        };
+        let mut links = Vec::new();
+        if let Some(target) = self.target.as_ref().and_then(Weak::upgrade) {
+            links.push(target.get_entity().entity_id);
+        }
+        if let Some(uuid) = self.condition.grudge_target(mob)
+            && let Some(candidate) = find_by_uuid(&world, uuid)
+        {
+            links.push(candidate.get_entity().entity_id);
+        }
+        Some(GoalReach {
+            entities,
+            players,
+            block_reads,
+            links,
+            ..GoalReach::default()
+        })
+    }
+
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         if self.gate.is_some_and(|gate| !gate(mob)) {
             return false;

@@ -742,6 +742,34 @@ impl World {
         Ok(RegionOwner::run_group_on(owners, &executor, move |_| Ok(guarded(world))).await?)
     }
 
+    /// Runs a simulation closure while reserving all current regions in the world,
+    /// even when `region_tick_scheduler` is disabled, so concurrent `WorldHandle::run_at`
+    /// callbacks wait for it to finish.
+    pub(super) async fn run_all_regions<T, F>(
+        self: &Arc<Self>,
+        work: F,
+    ) -> Result<T, RegionAccessError>
+    where
+        T: Send + 'static,
+        F: FnOnce(Arc<Self>) -> T + Send + 'static,
+    {
+        if self.regions().is_closed() {
+            return Err(SchedulerError::Stopped.into());
+        }
+        let region_map_guard = self.regions().lock_region_map().await?;
+        let owners = self.regions().owners();
+        let guarded = move |world| {
+            let _region_map_guard = region_map_guard;
+            work(world)
+        };
+        if owners.is_empty() {
+            return self.run_simulation(guarded).await.map_err(Into::into);
+        }
+        let executor = CpuExecutor::shared(CpuWorkClass::Simulation)?;
+        let world = self.clone();
+        Ok(RegionOwner::run_group_on(owners, &executor, move |_| Ok(guarded(world))).await?)
+    }
+
     /// Runs shared work only if the map and all its regions can be acquired now.
     /// A busy region leaves the input with the caller for a later tick.
     pub(super) fn try_shared_gameplay<T>(

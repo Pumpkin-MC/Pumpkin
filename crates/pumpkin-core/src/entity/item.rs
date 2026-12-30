@@ -660,6 +660,7 @@ impl EntityBase for ItemEntity {
             players: 0.0,
             block_reads: 1.0,
             route: None,
+            can_knock_back: false,
             changes_blocks: false,
             global: false,
             links,

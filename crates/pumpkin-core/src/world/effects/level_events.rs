@@ -26,13 +26,25 @@ impl World {
     ) {
         let packet = CWorldEvent::new(world_event as i32, position, data, false);
         let origin = position.0.to_f64();
-        let players = self.players.load();
-        let recipients = players.iter().filter(|p| {
-            source.is_none_or(|source| source.entity_id() != p.entity_id())
-                && p.get_entity().pos.load().squared_distance_to_vec(&origin)
-                    < WORLD_EVENT_RANGE * WORLD_EVENT_RANGE
-        });
-        Self::broadcast_java_players(&packet, recipients);
+        let range_sq = WORLD_EVENT_RANGE * WORLD_EVENT_RANGE;
+        let pad = WORLD_EVENT_RANGE + 1.0;
+        let players = self.players.load_full();
+        let mut recipients = Vec::new();
+        self.entity_index.for_each_player_in_xz(
+            &players,
+            origin.x - pad,
+            origin.x + pad,
+            origin.z - pad,
+            origin.z + pad,
+            |p| {
+                if source.is_none_or(|source| source.entity_id() != p.entity_id())
+                    && p.get_entity().pos.load().squared_distance_to_vec(&origin) < range_sq
+                {
+                    recipients.push(p.clone());
+                }
+            },
+        );
+        Self::broadcast_java_players(&packet, recipients.iter());
     }
 
     /// Sends a world event every player hears when `global_sound_events` is on, and a
