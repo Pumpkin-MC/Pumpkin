@@ -3,6 +3,7 @@
 //! Editing block states does not update block entity indices. These represent
 //! the block entities present when the region was captured.
 
+mod diff;
 mod error;
 mod iter;
 
