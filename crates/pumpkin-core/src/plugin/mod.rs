@@ -2,6 +2,7 @@ use arc_swap::ArcSwap;
 use futures::{FutureExt, future::join_all};
 use loader::{HashedPluginData, LoaderError, PluginLoader, native::NativePluginLoader};
 use pumpkin_config::PluginsConfig;
+use pumpkin_scheduler::RegionContext;
 use std::{
     any::Any,
     borrow::Cow,
@@ -64,7 +65,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 17;
+pub const PLUGIN_API_VERSION: u32 = 27;
 
 const PLUGIN_DIR: &str = "./plugins";
 // Older decisions were keyed by a declared name or a separate read of the path.
@@ -1038,11 +1039,15 @@ impl PluginManager {
         // States first, then plugins, like `plugin_entries`; the Loading state is set in the same
         // section so an unload in between cannot leave it stuck
         let mut states = self.plugin_states.write().await;
+        let drain_regions;
         let reserved = {
             let mut plugins = self
                 .plugins
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            drain_regions = server.advanced_config.world.region_tick_scheduler
+                && owner == Some(None)
+                && !plugins.iter().any(|plugin| plugin.is_active);
             // Same lock as the owner's children snapshot, which comes after it closes: a child
             // either shows up in it or sees the owner closed
             let owner_gone = match owner {
@@ -1111,11 +1116,24 @@ impl PluginManager {
 
         let task = server.spawn_task(async move {
             // A panic must still reach the failure path, or the plugin stays Loading forever
+            let mut load_started = false;
             let result = INITIALIZING_PLUGIN
                 .scope(
                     (manager_id, plugin_name.clone()),
                     // Called inside the block: a panic before the future exists is caught too
-                    AssertUnwindSafe(async { instance.on_load(context.clone()).await })
+                    AssertUnwindSafe(async {
+                        // Reservation blocks new independent turns. Finish any already in flight
+                        // before the first plugin can access the world during a live load.
+                        if drain_regions {
+                            let worlds = context.server.worlds.load_full();
+                            let pending = worlds.iter().map(|world| world.finish_regional_ticks());
+                            for result in futures::future::join_all(pending).await {
+                                result.map_err(|err| err.to_string())?;
+                            }
+                        }
+                        load_started = true;
+                        instance.on_load(context.clone()).await
+                    })
                         .catch_unwind(),
                 )
                 .await
@@ -1215,19 +1233,21 @@ impl PluginManager {
                     context.unregister_commands();
                     context.unregister_permissions();
                     context.unregister_worldgen_overlays();
-                    // Unloading too: an owner unload its on_unload waits on gives up right away
-                    let mut unloading =
-                        UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
-                    unloading.push((manager_id, token));
-                    let _ = UNLOADING_PLUGINS
-                        .scope(
-                            unloading,
-                            AssertUnwindSafe(async { instance.on_unload(context.clone()).await })
-                                .catch_unwind(),
-                        )
-                        .await;
-                    // on_unload can register again, that must not outlive the library
-                    registrations.extend(self_ref_clone.take_registrations(&plugin_name).await);
+                    if load_started {
+                        // Unloading too: an owner unload its on_unload waits on gives up right away
+                        let mut unloading =
+                            UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
+                        unloading.push((manager_id, token));
+                        let _ = UNLOADING_PLUGINS
+                            .scope(
+                                unloading,
+                                AssertUnwindSafe(async { instance.on_unload(context.clone()).await })
+                                    .catch_unwind(),
+                            )
+                            .await;
+                        // on_unload can register again, that must not outlive the library
+                        registrations.extend(self_ref_clone.take_registrations(&plugin_name).await);
+                    }
                     // Last sweep: the plugin's own tasks can't register past it
                     context.seal();
                     context.unregister_commands();
@@ -2071,6 +2091,14 @@ impl PluginManager {
             .map(|p| Arc::clone(&p.context))
     }
 
+    pub(crate) fn has_loaded_plugins(&self) -> bool {
+        !self
+            .plugins
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    }
+
     /// Get list of loaded plugins
     #[must_use]
     pub fn loaded_plugins(&self) -> Vec<PluginMetadata> {
@@ -2491,12 +2519,21 @@ impl PluginManager {
     }
 
     fn block_on_dispatch(server: &Arc<Server>, dispatch: Pin<&mut dyn Future<Output = ()>>) {
-        let dispatch = || server.runtime.block_on(dispatch);
-        if tokio::runtime::Handle::try_current().is_ok() {
-            tokio::task::block_in_place(dispatch);
-        } else {
-            dispatch();
-        }
+        let region = RegionContext::current();
+        let dispatch = || {
+            RegionContext::with_optional(None, || {
+                server
+                    .runtime
+                    .block_on(RegionContext::scope_optional(region, dispatch));
+            });
+        };
+        RegionContext::suspend_execution(|| {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                tokio::task::block_in_place(dispatch);
+            } else {
+                dispatch();
+            }
+        });
     }
 
     #[expect(clippy::result_unit_err)]
