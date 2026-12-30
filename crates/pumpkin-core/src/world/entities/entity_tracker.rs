@@ -302,6 +302,8 @@ struct TrackingViewer {
     position_result: AtomicCell<Option<tokio::sync::oneshot::Receiver<bool>>>,
     bedrock_spawn_queued: AtomicBool,
     forgotten: AtomicBool,
+    missing_equipment_snapshot: AtomicBool,
+    missing_effects_snapshot: AtomicBool,
     player: Arc<Player>,
 }
 
@@ -317,6 +319,7 @@ pub struct TrackedEntity {
     pub track_deltas: bool,
     seen_by: RwLock<FxHashMap<Uuid, Arc<TrackingViewer>>>,
     deferred_player_moves: AtomicBool,
+    missing_pairing_snapshots: AtomicBool,
     retired: AtomicBool,
     /// Bedrock players in `seen_by`.
     bedrock_watchers: AtomicU32,
@@ -364,6 +367,7 @@ impl TrackedEntity {
             track_deltas,
             seen_by: RwLock::default(),
             deferred_player_moves: AtomicBool::new(false),
+            missing_pairing_snapshots: AtomicBool::new(false),
             retired: AtomicBool::new(false),
             bedrock_watchers: AtomicU32::new(0),
             last_section_pos: AtomicCell::new(last_section_pos),
@@ -732,14 +736,14 @@ impl TrackedEntity {
         );
     }
 
-    fn collect_indirect_passengers(
-        entity: &Arc<dyn EntityBase>,
-        result: &mut Vec<Arc<dyn EntityBase>>,
-    ) {
+    fn collect_max_passenger_range(entity: &Arc<dyn EntityBase>, max_range: &mut u32) {
         if let Ok(passengers) = entity.get_entity().passengers.try_lock() {
             for passenger in passengers.iter() {
-                result.push(passenger.clone());
-                Self::collect_indirect_passengers(passenger, result);
+                let passenger_range = passenger.get_entity().entity_type.client_tracking_range;
+                if passenger_range > *max_range {
+                    *max_range = passenger_range;
+                }
+                Self::collect_max_passenger_range(passenger, max_range);
             }
         }
     }
@@ -747,14 +751,7 @@ impl TrackedEntity {
     #[must_use]
     pub fn get_effective_range(&self) -> u32 {
         let mut effective_range = self.tracking_range;
-        let mut passengers = Vec::new();
-        Self::collect_indirect_passengers(&self.entity, &mut passengers);
-        for passenger in passengers {
-            let passenger_range = passenger.get_entity().entity_type.client_tracking_range;
-            if passenger_range > effective_range {
-                effective_range = passenger_range;
-            }
-        }
+        Self::collect_max_passenger_range(&self.entity, &mut effective_range);
         effective_range
     }
 
@@ -882,42 +879,154 @@ impl TrackedEntity {
         }
     }
 
-    fn update_players_from_snapshots(
+    fn update_snapshot_viewer(
+        &self,
+        snap: &PlayerViewSnapshot<'_>,
+        entity_chunk: Vector2<i32>,
+        chunk_changed: bool,
+        remove_if_outside: bool,
+        lazy_state: &mut Option<(Vector3<f64>, u32)>,
+    ) {
+        if snap.entity_id == self.entity_id {
+            return;
+        }
+        if !snap
+            .watched
+            .is_within_distance(entity_chunk.x, entity_chunk.y)
+        {
+            if remove_if_outside && self.is_seen_by(&snap.player.gameprofile.id) {
+                self.remove_player(snap.player);
+            }
+            return;
+        }
+        let (entity_pos, effective_range) = *lazy_state.get_or_insert_with(|| {
+            (
+                self.entity.get_entity().pos.load(),
+                self.get_effective_range(),
+            )
+        });
+        self.update_player_in_view(
+            snap.player,
+            snap.pos,
+            snap.view_distance,
+            entity_chunk,
+            entity_pos,
+            effective_range,
+            chunk_changed,
+        );
+    }
+
+    fn update_players_from_index(
         &self,
         snapshots: &[PlayerViewSnapshot<'_>],
+        snapshot_by_uuid: &FxHashMap<Uuid, usize>,
+        regions: &FxHashMap<(i32, i32), Vec<usize>>,
+        region_radius: i32,
         chunk_changed: bool,
     ) {
+        const INLINE_VIEWER_CAP: usize = 16;
         if snapshots.is_empty() {
             return;
         }
         let entity_chunk = self.entity.get_entity().chunk_pos.load();
         let mut lazy_state: Option<(Vector3<f64>, u32)> = None;
-        for snap in snapshots {
-            if snap.entity_id == self.entity_id {
-                continue;
+
+        // Small-player fast path: linear scan without per-entity Vec/HashSet allocations.
+        if snapshots.len() <= 8 {
+            for snapshot in snapshots {
+                self.update_snapshot_viewer(
+                    snapshot,
+                    entity_chunk,
+                    chunk_changed,
+                    true,
+                    &mut lazy_state,
+                );
             }
-            if !snap
-                .watched
-                .is_within_distance(entity_chunk.x, entity_chunk.y)
-            {
-                self.remove_player(snap.player);
-                continue;
+            return;
+        }
+
+        // First re-check existing viewers that appear in `snapshots` (no Arc clones, release lock first).
+        // Use a stack buffer for the common <= 16 viewer case to avoid per-entity heap allocations.
+        let mut inline_buf = [0usize; INLINE_VIEWER_CAP];
+        let mut inline_len = 0usize;
+        let mut spilled: Vec<usize> = Vec::new();
+        {
+            let seen_by = self
+                .seen_by
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for uuid in seen_by.keys() {
+                if let Some(&idx) = snapshot_by_uuid.get(uuid) {
+                    if !spilled.is_empty() {
+                        spilled.push(idx);
+                    } else if inline_len < INLINE_VIEWER_CAP {
+                        inline_buf[inline_len] = idx;
+                        inline_len += 1;
+                    } else {
+                        spilled.reserve(seen_by.len());
+                        spilled.extend_from_slice(&inline_buf);
+                        spilled.push(idx);
+                    }
+                }
             }
-            let (entity_pos, effective_range) = *lazy_state.get_or_insert_with(|| {
-                (
-                    self.entity.get_entity().pos.load(),
-                    self.get_effective_range(),
-                )
-            });
-            self.update_player_in_view(
-                snap.player,
-                snap.pos,
-                snap.view_distance,
+        }
+
+        let checked_set: Option<FxHashSet<usize>> = if spilled.is_empty() {
+            for &idx in &inline_buf[..inline_len] {
+                self.update_snapshot_viewer(
+                    &snapshots[idx],
+                    entity_chunk,
+                    chunk_changed,
+                    true,
+                    &mut lazy_state,
+                );
+            }
+            None
+        } else {
+            let mut set =
+                FxHashSet::with_capacity_and_hasher(spilled.len(), rustc_hash::FxBuildHasher);
+            for idx in spilled {
+                set.insert(idx);
+                self.update_snapshot_viewer(
+                    &snapshots[idx],
+                    entity_chunk,
+                    chunk_changed,
+                    true,
+                    &mut lazy_state,
+                );
+            }
+            Some(set)
+        };
+        let inline_checked = &inline_buf[..inline_len];
+
+        // Next check nearby players in `snapshots` for new pairings.
+        let mut check_candidate = |idx: usize| {
+            let already_checked = checked_set
+                .as_ref()
+                .map_or_else(|| inline_checked.contains(&idx), |set| set.contains(&idx));
+            if already_checked {
+                return;
+            }
+            self.update_snapshot_viewer(
+                &snapshots[idx],
                 entity_chunk,
-                entity_pos,
-                effective_range,
                 chunk_changed,
+                false,
+                &mut lazy_state,
             );
+        };
+
+        let rx = entity_chunk.x >> 4;
+        let rz = entity_chunk.y >> 4;
+        for dx in -region_radius..=region_radius {
+            for dz in -region_radius..=region_radius {
+                let Some(indices) = regions.get(&(rx + dx, rz + dz)) else {
+                    continue;
+                };
+                for &idx in indices {
+                    check_candidate(idx);
+                }
+            }
         }
     }
 
@@ -1141,6 +1250,12 @@ impl TrackedEntity {
                         {
                             self.enqueue_java_pairing(client, viewer, data, None);
                         }
+                    } else {
+                        viewer
+                            .missing_equipment_snapshot
+                            .store(true, Ordering::Release);
+                        self.missing_pairing_snapshots
+                            .store(true, Ordering::Release);
                     }
                     if let Ok(effects) = living.active_effects.try_lock() {
                         for effect in effects.values() {
@@ -1154,6 +1269,12 @@ impl TrackedEntity {
                                 self.enqueue_java_pairing(client, viewer, data, None);
                             }
                         }
+                    } else {
+                        viewer
+                            .missing_effects_snapshot
+                            .store(true, Ordering::Release);
+                        self.missing_pairing_snapshots
+                            .store(true, Ordering::Release);
                     }
                 }
                 ClientPlatform::Bedrock(client) => {
@@ -1168,6 +1289,107 @@ impl TrackedEntity {
         self.send_pairing_passengers(viewer, entity);
         if let Some(vehicle) = entity.get_vehicle() {
             self.send_pairing_passengers(viewer, vehicle.get_entity());
+        }
+    }
+
+    fn flush_missing_pairing_snapshots(&self) {
+        if !self.missing_pairing_snapshots.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(living) = self.entity.get_living_entity() else {
+            self.missing_pairing_snapshots
+                .store(false, Ordering::Release);
+            return;
+        };
+        self.missing_pairing_snapshots
+            .store(false, Ordering::Release);
+        let viewers: Vec<Arc<TrackingViewer>> = {
+            let seen_by = self
+                .seen_by
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            seen_by
+                .values()
+                .filter(|viewer| {
+                    viewer.missing_equipment_snapshot.load(Ordering::Acquire)
+                        || viewer.missing_effects_snapshot.load(Ordering::Acquire)
+                })
+                .cloned()
+                .collect()
+        };
+        for viewer in &viewers {
+            let need_equipment = viewer
+                .missing_equipment_snapshot
+                .swap(false, Ordering::AcqRel);
+            let need_effects = viewer
+                .missing_effects_snapshot
+                .swap(false, Ordering::AcqRel);
+            match viewer.player.client.as_ref() {
+                ClientPlatform::Java(client) => {
+                    let Some(_guard) = self.lock_current_viewer(viewer) else {
+                        continue;
+                    };
+                    if need_equipment {
+                        if let Ok(gear) = living.entity_equipment.try_lock() {
+                            let equipment: Vec<_> = gear
+                                .equipment
+                                .iter()
+                                .filter(|(_, stack)| !stack.is_empty())
+                                .map(|(slot, stack)| {
+                                    (
+                                        slot.discriminant(),
+                                        ItemStackSerializer::from(stack.clone()),
+                                    )
+                                })
+                                .collect();
+                            if !equipment.is_empty()
+                                && let Ok(data) = client.serialize_packet(&CSetEquipment::new(
+                                    self.entity_id.into(),
+                                    equipment,
+                                ))
+                            {
+                                self.enqueue_java_pairing(client, viewer, data, None);
+                            }
+                        } else {
+                            viewer
+                                .missing_equipment_snapshot
+                                .store(true, Ordering::Release);
+                            self.missing_pairing_snapshots
+                                .store(true, Ordering::Release);
+                        }
+                    }
+                    if need_effects {
+                        if let Ok(effects) = living.active_effects.try_lock() {
+                            for effect in effects.values() {
+                                let (packet, _) = crate::entity::effect::effect_update_packets(
+                                    self.entity_id,
+                                    effect,
+                                    false,
+                                    pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
+                                );
+                                if let Ok(data) = client.serialize_packet(&packet) {
+                                    self.enqueue_java_pairing(client, viewer, data, None);
+                                }
+                            }
+                        } else {
+                            viewer
+                                .missing_effects_snapshot
+                                .store(true, Ordering::Release);
+                            self.missing_pairing_snapshots
+                                .store(true, Ordering::Release);
+                        }
+                    }
+                }
+                ClientPlatform::Bedrock(client) => {
+                    if need_equipment {
+                        self.send_bedrock_equipment(viewer, client, living);
+                    }
+                    if need_effects {
+                        self.send_bedrock_effects(viewer, client, living);
+                    }
+                }
+                ClientPlatform::SimulatedPlayer(_) => {}
+            }
         }
     }
 
@@ -1389,6 +1611,11 @@ impl TrackedEntity {
         use pumpkin_data::data_component_impl::EquipmentSlot;
         use pumpkin_data::item_stack::ItemStack;
         let Ok(guard) = living.entity_equipment.try_lock() else {
+            viewer
+                .missing_equipment_snapshot
+                .store(true, Ordering::Release);
+            self.missing_pairing_snapshots
+                .store(true, Ordering::Release);
             return;
         };
         let gear = guard.clone();
@@ -1746,6 +1973,8 @@ impl TrackedEntity {
             position_result: AtomicCell::new(None),
             bedrock_spawn_queued: AtomicBool::new(false),
             forgotten: AtomicBool::new(false),
+            missing_equipment_snapshot: AtomicBool::new(false),
+            missing_effects_snapshot: AtomicBool::new(false),
             player: player.clone(),
         });
         entry.insert(viewer.clone());
@@ -2024,20 +2253,26 @@ impl TrackedEntity {
             self.send_bedrock_if(be_packet, |_| true);
             return;
         }
-        let seen_by = self
-            .seen_by
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if seen_by.is_empty() {
-            return;
-        }
-        World::broadcast_java_players(je_packet, seen_by.values().map(|viewer| &viewer.player));
+        // Snapshot recipients and release `seen_by` before packet serialization/dispatch so
+        // synchronous `PacketSentEvent` handlers cannot deadlock on `seen_by.write()`.
+        let recipients: Vec<Arc<Player>> = {
+            let seen_by = self
+                .seen_by
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if seen_by.is_empty() {
+                return;
+            }
+            seen_by
+                .values()
+                .map(|viewer| viewer.player.clone())
+                .collect()
+        };
+        World::broadcast_java_players(je_packet, recipients.iter());
         if self.has_bedrock_watchers() {
             World::broadcast_bedrock_grouped(
                 be_packet,
-                seen_by
-                    .values()
-                    .filter_map(|viewer| viewer.player.client.bedrock()),
+                recipients.iter().filter_map(|p| p.client.bedrock()),
             );
         }
     }
@@ -2424,11 +2659,11 @@ impl EntityTracker {
         }
     }
 
-    pub fn add_entity(&self, entity: &Arc<dyn EntityBase>, world: &World) {
+    pub fn register_entity(&self, entity: &Arc<dyn EntityBase>) -> Option<Arc<TrackedEntity>> {
         let entity_type = entity.get_entity().entity_type;
         let range = entity_type.client_tracking_range;
         if range == 0 {
-            return;
+            return None;
         }
         let update_interval = entity_type.update_interval;
         let track_deltas = entity_type.track_deltas;
@@ -2442,9 +2677,25 @@ impl EntityTracker {
         ));
         self.entity_map.insert(entity_id, tracked.clone());
         self.invalidate_groups();
+        Some(tracked)
+    }
 
-        let players = world.players.load();
-        tracked.update_players(players.as_ref(), world);
+    pub fn pair_entity_viewers(
+        &self,
+        tracked: &Arc<TrackedEntity>,
+        entity: &Arc<dyn EntityBase>,
+        world: &World,
+    ) {
+        let entity_chunk = entity.get_entity().chunk_pos.load();
+        world.for_each_chunk_watcher(entity_chunk, |player| {
+            tracked.update_player(player, world);
+        });
+    }
+
+    pub fn add_entity(&self, entity: &Arc<dyn EntityBase>, world: &World) {
+        if let Some(tracked) = self.register_entity(entity) {
+            self.pair_entity_viewers(&tracked, entity, world);
+        }
     }
 
     /// Must only be called after the player's own `CLogin` packet has been sent.
@@ -2483,14 +2734,48 @@ impl EntityTracker {
         if chunks.is_empty() {
             return;
         }
-        let chunks: FxHashSet<_> = chunks.iter().copied().collect();
+        let chunk_set: FxHashSet<_> = chunks.iter().copied().collect();
         let entity_id = player.get_entity().entity_id;
-        for tracked in self.tracking_snapshot(|tracked| {
-            tracked.entity_id != entity_id
-                && chunks.contains(&tracked.entity.get_entity().chunk_pos.load())
-        }) {
-            tracked.update_player(player, world);
+
+        // Non-player entities in those chunks via the chunk-column spatial index.
+        let entities = world
+            .entity_index
+            .query_in_chunks(&world.entities, &chunk_set);
+        for entity in entities {
+            let id = entity.get_entity().entity_id;
+            if id != entity_id
+                && let Some(tracked) = self.get_tracked_entity(id)
+            {
+                tracked.update_player(player, world);
+            }
         }
+
+        // Players in those chunks via the coarse player spatial index.
+        let (mut min_cx, mut max_cx) = (i32::MAX, i32::MIN);
+        let (mut min_cz, mut max_cz) = (i32::MAX, i32::MIN);
+        for c in chunks {
+            min_cx = min_cx.min(c.x);
+            max_cx = max_cx.max(c.x);
+            min_cz = min_cz.min(c.y);
+            max_cz = max_cz.max(c.y);
+        }
+        let players = world.players.load_full();
+        world.entity_index.for_each_player_in_xz(
+            &players,
+            f64::from(min_cx) * 16.0 - 16.0,
+            (f64::from(max_cx) + 1.0) * 16.0 + 16.0,
+            f64::from(min_cz) * 16.0 - 16.0,
+            (f64::from(max_cz) + 1.0) * 16.0 + 16.0,
+            |other| {
+                let other_id = other.entity_id();
+                if other_id != entity_id
+                    && chunk_set.contains(&other.get_entity().chunk_pos.load())
+                    && let Some(tracked) = self.get_tracked_entity(other_id)
+                {
+                    tracked.update_player(player, world);
+                }
+            },
+        );
     }
 
     pub fn remove_entity(&self, entity: &dyn EntityBase, world: &World) {
@@ -2520,8 +2805,27 @@ impl EntityTracker {
         if let Some(tracked) = self.get_tracked_entity(entity.get_entity().entity_id) {
             let new_pos = chunk_section_from_pos(&entity.get_entity().block_pos.load());
             tracked.last_section_pos.store(new_pos);
-            let players = world.players.load();
-            tracked.update_players(players.as_ref(), world);
+            let entity_chunk = Vector2::new(new_pos.x, new_pos.z);
+            let mut seen_ids = FxHashSet::default();
+            let existing: Vec<Arc<Player>> = {
+                let seen_by = tracked
+                    .seen_by
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                seen_by
+                    .values()
+                    .map(|viewer| viewer.player.clone())
+                    .collect()
+            };
+            for player in &existing {
+                seen_ids.insert(player.gameprofile.id);
+                tracked.update_player(player, world);
+            }
+            world.for_each_chunk_watcher(entity_chunk, |player| {
+                if !seen_ids.contains(&player.gameprofile.id) {
+                    tracked.update_player(player, world);
+                }
+            });
         }
     }
 
@@ -2644,25 +2948,44 @@ impl EntityTracker {
         );
     }
 
+    #[expect(clippy::too_many_lines)]
     fn update_tracked(
         world: &World,
         tracked_entities: &[Arc<TrackedEntity>],
         players: &[Arc<Player>],
     ) {
         let regional = RegionContext::current().is_some();
-        let all_snapshots: Vec<PlayerViewSnapshot<'_>> = players
-            .iter()
-            .map(|player| {
-                let entity = player.get_entity();
-                PlayerViewSnapshot {
-                    player,
-                    entity_id: entity.entity_id,
-                    pos: entity.pos.load(),
-                    watched: player.watched_section.load(),
-                    view_distance: get_view_distance(player).get() as i32,
-                }
-            })
-            .collect();
+        let build_all_index = players.len() > 8;
+        let mut all_snapshots: Vec<PlayerViewSnapshot<'_>> = Vec::with_capacity(players.len());
+        let mut snapshot_by_uuid: FxHashMap<Uuid, usize> = if build_all_index {
+            FxHashMap::with_capacity_and_hasher(players.len(), rustc_hash::FxBuildHasher)
+        } else {
+            FxHashMap::default()
+        };
+        let mut all_regions: FxHashMap<(i32, i32), Vec<usize>> = FxHashMap::default();
+        let mut max_vd: i32 = 0;
+
+        for (idx, player) in players.iter().enumerate() {
+            let entity = player.get_entity();
+            let watched = player.watched_section.load();
+            let view_distance = get_view_distance(player).get() as i32;
+            max_vd = max_vd.max(std::num::NonZeroI32::from(watched.view_distance).get());
+            if build_all_index {
+                snapshot_by_uuid.insert(player.gameprofile.id, idx);
+                all_regions
+                    .entry((watched.center.x >> 4, watched.center.y >> 4))
+                    .or_default()
+                    .push(idx);
+            }
+            all_snapshots.push(PlayerViewSnapshot {
+                player,
+                entity_id: entity.entity_id,
+                pos: entity.pos.load(),
+                watched,
+                view_distance,
+            });
+        }
+        let region_radius = (max_vd + 16) / 16 + 1;
 
         let mut entity_moved = vec![false; tracked_entities.len()];
         let update_position = |(tracked, moved_slot): (&Arc<TrackedEntity>, &mut bool)| {
@@ -2675,7 +2998,13 @@ impl EntityTracker {
             } else {
                 *moved_slot = true;
                 let chunk_changed = old_pos.x != new_pos.x || old_pos.z != new_pos.z;
-                tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
+                tracked.update_players_from_index(
+                    &all_snapshots,
+                    &snapshot_by_uuid,
+                    &all_regions,
+                    region_radius,
+                    chunk_changed,
+                );
                 if section_changed {
                     tracked.last_section_pos.store(new_pos);
                 }
@@ -2699,14 +3028,44 @@ impl EntityTracker {
         };
 
         if !moved_player_ids.is_empty() {
-            let moved_snapshots: Vec<PlayerViewSnapshot<'_>> = all_snapshots
-                .iter()
-                .copied()
-                .filter(|snap| moved_player_ids.contains(&snap.entity_id))
-                .collect();
+            let build_moved_index = moved_player_ids.len() > 8;
+            let mut moved_snapshots: Vec<PlayerViewSnapshot<'_>> =
+                Vec::with_capacity(moved_player_ids.len());
+            let mut moved_by_uuid: FxHashMap<Uuid, usize> = if build_moved_index {
+                FxHashMap::with_capacity_and_hasher(
+                    moved_player_ids.len(),
+                    rustc_hash::FxBuildHasher,
+                )
+            } else {
+                FxHashMap::default()
+            };
+            let mut moved_regions: FxHashMap<(i32, i32), Vec<usize>> = FxHashMap::default();
+            let mut moved_max_vd: i32 = 0;
+            for snap in &all_snapshots {
+                if moved_player_ids.contains(&snap.entity_id) {
+                    let idx = moved_snapshots.len();
+                    moved_max_vd = moved_max_vd
+                        .max(std::num::NonZeroI32::from(snap.watched.view_distance).get());
+                    if build_moved_index {
+                        moved_by_uuid.insert(snap.player.gameprofile.id, idx);
+                        moved_regions
+                            .entry((snap.watched.center.x >> 4, snap.watched.center.y >> 4))
+                            .or_default()
+                            .push(idx);
+                    }
+                    moved_snapshots.push(*snap);
+                }
+            }
+            let moved_radius = (moved_max_vd + 16) / 16 + 1;
             let update_player = |(tracked, &moved): (&Arc<TrackedEntity>, &bool)| {
                 if !moved {
-                    tracked.update_players_from_snapshots(&moved_snapshots, false);
+                    tracked.update_players_from_index(
+                        &moved_snapshots,
+                        &moved_by_uuid,
+                        &moved_regions,
+                        moved_radius,
+                        false,
+                    );
                 }
             };
             if regional {
@@ -2723,6 +3082,7 @@ impl EntityTracker {
         }
 
         let send_changes = |tracked: &Arc<TrackedEntity>| {
+            tracked.flush_missing_pairing_snapshots();
             if tracked.entity.get_player().is_none() {
                 tracked.send_changes(world);
             } else if tracked.entity.get_entity().synched_data.is_dirty() {
@@ -2991,6 +3351,36 @@ mod tests {
         assert!(!update.overlaps(3, &[id, 6, 4, 1]));
         assert!(!update.overlaps(3, &[id, 6, 4, 0]));
         assert!(!update.overlaps(3, &[id, 6, 2, 1]));
+    }
+
+    #[tokio::test]
+    async fn single_moved_viewer_leaving_watched_chunks_is_unpaired()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (target, _peer) = java_sound_recipient(&server, &world, "Target")?;
+        let tracked = TrackedEntity::new(target, 64, 1, true);
+        let (player, _viewer_peer) = java_sound_recipient(&server, &world, "Viewer")?;
+        tracked.insert_viewer(&player).ok_or("Missing viewer")?;
+        let mut watched = player.watched_section.load();
+        watched.center = Vector2::new(1024, 1024);
+        let snapshot = PlayerViewSnapshot {
+            player: &player,
+            entity_id: player.get_entity().entity_id,
+            pos: player.get_entity().pos.load(),
+            watched,
+            view_distance: 8,
+        };
+        tracked.update_players_from_index(
+            &[snapshot],
+            &FxHashMap::from_iter([(player.gameprofile.id, 0)]),
+            &FxHashMap::default(),
+            1,
+            false,
+        );
+        assert!(!tracked.has_viewers());
+        Ok(())
     }
 
     #[tokio::test]

@@ -35,6 +35,7 @@ use pumpkin_util::math::{
     boundingbox::BoundingBox, get_section_cord, position::BlockPos, vector2::Vector2,
     vector3::Vector3,
 };
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use pumpkin_config::world::EntityIslandsConfig;
@@ -56,6 +57,8 @@ use crate::plugin::api::events::{
         EntityExplodeEvent, EntityMountEvent, EntityPoseChangeEvent, EntityResurrectEvent,
         EntitySpawnEvent, EntityTargetEvent, EntityToggleSitEvent, ExplosionPrimeEvent,
         FireworkExplodeEvent, PigZombieAngerEvent, PlayerDeathEvent, StriderTemperatureChangeEvent,
+        entity_knockback::EntityKnockbackEvent,
+        entity_knockback_by_entity::EntityKnockbackByEntityEvent,
     },
     vehicle::{
         vehicle_damage::VehicleDamageEvent, vehicle_enter::VehicleEnterEvent,
@@ -69,16 +72,52 @@ use crate::world::World;
 /// Reach of same-tick neighbour updates: a full wire line, the powered block and one component.
 pub(crate) const BLOCK_UPDATE_REACH: f64 = SIGNAL_MAX as f64 + 2.0;
 
-/// Grid cell size for large boxes.
+/// Grid cell size for medium boxes in refinable grids.
 const CELL_SIZE: f64 = 16.0;
+/// Grid cell size for coarse grids (`entity_grid`, `block_grid`, threats).
+const COARSE_CELL_SIZE: f64 = 32.0;
+/// Grid cell size for wide boxes (e.g. conservative reaches, players).
+const WIDE_CELL_SIZE: f64 = 64.0;
 const SMALL_CELL_SIZE: f64 = 4.0;
 const MIN_COLUMN_DENSITY: usize = 32;
+
+type ContactSectionCache = FxHashMap<(i32, i32, i32), bool>;
+
+thread_local! {
+    static CONTACT_SECTION_CACHE: std::cell::RefCell<Option<ContactSectionCache>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Scoped per-thread cache for `contact_section_may_change_blocks` during parallel reach collection.
+pub(in crate::world) struct ContactSectionCacheGuard {
+    previous: Option<ContactSectionCache>,
+}
+
+impl ContactSectionCacheGuard {
+    pub(in crate::world) fn new() -> Self {
+        let previous =
+            CONTACT_SECTION_CACHE.with_borrow_mut(|slot| slot.replace(FxHashMap::default()));
+        Self { previous }
+    }
+}
+
+impl Drop for ContactSectionCacheGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        CONTACT_SECTION_CACHE.with_borrow_mut(|slot| *slot = previous);
+    }
+}
 
 /// Largest speed one `Entity.push` adds.
 const PUSH_SPEED: f64 = PUSH_STRENGTH * std::f64::consts::SQRT_2;
 
 /// Extra motion covered by the contact block scan.
-const SCAN_SLACK: f64 = 0.5;
+/// Covers base unarmed melee knockback (`0.8` max across any hit chain) plus slack.
+const SCAN_SLACK: f64 = 0.85;
+
+/// Upper bound on extra velocity added by any number of base unarmed melee hits
+/// (`ATTACK_KNOCKBACK == 0`: geometric limit of `0.4 * 0.5^k` = `0.8` blocks/tick).
+const BASE_MELEE_KNOCKBACK_REACH: f64 = 0.8;
 
 /// Minimum probe margin for conservative neighbour effects.
 const PUSH_SLACK: f64 = 3.0 * PUSH_SPEED;
@@ -88,7 +127,11 @@ const MAX_CONTACT_SECTIONS: i64 = 64;
 const MAX_CONTACT_BLOCKS: usize = 4096;
 
 // Cell operations and candidate visits allowed in each planning phase.
-const MAX_PLANNING_WORK: usize = 262_144;
+// Scales linearly with entity count so large spread-out worlds stay parallel,
+// while dense cramming pits still bail cleanly to serial execution.
+const MIN_PLANNING_WORK: usize = 262_144;
+const PLANNING_WORK_PER_NODE: usize = 256;
+const MAX_PLANNING_WORK: usize = 8_388_608;
 
 struct PlanningBudget {
     remaining: usize,
@@ -96,13 +139,19 @@ struct PlanningBudget {
 
 impl Default for PlanningBudget {
     fn default() -> Self {
-        Self {
-            remaining: MAX_PLANNING_WORK,
-        }
+        Self::for_nodes(0)
     }
 }
 
 impl PlanningBudget {
+    fn for_nodes(node_count: usize) -> Self {
+        Self {
+            remaining: node_count
+                .saturating_mul(PLANNING_WORK_PER_NODE)
+                .clamp(MIN_PLANNING_WORK, MAX_PLANNING_WORK),
+        }
+    }
+
     fn spend(&mut self, work: usize) -> Option<()> {
         self.remaining = self.remaining.checked_sub(work)?;
         Some(())
@@ -192,6 +241,8 @@ pub(in crate::world) fn plugins_observe_entity_ticks(plugins: &PluginManager) ->
         || plugins.has_handlers::<EntityChangeBlockEvent>()
         || plugins.has_handlers::<StriderTemperatureChangeEvent>()
         || plugins.has_handlers::<EntityPoseChangeEvent>()
+        || plugins.has_handlers::<EntityKnockbackEvent>()
+        || plugins.has_handlers::<EntityKnockbackByEntityEvent>()
         || plugins.has_handlers::<EntitySpawnEvent>()
         || plugins.has_handlers::<GenericGameEvent>()
         || plugins.has_handlers::<PacketSentEvent>()
@@ -263,6 +314,7 @@ pub struct AuditedReach {
     pub block_reads: f64,
     /// Area where block changes make it recompute its path.
     pub route: Option<BoundingBox>,
+    pub can_knock_back: bool,
     pub changes_blocks: bool,
     pub global: bool,
     pub links: Vec<i32>,
@@ -298,7 +350,7 @@ impl AuditedReach {
                 for y in get_section_cord(min.y.max(world.get_bottom_y()))
                     ..=get_section_cord(max.y.min(world.get_top_y()))
                 {
-                    if !contact_section_may_change_blocks(world, x, y, z) {
+                    if !contact_section_may_change_blocks_cached(world, x, y, z) {
                         continue;
                     }
                     let start = Vector3::new(x, y, z) * CHUNK_WIDTH as i32;
@@ -332,25 +384,25 @@ impl AuditedReach {
 // TODO: a touched tripwire updates hooks about 40 blocks along the wire, past the
 // `BLOCK_UPDATE_REACH` that the writer's reach adds.
 fn changes_on_contact(block: &Block) -> bool {
-    block.has_built_in_tag(&tag::Block::MINECRAFT_PRESSURE_PLATES)
-        || [
-            &Block::DETECTOR_RAIL,
-            &Block::TRIPWIRE,
-            &Block::REDSTONE_ORE,
-            &Block::DEEPSLATE_REDSTONE_ORE,
-            &Block::BIG_DRIPLEAF,
-            &Block::TURTLE_EGG,
-            &Block::POWDER_SNOW,
-            &Block::SCULK_SHRIEKER,
-            &Block::SCULK_SENSOR,
-            &Block::CALIBRATED_SCULK_SENSOR,
-            &Block::LILY_PAD,
-            &Block::FARMLAND,
-            &Block::NETHER_PORTAL,
-            &Block::END_PORTAL,
-        ]
-        .iter()
-        .any(|candidate| candidate.id == block.id)
+    if block.has_built_in_tag(&tag::Block::MINECRAFT_PRESSURE_PLATES) {
+        return true;
+    }
+    block.id == Block::DETECTOR_RAIL.id
+        || block.id == Block::TRIPWIRE.id
+        || block.id == Block::REDSTONE_ORE.id
+        || block.id == Block::DEEPSLATE_REDSTONE_ORE.id
+        || block.id == Block::BIG_DRIPLEAF.id
+        || block.id == Block::TURTLE_EGG.id
+        || block.id == Block::POWDER_SNOW.id
+        || block.id == Block::SCULK_SHRIEKER.id
+        || block.id == Block::SCULK_SENSOR.id
+        || block.id == Block::CALIBRATED_SCULK_SENSOR.id
+        || block.id == Block::LILY_PAD.id
+        || block.id == Block::FARMLAND.id
+        || block.id == Block::WATER_CAULDRON.id
+        || block.id == Block::POWDER_SNOW_CAULDRON.id
+        || block.id == Block::NETHER_PORTAL.id
+        || block.id == Block::END_PORTAL.id
 }
 
 /// Describes an entity's reach before the planner accounts for other turns.
@@ -537,6 +589,7 @@ pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
 struct PlanningBuffers {
     primary: Grid,
     secondary: Grid,
+    tertiary: Grid,
     query: Query,
     sets: DisjointSets,
     slots: FxHashMap<i32, usize>,
@@ -577,6 +630,7 @@ impl PlanningBuffers {
             || self.query.stamps.capacity() > MAX_RETAINED_ENTRIES
             || !self.primary.clear()
             || !self.secondary.clear()
+            || !self.tertiary.clear()
         {
             return false;
         }
@@ -607,7 +661,7 @@ pub fn resolve(reports: Vec<EntityReach>, config: &EntityIslandsConfig) -> Optio
     }) {
         return None;
     }
-    let mut budget = PlanningBudget::default();
+    let mut budget = PlanningBudget::for_nodes(reports.len());
     budget.spend(reports.len())?;
     PlanningBuffers::with(|buffers| resolve_motion(reports, config, buffers, budget))
 }
@@ -619,38 +673,64 @@ fn resolve_motion(
     mut budget: PlanningBudget,
 ) -> Option<Vec<TickReach>> {
     let pushers = &mut buffers.primary;
+    pushers.allow_refine = true;
     let threats = &mut buffers.secondary;
+    let melee_threats = &mut buffers.tertiary;
     let query = &mut buffers.query;
+    let mut has_conservative = false;
     for report in &reports {
         if let EntityReach::Conservative(reach) = report {
+            has_conservative = true;
             pushers.insert(pushers.boxes.len(), reach.body, &mut budget)?;
             threats.insert(threats.boxes.len(), reach.entities, &mut budget)?;
         }
     }
+    let mut has_melee_threats = false;
     query.stamps.resize(reports.len(), 0);
     let mut reaches = Vec::with_capacity(reports.len());
     for report in reports {
         match report {
             EntityReach::Conservative(reach) => reaches.push(reach),
             EntityReach::Audited(audited) => {
+                let can_knock_back = audited.can_knock_back;
                 let mut count = 0;
                 pushers.for_each_overlapping(query, &audited.bounding_box, &mut budget, |_| {
                     count += 1;
                 })?;
                 let pushes = PUSH_SPEED * count as f64;
-                let probe = grown_body(&audited, pushes + config.knockback_reach.max(PUSH_SLACK));
-                let mut threatened = false;
-                threats.for_each_overlapping(query, &probe, &mut budget, |_| threatened = true)?;
-                let extra = pushes
-                    + if threatened {
-                        config.knockback_reach
-                    } else {
-                        0.0
-                    };
+                let knockback = if has_conservative
+                    && threats.any_overlapping(
+                        &grown_body(&audited, pushes + config.knockback_reach.max(PUSH_SLACK)),
+                        &mut budget,
+                    )? {
+                    config.knockback_reach
+                } else if has_melee_threats
+                    && melee_threats.any_overlapping(
+                        &grown_body(
+                            &audited,
+                            pushes + BASE_MELEE_KNOCKBACK_REACH.max(PUSH_SLACK),
+                        ),
+                        &mut budget,
+                    )?
+                {
+                    BASE_MELEE_KNOCKBACK_REACH
+                } else {
+                    0.0
+                };
+                let extra = pushes + knockback;
                 let reach = finish(audited, extra);
-                // Travel precedes pushing. Later audited turns can only change this body's
-                // velocity for the next tick, so they do not grow its current movement bound.
+                // Travel precedes pushing and attacks. Later audited turns can only change this
+                // body's velocity for the next tick, so they do not grow its current movement bound.
                 pushers.insert(pushers.boxes.len(), reach.body, &mut budget)?;
+                if can_knock_back {
+                    // Use the attacker's resolved movement box (including pushes/knockback) + 3-block melee reach.
+                    melee_threats.insert(
+                        melee_threats.boxes.len(),
+                        reach.body.expand_all(3.0),
+                        &mut budget,
+                    )?;
+                    has_melee_threats = true;
+                }
                 reaches.push(reach);
             }
         }
@@ -668,14 +748,24 @@ pub(crate) fn prune_block_writes(
     checks: &[BlockWriteCheck],
     passive_writes: &[(i32, PassiveBlockWrites)],
 ) -> Option<()> {
-    if reaches.iter().any(|reach| reach.global) {
+    if reaches.iter().any(|reach| reach.global)
+        || !reaches.iter().any(|reach| reach.block_writes.is_some())
+    {
         return Some(());
     }
-    let mut budget = PlanningBudget::default();
+    let mut budget = PlanningBudget::for_nodes(reaches.len());
     budget.spend(reaches.len())?;
     PlanningBuffers::with(|buffers| {
         prune_contacts(world, reaches, checks, passive_writes, buffers, budget)
     })
+}
+
+fn contact_box(body: BoundingBox) -> BoundingBox {
+    let area = body.expand_towards(0.0, -1.0, 0.0);
+    BoundingBox::new(
+        area.min_block_pos().0.to_f64(),
+        area.max_block_pos().0.to_f64() + Vector3::new(1.0, 1.0, 1.0),
+    )
 }
 
 fn prune_contacts(
@@ -691,25 +781,52 @@ fn prune_contacts(
     let query = &mut buffers.query;
     let active = &mut buffers.active;
     active.extend(reaches.iter().map(|reach| reach.block_writes.is_some()));
-    for (slot, reach) in reaches.iter().enumerate() {
-        if !active[slot] {
-            continue;
+
+    if reaches.len() >= 128 {
+        let unloads = world.level.hold_unloads();
+        let can_prune: Vec<bool> = reaches
+            .par_chunks(64)
+            .zip(checks.par_chunks(64))
+            .flat_map(|(reach_chunk, check_chunk)| {
+                unloads.with_chunk_read_cache(|| {
+                    let mut sections = FxHashMap::default();
+                    reach_chunk
+                        .iter()
+                        .zip(check_chunk.iter())
+                        .map(|(reach, check)| {
+                            if reach.block_writes.is_none()
+                                || !matches!(check, BlockWriteCheck::Contact)
+                            {
+                                return false;
+                            }
+                            let contact = contact_box(reach.body);
+                            !contact_may_change_blocks(world, &contact, &mut sections)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for (slot, prunable) in can_prune.into_iter().enumerate() {
+            if prunable {
+                active[slot] = false;
+                candidates.push(slot);
+            }
         }
-        let contact = match checks[slot] {
-            BlockWriteCheck::Unconditional => continue,
-            BlockWriteCheck::Contact => reach.body,
-        };
-        let area = contact.expand_towards(0.0, -1.0, 0.0);
-        let contact = BoundingBox::new(
-            area.min_block_pos().0.to_f64(),
-            area.max_block_pos().0.to_f64() + Vector3::new(1.0, 1.0, 1.0),
-        );
-        if contact_may_change_blocks(world, &contact, &mut buffers.sections) {
-            continue;
+    } else {
+        for (slot, reach) in reaches.iter().enumerate() {
+            if !active[slot] {
+                continue;
+            }
+            if !matches!(checks[slot], BlockWriteCheck::Contact) {
+                continue;
+            }
+            let contact = contact_box(reach.body);
+            if contact_may_change_blocks(world, &contact, &mut buffers.sections) {
+                continue;
+            }
+            active[slot] = false;
+            candidates.push(slot);
         }
-        active[slot] = false;
-        contacts.insert(candidates.len(), contact, &mut budget)?;
-        candidates.push(slot);
     }
     if candidates.is_empty() {
         return Some(());
@@ -721,6 +838,18 @@ fn prune_contacts(
             .enumerate()
             .filter_map(|(slot, active)| active.then_some(slot)),
     );
+    // Fast path: when no unconditional, contact-triggered, or passive block writer
+    // remains, no chain can re-activate any candidate, so skip building `contacts`.
+    if pending.is_empty() && passive_writes.is_empty() {
+        for &slot in candidates.iter() {
+            reaches[slot].block_writes = None;
+        }
+        return Some(());
+    }
+    for (candidate_idx, &slot) in candidates.iter().enumerate() {
+        let contact = contact_box(reaches[slot].body);
+        contacts.insert(candidate_idx, contact, &mut budget)?;
+    }
     query.stamps.resize(candidates.len(), 0);
     for (_, writes) in passive_writes {
         contacts.for_each_overlapping(query, &writes.blocks, &mut budget, |candidate| {
@@ -749,6 +878,14 @@ fn prune_contacts(
         }
     }
     Some(())
+}
+
+pub(crate) fn area_may_change_blocks_on_contact(
+    world: &World,
+    area: &BoundingBox,
+    sections: &mut FxHashMap<(i32, i32, i32), bool>,
+) -> bool {
+    contact_may_change_blocks(world, &contact_box(*area), sections)
 }
 
 fn contact_may_change_blocks(
@@ -801,6 +938,68 @@ fn contact_may_change_blocks(
                 {
                     return true;
                 }
+            }
+        }
+    }
+    false
+}
+
+fn contact_section_may_change_blocks_cached(world: &World, x: i32, y: i32, z: i32) -> bool {
+    CONTACT_SECTION_CACHE.with_borrow_mut(|slot| {
+        slot.as_mut().map_or_else(
+            || contact_section_may_change_blocks(world, x, y, z),
+            |cache| {
+                *cache
+                    .entry((x, y, z))
+                    .or_insert_with(|| contact_section_may_change_blocks(world, x, y, z))
+            },
+        )
+    })
+}
+
+pub(crate) fn sections_have_interactable_door(world: &World, area: &BoundingBox) -> bool {
+    if [
+        area.min.x, area.min.y, area.min.z, area.max.x, area.max.y, area.max.z,
+    ]
+    .iter()
+    .any(|v| !v.is_finite())
+    {
+        return true;
+    }
+    let min = area.min_block_pos().0;
+    let max = area.max_block_pos().0;
+    let min_cy = get_section_cord(min.y.max(world.get_bottom_y()));
+    let max_cy = get_section_cord(max.y.min(world.get_top_y()));
+    for cx in get_section_cord(min.x)..=get_section_cord(max.x) {
+        for cz in get_section_cord(min.z)..=get_section_cord(max.z) {
+            let found = world
+                .level
+                .read_chunk_sync(&Vector2::new(cx, cz), |chunk| {
+                    let base_cy = get_section_cord(chunk.section.min_y);
+                    let blocks = chunk
+                        .section
+                        .block_sections
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for cy in min_cy..=max_cy {
+                        let Ok(idx) = usize::try_from(cy - base_cy) else {
+                            continue;
+                        };
+                        if blocks.get(idx).is_none_or(|palette| {
+                            palette.contains_matching(|state| {
+                                crate::entity::ai::brain::behavior::door::interact_with_door::is_mob_interactable_door(
+                                    Block::from_state_id(state),
+                                )
+                            })
+                        }) {
+                            return true;
+                        }
+                    }
+                    false
+                })
+                .unwrap_or(true);
+            if found {
+                return true;
             }
         }
     }
@@ -920,7 +1119,7 @@ pub(crate) fn partition_with_passive_writes(
     if nodes.iter().any(|(_, reach)| reach.global) {
         return None;
     }
-    let mut budget = PlanningBudget::default();
+    let mut budget = PlanningBudget::for_nodes(nodes.len() + idle_entities.len() + players.len());
     budget.spend(nodes.len())?;
     budget.spend(idle_entities.len())?;
     budget.spend(players.len())?;
@@ -941,6 +1140,7 @@ pub(crate) fn partition_with_passive_writes(
     })
 }
 
+#[expect(clippy::too_many_lines)]
 fn join_entities(
     nodes: &[(i32, TickReach)],
     idle_entities: &[(i32, BoundingBox)],
@@ -978,19 +1178,134 @@ fn join_entities(
         slots.extend(ids.enumerate().map(|(slot, id)| (id, slot)));
     }
 
-    query.stamps.resize(first_player, 0);
-    for (slot, (_, reach)) in nodes.iter().enumerate() {
-        entity_grid.union_overlapping(sets, query, slot, &reach.entities, budget)?;
-        budget.spend(players.len())?;
+    let mut player_grid = Grid {
+        wide_only: true,
+        ..Grid::default()
+    };
+    if players.len() > 8 {
         for (offset, (_, body)) in players.iter().enumerate() {
-            if overlaps(&reach.players, body) {
-                sets.union(slot, first_player + offset);
+            player_grid.insert(offset, *body, budget)?;
+        }
+    }
+    let query_len = first_player.max(players.len());
+    if nodes.len() >= 256 {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let shared_remaining = AtomicUsize::new(budget.remaining);
+        let exhausted = AtomicBool::new(false);
+        let player_grid_ref = &player_grid;
+        let entity_grid_ref = &*entity_grid;
+        let chunk_edges: Option<Vec<Vec<(usize, usize)>>> = nodes
+            .par_chunks(64)
+            .enumerate()
+            .map_init(
+                || Query::new(query_len),
+                |local_query, (chunk_idx, chunk)| {
+                    if exhausted.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    let initial = shared_remaining.load(Ordering::Relaxed);
+                    let mut local_budget = PlanningBudget { remaining: initial };
+                    let mut edges = Vec::with_capacity(chunk.len() * 2);
+                    let base_slot = chunk_idx * 64;
+                    for (offset, (_, reach)) in chunk.iter().enumerate() {
+                        let slot = base_slot + offset;
+                        if entity_grid_ref
+                            .collect_overlapping_edges(
+                                local_query,
+                                slot,
+                                &reach.entities,
+                                &mut local_budget,
+                                &mut edges,
+                            )
+                            .is_none()
+                        {
+                            exhausted.store(true, Ordering::Relaxed);
+                            return None;
+                        }
+                        if player_grid_ref.boxes.is_empty() {
+                            if local_budget.spend(players.len()).is_none() {
+                                exhausted.store(true, Ordering::Relaxed);
+                                return None;
+                            }
+                            for (p_offset, (_, body)) in players.iter().enumerate() {
+                                if overlaps(&reach.players, body) {
+                                    edges.push((slot, first_player + p_offset));
+                                }
+                            }
+                        } else if player_grid_ref
+                            .for_each_overlapping(
+                                local_query,
+                                &reach.players,
+                                &mut local_budget,
+                                |p_offset| {
+                                    edges.push((slot, first_player + p_offset));
+                                },
+                            )
+                            .is_none()
+                        {
+                            exhausted.store(true, Ordering::Relaxed);
+                            return None;
+                        }
+                    }
+                    let spent = initial - local_budget.remaining;
+                    let mut cur = shared_remaining.load(Ordering::Relaxed);
+                    loop {
+                        let Some(next) = cur.checked_sub(spent) else {
+                            exhausted.store(true, Ordering::Relaxed);
+                            return None;
+                        };
+                        match shared_remaining.compare_exchange_weak(
+                            cur,
+                            next,
+                            Ordering::Relaxed,
+                            Ordering::Relaxed,
+                        ) {
+                            Ok(_) => break,
+                            Err(actual) => cur = actual,
+                        }
+                    }
+                    Some(edges)
+                },
+            )
+            .collect();
+        let chunk_edges = chunk_edges?;
+        budget.remaining = shared_remaining.load(Ordering::Relaxed);
+        for edges in chunk_edges {
+            for (a, b) in edges {
+                sets.union(a, b);
             }
         }
-        budget.spend(reach.links.len())?;
-        for link in &reach.links {
-            let other = *slots.entry(*link).or_insert_with(|| sets.push());
-            sets.union(slot, other);
+        for (slot, (_, reach)) in nodes.iter().enumerate() {
+            if !reach.links.is_empty() {
+                budget.spend(reach.links.len())?;
+                for link in &reach.links {
+                    let other = *slots.entry(*link).or_insert_with(|| sets.push());
+                    sets.union(slot, other);
+                }
+            }
+        }
+    } else {
+        query.stamps.resize(query_len, 0);
+        for (slot, (_, reach)) in nodes.iter().enumerate() {
+            entity_grid.union_overlapping(sets, query, slot, &reach.entities, budget)?;
+            if player_grid.boxes.is_empty() {
+                budget.spend(players.len())?;
+                for (offset, (_, body)) in players.iter().enumerate() {
+                    if overlaps(&reach.players, body) {
+                        sets.union(slot, first_player + offset);
+                    }
+                }
+            } else {
+                player_grid.for_each_overlapping(query, &reach.players, budget, |offset| {
+                    sets.union(slot, first_player + offset);
+                })?;
+            }
+            budget.spend(reach.links.len())?;
+            for link in &reach.links {
+                let other = *slots.entry(*link).or_insert_with(|| sets.push());
+                sets.union(slot, other);
+            }
         }
     }
     Some(())
@@ -1005,6 +1320,9 @@ fn join_block_writes(
     let entity_grid = &mut buffers.primary;
     let block_grid = &mut buffers.secondary;
     let query = &mut buffers.query;
+    query
+        .stamps
+        .resize(nodes.len().max(entity_grid.boxes.len()), 0);
     let sets = &mut buffers.sets;
     for (slot, (_, reach)) in nodes.iter().enumerate() {
         block_grid.insert(slot, reach.block_reads, budget)?;
@@ -1171,26 +1489,42 @@ struct Cell {
     lowest_top: f64,
     highest_bottom: f64,
     /// Every member is already in one set.
-    merged: bool,
+    merged: std::sync::atomic::AtomicBool,
 }
 
 /// Boxes bucketed by column. Slots are inserted in order from zero.
 #[derive(Default)]
 struct Grid {
+    allow_refine: bool,
+    wide_only: bool,
     refined: bool,
+
     small_cells: FxHashMap<(i32, i32), Cell>,
     cells: FxHashMap<(i32, i32), Cell>,
+    wide_cells: FxHashMap<(i32, i32), Cell>,
     boxes: Vec<BoundingBox>,
 }
 
 impl Grid {
+    const fn cell_size(&self) -> f64 {
+        if self.allow_refine {
+            CELL_SIZE
+        } else {
+            COARSE_CELL_SIZE
+        }
+    }
+
     fn clear(&mut self) -> bool {
-        if self.cells.capacity() > MAX_RETAINED_ENTRIES
+        if self.wide_cells.capacity() > MAX_RETAINED_ENTRIES
+            || self.cells.capacity() > MAX_RETAINED_ENTRIES
             || self.small_cells.capacity() > MAX_RETAINED_ENTRIES
             || self.boxes.capacity() > MAX_RETAINED_ENTRIES
         {
             return false;
         }
+        self.wide_cells.clear();
+        self.wide_only = false;
+        self.allow_refine = false;
         self.refined = false;
         self.cells.clear();
         self.small_cells.clear();
@@ -1207,13 +1541,15 @@ impl Grid {
         debug_assert_eq!(slot, self.boxes.len());
         self.insert_cells(slot, area, budget)?;
         self.boxes.push(area);
-        if !self.refined
+        if self.allow_refine
+            && !self.refined
             && !self.cells.is_empty()
             && self.boxes.len() / MIN_COLUMN_DENSITY >= self.cells.len()
         {
             // Sparse grids retain the cheaper coarse-only query path.
             self.refined = true;
             self.cells.clear();
+            self.wide_cells.clear();
             for slot in 0..self.boxes.len() {
                 self.insert_cells(slot, self.boxes[slot], budget)?;
             }
@@ -1227,14 +1563,17 @@ impl Grid {
         area: BoundingBox,
         budget: &mut PlanningBudget,
     ) -> Option<()> {
-        let (cells, size) = if self.refined
-            && area.max.x - area.min.x <= SMALL_CELL_SIZE
-            && area.max.z - area.min.z <= SMALL_CELL_SIZE
-        {
-            (&mut self.small_cells, SMALL_CELL_SIZE)
-        } else {
-            (&mut self.cells, CELL_SIZE)
-        };
+        let width_x = area.max.x - area.min.x;
+        let width_z = area.max.z - area.min.z;
+        let medium_size = self.cell_size();
+        let (cells, size) =
+            if self.wide_only || width_x >= WIDE_CELL_SIZE || width_z >= WIDE_CELL_SIZE {
+                (&mut self.wide_cells, WIDE_CELL_SIZE)
+            } else if self.refined && width_x <= SMALL_CELL_SIZE && width_z <= SMALL_CELL_SIZE {
+                (&mut self.small_cells, SMALL_CELL_SIZE)
+            } else {
+                (&mut self.cells, medium_size)
+            };
         let [xs, zs] = budget.cells(&area, size)?;
         for x in xs {
             for z in zs.clone() {
@@ -1249,11 +1588,38 @@ impl Grid {
                         members: CellMembers::One(slot),
                         lowest_top: area.max.y,
                         highest_bottom: area.min.y,
-                        merged: false,
+                        merged: std::sync::atomic::AtomicBool::new(false),
                     });
             }
         }
         Some(())
+    }
+
+    fn any_overlapping(&self, area: &BoundingBox, budget: &mut PlanningBudget) -> Option<bool> {
+        let medium_size = self.cell_size();
+        for (cells, size) in [
+            (&self.small_cells, SMALL_CELL_SIZE),
+            (&self.cells, medium_size),
+            (&self.wide_cells, WIDE_CELL_SIZE),
+        ] {
+            if cells.is_empty() {
+                continue;
+            }
+            let [xs, zs] = budget.cells(area, size)?;
+            for x in xs {
+                for z in zs.clone() {
+                    if let Some(cell) = cells.get(&(x, z)) {
+                        for &member in cell.members.as_slice() {
+                            budget.spend(1)?;
+                            if overlaps(area, &self.boxes[member]) {
+                                return Some(true);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(false)
     }
 
     fn for_each_overlapping(
@@ -1263,10 +1629,12 @@ impl Grid {
         budget: &mut PlanningBudget,
         mut visit: impl FnMut(usize),
     ) -> Option<()> {
+        let medium_size = self.cell_size();
         query.next();
         for (cells, size) in [
             (&self.small_cells, SMALL_CELL_SIZE),
-            (&self.cells, CELL_SIZE),
+            (&self.cells, medium_size),
+            (&self.wide_cells, WIDE_CELL_SIZE),
         ] {
             if cells.is_empty() {
                 continue;
@@ -1289,18 +1657,20 @@ impl Grid {
         Some(())
     }
 
-    fn union_overlapping(
-        &mut self,
-        sets: &mut DisjointSets,
+    fn collect_overlapping_edges(
+        &self,
         query: &mut Query,
         slot: usize,
         area: &BoundingBox,
         budget: &mut PlanningBudget,
+        edges: &mut Vec<(usize, usize)>,
     ) -> Option<()> {
+        let medium_size = self.cell_size();
         query.next();
         for (cells, size) in [
-            (&mut self.small_cells, SMALL_CELL_SIZE),
-            (&mut self.cells, CELL_SIZE),
+            (&self.small_cells, SMALL_CELL_SIZE),
+            (&self.cells, medium_size),
+            (&self.wide_cells, WIDE_CELL_SIZE),
         ] {
             if cells.is_empty() {
                 continue;
@@ -1308,7 +1678,7 @@ impl Grid {
             let [xs, zs] = budget.cells(area, size)?;
             for x in xs {
                 for z in zs.clone() {
-                    let Some(cell) = cells.get_mut(&(x, z)) else {
+                    let Some(cell) = cells.get(&(x, z)) else {
                         continue;
                     };
                     let members = cell.members.as_slice();
@@ -1321,7 +1691,64 @@ impl Grid {
                         && area.min.y <= cell.lowest_top
                         && area.max.y >= cell.highest_bottom;
                     if covered {
-                        if cell.merged {
+                        if cell.merged.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                            budget.spend(1)?;
+                            edges.push((slot, members[0]));
+                        } else {
+                            budget.spend(members.len())?;
+                            for &member in members {
+                                edges.push((slot, member));
+                            }
+                        }
+                        continue;
+                    }
+                    budget.spend(members.len())?;
+                    for &member in members {
+                        if query.visit(member) && overlaps(area, &self.boxes[member]) {
+                            edges.push((slot, member));
+                        }
+                    }
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn union_overlapping(
+        &self,
+        sets: &mut DisjointSets,
+        query: &mut Query,
+        slot: usize,
+        area: &BoundingBox,
+        budget: &mut PlanningBudget,
+    ) -> Option<()> {
+        let medium_size = self.cell_size();
+        query.next();
+        for (cells, size) in [
+            (&self.small_cells, SMALL_CELL_SIZE),
+            (&self.cells, medium_size),
+            (&self.wide_cells, WIDE_CELL_SIZE),
+        ] {
+            if cells.is_empty() {
+                continue;
+            }
+            let [xs, zs] = budget.cells(area, size)?;
+            for x in xs {
+                for z in zs.clone() {
+                    let Some(cell) = cells.get(&(x, z)) else {
+                        continue;
+                    };
+                    let members = cell.members.as_slice();
+                    let (min_x, min_z) = (f64::from(x) * size, f64::from(z) * size);
+                    // `area` spans the column and every member's height, so all members overlap it.
+                    let covered = area.min.x <= min_x
+                        && area.max.x >= min_x + size
+                        && area.min.z <= min_z
+                        && area.max.z >= min_z + size
+                        && area.min.y <= cell.lowest_top
+                        && area.max.y >= cell.highest_bottom;
+                    if covered {
+                        if cell.merged.swap(true, std::sync::atomic::Ordering::Relaxed) {
                             budget.spend(1)?;
                             sets.union(slot, members[0]);
                         } else {
@@ -1329,7 +1756,6 @@ impl Grid {
                             for &member in members {
                                 sets.union(slot, member);
                             }
-                            cell.merged = true;
                         }
                         continue;
                     }
@@ -1702,10 +2128,13 @@ mod tests {
 
     #[test]
     fn incremental_grid_queries_match_all_inserted_boxes() -> Result<(), &'static str> {
-        let mut grid = Grid::default();
+        let mut grid = Grid {
+            allow_refine: true,
+            ..Grid::default()
+        };
         let mut query = Query::new(128);
         let mut budget = PlanningBudget::default();
-        for slot in 0..128 {
+        for slot in 0..128i32 {
             let min = if slot < 32 {
                 Vector3::new(
                     f64::from(slot % 8) * 0.5 - 8.0,
@@ -1952,26 +2381,26 @@ mod tests {
     #[tokio::test]
     async fn unaudited_living_motion_joins_entities_at_the_destination()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::{Entity, mob::zombie::zombie::ZombieEntity};
+        use crate::entity::{Entity, mob::skeleton::skeleton::SkeletonEntity};
 
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
-        let zombie = ZombieEntity::new(Entity::new(
+        let skeleton = SkeletonEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
-            &EntityType::ZOMBIE,
+            &EntityType::SKELETON,
         ));
-        assert!(zombie.audited_reach().is_none());
+        assert!(skeleton.audited_reach().is_none());
         let config = EntityIslandsConfig::default();
         for speed in [0.0, -96.0, 96.0] {
-            zombie
+            skeleton
                 .get_entity()
                 .velocity
                 .store(Vector3::new(speed, 0.0, 0.0));
-            let reaches = resolve(vec![EntityReach::of(zombie.as_ref(), &config)], &config)
+            let reaches = resolve(vec![EntityReach::of(skeleton.as_ref(), &config)], &config)
                 .ok_or("unexpected serial fallback")?;
             let nodes = [
-                (zombie.get_entity().entity_id, reaches[0].clone()),
+                (skeleton.get_entity().entity_id, reaches[0].clone()),
                 node(-1, 96.0, 0.0),
                 node(-2, -96.0, 0.0),
             ];
@@ -2069,6 +2498,7 @@ mod tests {
             players: 0.0,
             block_reads: 0.0,
             route: None,
+            can_knock_back: false,
             changes_blocks: false,
             global: false,
             links: Vec::new(),
@@ -2105,31 +2535,31 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::{
             Entity,
-            mob::{Mob, zombie::zombie::ZombieEntity},
+            mob::{Mob, skeleton::skeleton::SkeletonEntity},
         };
 
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
-        let zombie = ZombieEntity::new(Entity::new(
+        let skeleton = SkeletonEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
-            &EntityType::ZOMBIE,
+            &EntityType::SKELETON,
         ));
-        zombie
+        skeleton
             .get_mob_entity()
             .living_entity
-            .set_attribute_base(&Attributes::FOLLOW_RANGE, 1000.0);
+            .set_attribute_base(&Attributes::FOLLOW_RANGE, 2048.0);
         let config = EntityIslandsConfig::default();
-        let reports = (0..16)
-            .map(|_| EntityReach::of(zombie.as_ref(), &config))
+        let reports = (0..40)
+            .map(|_| EntityReach::of(skeleton.as_ref(), &config))
             .collect();
         assert!(resolve(reports, &config).is_none());
         assert_eq!(
-            zombie
+            skeleton
                 .get_mob_entity()
                 .living_entity
                 .get_attribute_value(&Attributes::FOLLOW_RANGE),
-            1000.0
+            2048.0
         );
         world.level.shutdown().await;
         Ok(())
@@ -2137,7 +2567,10 @@ mod tests {
 
     #[test]
     fn broad_queries_exhaust_the_budget_without_clipping_the_query() -> Result<(), &'static str> {
-        let mut grid = Grid::default();
+        let mut grid = Grid {
+            allow_refine: true,
+            ..Grid::default()
+        };
         let mut budget = PlanningBudget::default();
         for slot in 0..64 {
             grid.insert(slot, cube((slot % 8) as f64 * 0.5, 0.25), &mut budget)

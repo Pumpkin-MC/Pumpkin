@@ -148,15 +148,23 @@ impl World {
             fire_at_position: None,
         };
         let chunk_pos = BlockPos::floored_v(*position).chunk_position();
-
-        for player in self.players.load().iter() {
-            if is_within_chebyshev_distance(chunk_pos, player.get_entity().chunk_pos.load(), 1)
-                && let ClientPlatform::Bedrock(client) = player.client.as_ref()
-                && let Ok(data) = client.serialize_packet(&packet)
-            {
-                client.try_enqueue_packet(data);
-            }
-        }
+        let pad = 32.0;
+        let players = self.players.load_full();
+        self.entity_index.for_each_player_in_xz(
+            &players,
+            position.x - pad,
+            position.x + pad,
+            position.z - pad,
+            position.z + pad,
+            |player| {
+                if is_within_chebyshev_distance(chunk_pos, player.get_entity().chunk_pos.load(), 1)
+                    && let ClientPlatform::Bedrock(client) = player.client.as_ref()
+                    && let Ok(data) = client.serialize_packet(&packet)
+                {
+                    client.try_enqueue_packet(data);
+                }
+            },
+        );
     }
 
     pub fn play_sound_expect(
@@ -181,6 +189,44 @@ impl World {
         self.play_sound_raw_with_seed(sound_id, category, position, volume, pitch, seed);
     }
 
+    fn broadcast_sound_in_range(
+        &self,
+        packet: &CSoundEffect,
+        position: &Vector3<f64>,
+        volume: f32,
+        except: Option<uuid::Uuid>,
+    ) {
+        let volume_f64 = f64::from(volume.max(1.0));
+        let audible_chunks = if volume_f64.is_finite() {
+            volume_f64.ceil().min(f64::from(i32::MAX)) as i32
+        } else {
+            i32::MAX
+        };
+        let chunk_pos = BlockPos::floored_v(*position).chunk_position();
+        let pad = (f64::from(audible_chunks) + 1.0) * 16.0;
+
+        let players = self.players.load_full();
+        let mut recipients = Vec::new();
+        self.entity_index.for_each_player_in_xz(
+            &players,
+            position.x - pad,
+            position.x + pad,
+            position.z - pad,
+            position.z + pad,
+            |p| {
+                if except.is_some_and(|id| p.gameprofile.id == id) {
+                    return;
+                }
+                let center = p.get_entity().chunk_pos.load();
+                if is_within_chebyshev_distance(chunk_pos, center, audible_chunks) {
+                    recipients.push(p.clone());
+                }
+            },
+        );
+
+        Self::broadcast_java_players(packet, recipients.iter());
+    }
+
     pub fn play_sound_raw_with_seed(
         &self,
         sound_id: u16,
@@ -191,19 +237,7 @@ impl World {
         seed: i64,
     ) {
         let packet = CSoundEffect::new(IdOr::Id(sound_id), category, position, volume, pitch, seed);
-
-        // Calculate the number of chunks the sound can be heard from based on its volume.
-        let audible_chunks = f64::from(volume.max(1.0)).ceil() as i32;
-        let chunk_pos = BlockPos::floored_v(*position).chunk_position();
-
-        let players = self.players.load();
-        let recipients = players.iter().filter(|p| {
-            let center = p.get_entity().chunk_pos.load();
-            // If the sound reaches their chunk, send it!
-            is_within_chebyshev_distance(chunk_pos, center, audible_chunks)
-        });
-
-        Self::broadcast_java_players(&packet, recipients);
+        self.broadcast_sound_in_range(&packet, position, volume, None);
     }
 
     pub fn play_sound_raw_expect(
@@ -217,22 +251,7 @@ impl World {
     ) {
         let seed = rand::rng().random::<i64>();
         let packet = CSoundEffect::new(IdOr::Id(sound_id), category, position, volume, pitch, seed);
-
-        let audible_chunks = f64::from(volume.max(1.0)).ceil() as i32;
-        let chunk_pos = BlockPos::floored_v(*position).chunk_position();
-
-        let players = self.players.load();
-        let recipients = players.iter().filter(|p| {
-            // Skip the expected player
-            if p.gameprofile.id == player.gameprofile.id {
-                return false;
-            }
-
-            let center = p.get_entity().chunk_pos.load();
-            is_within_chebyshev_distance(chunk_pos, center, audible_chunks)
-        });
-
-        Self::broadcast_java_players(&packet, recipients);
+        self.broadcast_sound_in_range(&packet, position, volume, Some(player.gameprofile.id));
     }
 
     pub(crate) fn play_block_toggle_sound(&self, sound: Sound, position: BlockPos) {

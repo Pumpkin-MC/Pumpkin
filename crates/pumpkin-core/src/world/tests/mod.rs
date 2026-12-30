@@ -4347,6 +4347,20 @@ fn natural_spawn_cap_uses_fixed_eight_chunk_radius() {
     );
 }
 
+#[tokio::test]
+async fn navigation_rescan_keeps_paths_changed_after_visiting_the_mob() {
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    world.record_navigation_path_reach(1000);
+    world.recompute_navigation_path_reach(|| {
+        world.record_navigation_path_reach(500);
+        20
+    });
+    assert_eq!(world.current_navigation_path_reach(), 500);
+    world.recompute_navigation_path_reach(|| 20);
+    assert_eq!(world.current_navigation_path_reach(), 20);
+}
+
 #[test]
 fn natural_spawn_chunk_cache_invalidates_when_players_move() {
     let mut cache = NaturalSpawnChunkCache::default();
