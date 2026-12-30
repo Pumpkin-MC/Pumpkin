@@ -116,7 +116,7 @@ async fn vehicle_jukebox_commits_before_block_change(bedrock: bool) -> TestResul
         if let TransactionData::UseItem(data) = &mut click.transaction_data {
             data.item_in_hand_network_id = Some(cart.uid);
         }
-        client.handle_inventory_action(&player, click);
+        client.handle_inventory_action(&player, click, &mut crate::world::PacketRegions::default());
         client.clear_player();
         client.close().await;
     } else {

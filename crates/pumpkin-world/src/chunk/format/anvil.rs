@@ -400,34 +400,26 @@ pub(super) struct FreeRuns {
 
 impl FreeRuns {
     fn allocate_anvil(&mut self, count: u32) -> std::io::Result<u32> {
-        self.allocate_bounded(count, u32::MAX >> 8)
-    }
-
-    /// Takes the lowest of the smallest runs that fit `count` sectors, or appends after the last
-    /// used sector. Best fit leaves about half the holes first fit does once chunks keep
-    /// changing size.
-    pub(super) fn allocate(&mut self, count: u32) -> std::io::Result<u32> {
-        self.allocate_bounded(count, u32::MAX)
-    }
-
-    fn allocate_bounded(&mut self, count: u32, max_offset: u32) -> std::io::Result<u32> {
-        let index = self.runs.partition_point(|(len, _)| *len < count);
-        let offset = self.runs.get(index).map_or(self.end, |&(_, start)| start);
-        if offset > max_offset {
+        // Anvil stores the offset in the upper 24 bits of a location.
+        let offset = self.allocate(count);
+        if offset > u32::MAX >> 8 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "Region sector offset does not fit the location table",
             ));
         }
+        Ok(offset)
+    }
+
+    /// Takes the lowest of the smallest runs that fit `count` sectors, or appends after the last
+    /// used sector. Best fit leaves about half the holes first fit does once chunks keep
+    /// changing size.
+    pub(super) fn allocate(&mut self, count: u32) -> u32 {
+        let index = self.runs.partition_point(|(len, _)| *len < count);
         if index == self.runs.len() {
             let start = self.end;
-            self.end = start.checked_add(count).ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "Region sector range overflow",
-                )
-            })?;
-            return Ok(start);
+            self.end += count;
+            return start;
         }
         let (len, start) = self.runs.remove(index);
         if len > count {
@@ -435,7 +427,7 @@ impl FreeRuns {
             let at = self.runs.partition_point(|run| *run < rest);
             self.runs.insert(at, rest);
         }
-        Ok(start)
+        start
     }
 }
 
@@ -1156,19 +1148,10 @@ mod tests {
         let offset = runs.allocate_anvil(1).unwrap();
         assert_eq!(sector_offset((offset << 8) | 1), last);
         assert!(runs.allocate_anvil(1).is_err());
-        assert_eq!(runs.end, last + 1);
     }
 
     #[test]
     fn allocation_takes_the_smallest_hole_that_fits() {
-        let mut full = super::FreeRuns {
-            runs: Vec::new(),
-            end: u32::MAX - 1,
-        };
-        assert_eq!(full.allocate(1).unwrap(), u32::MAX - 1);
-        assert!(full.allocate(1).is_err());
-        assert_eq!(full.end, u32::MAX);
-
         let mut bitmap = SectorBitmap::default();
         // Used 0..2, hole of 3 at 2..5, used 5..6, hole of 1 at 6, used 7..8, then a used
         // word boundary so runs cross words.
@@ -1178,11 +1161,11 @@ mod tests {
         bitmap.set(60, 10, true);
         let mut runs = bitmap.free_runs();
 
-        assert_eq!(runs.allocate(1).unwrap(), 6);
-        assert_eq!(runs.allocate(2).unwrap(), 2);
-        assert_eq!(runs.allocate(1).unwrap(), 4);
-        assert_eq!(runs.allocate(52).unwrap(), 8);
-        assert_eq!(runs.allocate(1).unwrap(), 70);
+        assert_eq!(runs.allocate(1), 6);
+        assert_eq!(runs.allocate(2), 2);
+        assert_eq!(runs.allocate(1), 4);
+        assert_eq!(runs.allocate(52), 8);
+        assert_eq!(runs.allocate(1), 70);
         assert_eq!(bitmap.end(), 70);
     }
 

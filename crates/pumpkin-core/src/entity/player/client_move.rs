@@ -54,6 +54,14 @@ impl Player {
         pos.clamp(-2.0E7, 2.0E7)
     }
 
+    pub(crate) const fn clamp_client_position(pos: Vector3<f64>) -> Vector3<f64> {
+        Vector3::new(
+            Self::clamp_horizontal(pos.x),
+            Self::clamp_vertical(pos.y),
+            Self::clamp_horizontal(pos.z),
+        )
+    }
+
     fn packed_rot(degrees: f32) -> u8 {
         (degrees * 256.0 / 360.0).rem_euclid(256.0) as u8
     }
@@ -417,13 +425,7 @@ impl Player {
         }
 
         let last_pos = entity.pos.load();
-        let mut target = requested.position.map(|pos| {
-            Vector3::new(
-                Self::clamp_horizontal(pos.x),
-                Self::clamp_vertical(pos.y),
-                Self::clamp_horizontal(pos.z),
-            )
-        });
+        let mut target = requested.position.map(Self::clamp_client_position);
 
         let riding = entity.has_vehicle();
         // Java sends the rider's look before its vehicle proposal. Only the driver
@@ -484,6 +486,14 @@ impl Player {
                     cancelled = true;
                 }
             }}
+            // A plugin can redirect a move after we locked the packet's destination.
+            // Replaying the packet would fire the move event twice.
+            if target != Some(pos)
+                && let Some(destination) = target
+                && !self.world().permits_plugin_teleport(destination)
+            {
+                cancelled = true;
+            }
             if cancelled {
                 return self.correct_position_if_current(generation, revision, Some(last_pos));
             }
@@ -883,29 +893,36 @@ impl Player {
         let yaw = Self::packed_rot(entity.yaw.load());
         let pitch = Self::packed_rot(entity.pitch.load());
         let head = Self::packed_rot(entity.head_yaw.load());
-        if force_absolute {
+        let delta = packed_delta(last_pos, pos);
+        let Some(tracked) = world.entity_tracker.get_tracked_entity(entity_id) else {
+            return;
+        };
+        let rotation = rot_changed.then(|| CHeadRot::new(entity_id.into(), head));
+        if force_absolute || (pos != last_pos && delta.is_none()) {
             self.sync_position_to_trackers_at(pos, on_ground);
-        } else if pos != last_pos {
-            match packed_delta(last_pos, pos) {
-                Some(delta) if rot_changed => world.send_to_tracking_players(
-                    entity,
+            if let Some(packet) = rotation {
+                world.send_to_tracking_players(entity, &packet);
+            }
+        } else if let Some(delta) = delta.filter(|_| pos != last_pos) {
+            if rot_changed {
+                tracked.send_player_move(
+                    &world,
                     &CUpdateEntityPosRot::new(entity_id.into(), delta, yaw, pitch, on_ground),
-                ),
-                Some(delta) => world.send_to_tracking_players(
-                    entity,
+                    rotation.as_ref(),
+                );
+            } else {
+                tracked.send_player_move(
+                    &world,
                     &CUpdateEntityPos::new(entity_id.into(), delta, on_ground),
-                ),
-                None => self.sync_position_to_trackers_at(pos, on_ground),
+                    None,
+                );
             }
         } else if rot_changed {
-            world.send_to_tracking_players(
-                entity,
+            tracked.send_player_move(
+                &world,
                 &CUpdateEntityRot::new(entity_id.into(), yaw, pitch, on_ground),
+                rotation.as_ref(),
             );
-        }
-
-        if rot_changed {
-            world.send_to_tracking_players(entity, &CHeadRot::new(entity_id.into(), head));
         }
     }
 }

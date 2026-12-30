@@ -344,7 +344,11 @@ async fn assert_classic_minecart_placement_publication(placement: CartPlacement)
                 };
                 data.block_position = rail;
                 data.item_in_hand_network_id = Some(item.uid);
-                bedrock.handle_inventory_action(&actor, packet);
+                bedrock.handle_inventory_action(
+                    &actor,
+                    packet,
+                    &mut crate::world::PacketRegions::default(),
+                );
             } else {
                 client.handle_use_item_on(&player, &cart_rail_click(rail, sequence), &server)?;
             }

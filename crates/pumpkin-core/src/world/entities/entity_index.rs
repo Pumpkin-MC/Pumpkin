@@ -4,7 +4,8 @@ use crate::world::player_search::{MIN_PLAYERS_TO_SORT, PlayerPositions};
 use pumpkin_data::entity::EntityType;
 use pumpkin_util::math::{boundingbox::BoundingBox, vector3::Vector3};
 use pumpkin_world::region::{RegionDirectory, RegionMember};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::entity::EntityBase;
@@ -324,18 +325,35 @@ impl PlayerIndex {
     }
 }
 
+type PendingUuids = Mutex<FxHashMap<Uuid, Option<Arc<Notify>>>>;
+
 /// Releases a reserved entity UUID when `World::add_entity_silent` finishes or unwinds.
 pub struct PendingUuidGuard<'a> {
-    pending_uuids: &'a Mutex<FxHashSet<Uuid>>,
+    pending_uuids: &'a PendingUuids,
     uuid: Uuid,
+}
+
+#[cfg(test)]
+impl PendingUuidGuard<'_> {
+    pub(in crate::world) fn has_waiters(&self) -> bool {
+        self.pending_uuids
+            .lock()
+            .unwrap()
+            .get(&self.uuid)
+            .is_some_and(Option::is_some)
+    }
 }
 
 impl Drop for PendingUuidGuard<'_> {
     fn drop(&mut self) {
-        self.pending_uuids
+        let waiters = self
+            .pending_uuids
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.uuid);
+        if let Some(Some(waiters)) = waiters {
+            waiters.notify_waiters();
+        }
     }
 }
 
@@ -344,7 +362,7 @@ pub struct EntityIndex {
     regions: Arc<RegionDirectory>,
     inner: RwLock<Index>,
     players: RwLock<PlayerIndex>,
-    pending_uuids: Mutex<FxHashSet<Uuid>>,
+    pending_uuids: PendingUuids,
 }
 
 impl EntityIndex {
@@ -367,16 +385,36 @@ impl EntityIndex {
             .pending_uuids
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if pending.contains(&uuid) || is_taken() {
+        if pending.contains_key(&uuid) || is_taken() {
             return None;
         }
-        pending.insert(uuid);
+        pending.insert(uuid, None);
         drop(pending);
         Some(PendingUuidGuard {
             pending_uuids: &self.pending_uuids,
             uuid,
         })
     }
+
+    // Subscribe under the same lock as release, so even a release before
+    // the first poll of the notification wakes every waiting viewer.
+    pub(in crate::world) async fn wait_for_uuid(&self, id: Uuid) {
+        let released = {
+            let mut pending = self
+                .pending_uuids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(waiters) = pending.get_mut(&id) else {
+                return;
+            };
+            waiters
+                .get_or_insert_with(Arc::default)
+                .clone()
+                .notified_owned()
+        };
+        released.await;
+    }
+
     fn with_index<T>(&self, registry: &Arc<Registry>, query: impl FnOnce(&Index) -> T) -> T {
         let index = self
             .inner

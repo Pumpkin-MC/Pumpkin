@@ -527,11 +527,15 @@ impl PassengerTree {
         Self { entity, children }
     }
 
-    pub(crate) fn visit_uuids(&self, visit: &mut impl FnMut(uuid::Uuid)) {
-        visit(self.entity.get_entity().entity_uuid);
+    pub(crate) fn visit_entities(&self, visit: &mut impl FnMut(&Arc<dyn EntityBase>)) {
+        visit(&self.entity);
         for child in &self.children {
-            child.visit_uuids(visit);
+            child.visit_entities(visit);
         }
+    }
+
+    pub(crate) fn visit_uuids(&self, visit: &mut impl FnMut(uuid::Uuid)) {
+        self.visit_entities(&mut |entity| visit(entity.get_entity().entity_uuid));
     }
 
     pub(crate) fn track_vehicle(&self, storage: &crate::data::player_server::ServerPlayerData) {
@@ -871,9 +875,21 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         world: Arc<World>,
         cause: TeleportCause,
     ) -> Option<Vector3<f64>> {
-        self.get_entity()
-            .teleport_with_event(position, yaw, pitch, &world, cause)
+        let (position, moved) =
+            self.get_entity()
+                .teleport_adjusted(position, yaw, pitch, &world, cause, |target| {
+                    self.teleport_position(target)
+                })?;
+        self.on_teleported(&world, moved);
+        Some(position)
     }
+
+    fn teleport_position(&self, position: Vector3<f64>) -> Vector3<f64> {
+        position
+    }
+
+    /// Apply entity-specific effects once the approved move has committed.
+    fn on_teleported(&self, _world: &World, _moved: Teleported) {}
 
     /// Vanilla `Entity.trackingPosition`: the position sent to clients in the spawn
     /// packet, position syncs and movement deltas. A hanging entity sends its block,
@@ -2009,18 +2025,94 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     }
 }
 
+/// Requests made by a carrier callback must win over the original move,
+/// including for nested riders whose own callbacks have not run yet.
+pub(crate) type PassengerTeleports = Arc<rustc_hash::FxHashMap<i32, PassengerRevision>>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PassengerRevision {
+    riding: u64,
+    teleport: u64,
+}
+
+/// Capture the replacement before publication. A later sibling's event can
+/// move it again before the carrier is ready to restore the seat.
+struct TransferredEntity {
+    entity: Arc<dyn EntityBase>,
+    revision: PassengerRevision,
+    epoch: u64,
+}
+
+impl TransferredEntity {
+    fn current(&self) -> bool {
+        let entity = self.entity.get_entity();
+        !entity.is_removed()
+            && entity.passenger_revision() == self.revision
+            && entity.portal_epoch.load(Ordering::Acquire) == self.epoch
+    }
+}
+
+/// A passenger keeps its approved destination even if its seat is lost.
+#[derive(Clone)]
+pub(crate) enum TransferRole {
+    Root,
+    Passenger(Option<TransferredSeat>),
+}
+
+/// Keep forced seats and their order when siblings finish in different turns.
+#[derive(Clone)]
+pub(crate) struct TransferredSeat {
+    vehicle_id: i32,
+    teleport: u64,
+    epoch: u64,
+    order: Arc<[uuid::Uuid]>,
+}
+
+impl TransferredSeat {
+    pub(crate) fn vehicle(&self, world: &World) -> Option<Arc<dyn EntityBase>> {
+        world.get_entity_by_id(self.vehicle_id).filter(|vehicle| {
+            let base = vehicle.get_entity();
+            !base.is_removed() && self.current(base)
+        })
+    }
+
+    pub(crate) fn current(&self, vehicle: &Entity) -> bool {
+        vehicle.entity_id == self.vehicle_id
+            && vehicle.teleport_revision() == self.teleport
+            && vehicle.portal_epoch.load(Ordering::Acquire) == self.epoch
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capture(vehicle: &Entity, order: Arc<[uuid::Uuid]>) -> Self {
+        Self {
+            vehicle_id: vehicle.entity_id,
+            teleport: vehicle.teleport_revision(),
+            epoch: vehicle.portal_epoch.load(Ordering::Acquire),
+            order,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum TransferOrigin<'a> {
-    Direct,
+    Direct {
+        request: u64,
+        // Only a command resumed from the regional queue owns a ticket.
+        ticket: Option<&'a Arc<pumpkin_world::level::FetchTicket>>,
+    },
     Passenger {
+        teleport_revision: u64,
         revision: u64,
         epoch: u64,
         retry: &'a std::cell::Cell<bool>,
+        ticket: Option<&'a Arc<pumpkin_world::level::FetchTicket>>,
     },
     Approved {
+        teleport_revision: u64,
         revision: u64,
         epoch: u64,
-        vehicle: Option<i32>,
+        role: &'a TransferRole,
+        ticket: Option<&'a Arc<pumpkin_world::level::FetchTicket>>,
     },
 }
 
@@ -2169,11 +2261,11 @@ impl Drop for RidingGuard<'_> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PassengerMount {
+enum PassengerMount<'a> {
     Gameplay,
     Automatic,
     Restoration,
-    Transfer(i32),
+    Transfer(&'a [uuid::Uuid]),
 }
 
 #[derive(Clone, Copy)]
@@ -2586,8 +2678,9 @@ pub struct Entity {
     /// Whether `vehicle` is set. Sits with the other flags each tick reads, so an entity without
     /// a vehicle never loads the cache line of the mutex.
     riding: AtomicBool,
-    // Advanced under the vehicle mutex for each new or ended attachment.
+    pub(crate) transfer_pins: AtomicU32,
     transferring_riders: AtomicBool,
+    // Advanced under the vehicle mutex for each new or ended attachment.
     riding_revision: std::sync::atomic::AtomicU64,
     dispatching_exit: AtomicBool,
     /// The entity this entity is attached/leashed to (if any)
@@ -3014,6 +3107,7 @@ impl Entity {
             passengers: std::sync::Mutex::new(Vec::new()),
             tracking_pairing_lock: std::sync::Mutex::new(()),
             vehicle: std::sync::Mutex::new(None),
+            transfer_pins: AtomicU32::new(0),
             transferring_riders: AtomicBool::new(false),
             riding_revision: std::sync::atomic::AtomicU64::new(0),
             dispatching_exit: AtomicBool::new(false),
@@ -3117,6 +3211,14 @@ impl Entity {
 
     pub(crate) fn teleport_revision(&self) -> u64 {
         self.teleport_revision.load(Ordering::Acquire)
+    }
+
+    fn claim_teleport(&self, expected: u64) -> Option<u64> {
+        let request = expected.wrapping_add(1);
+        self.teleport_revision
+            .compare_exchange(expected, request, Ordering::AcqRel, Ordering::Acquire)
+            .ok()?;
+        Some(request)
     }
 
     // Ordinary movement does not supersede a requested teleport.
@@ -5229,6 +5331,7 @@ impl Entity {
                 let entity_id = self.entity_id;
 
                 if let Some(server) = world_clone.server.upgrade() {
+                    let revision = self.invalidate_pending_teleports();
                     let gateway_request =
                         (portal_type == PortalType::EndGateway).then(|| Arc::new(()));
                     portal_processor
@@ -5238,15 +5341,21 @@ impl Entity {
                         let entity = world_clone.get_entity_by_id(entity_id);
                         let Some(entity_arc) = entity.filter(|entity| {
                             entity.can_use_portal()
+                                && entity.get_entity().teleport_revision() == revision
                                 && Arc::ptr_eq(&entity.get_entity().world.load(), &world_clone)
                         }) else {
                             // A suspended pearl also needs completion on an aborted lookup.
                             if let Some(request) = gateway_request {
-                                world_clone.queue_portal_teleport(
-                                    entity_id,
-                                    TeleportCause::EndGateway,
-                                    crate::world::portal::PortalDestination::Gateway(request, None),
-                                );
+                                world_clone
+                                    .queue_portal_teleport(
+                                        entity_id,
+                                        revision,
+                                        TeleportCause::EndGateway,
+                                        crate::world::portal::PortalDestination::Gateway(
+                                            request, None,
+                                        ),
+                                    )
+                                    .await;
                             }
                             return;
                         };
@@ -5266,7 +5375,9 @@ impl Entity {
                                 PortalType::End => TeleportCause::EndPortal,
                                 PortalType::EndGateway => TeleportCause::EndGateway,
                             };
-                            world_clone.queue_portal_teleport(entity_id, cause, transition);
+                            world_clone
+                                .queue_portal_teleport(entity_id, revision, cause, transition)
+                                .await;
                         }
                     });
                 }
@@ -5314,6 +5425,17 @@ impl Entity {
                 .is_some_and(needs_credits)
     }
 
+    fn passenger_teleports(&self) -> PassengerTeleports {
+        Arc::new(
+            self.get_indirect_passengers()
+                .map(|rider| {
+                    let base = rider.get_entity();
+                    (base.entity_id, base.passenger_revision())
+                })
+                .collect(),
+        )
+    }
+
     fn begin_cargo_portal(
         source_world: &Arc<World>,
         entity_arc: &Arc<dyn EntityBase>,
@@ -5323,9 +5445,8 @@ impl Entity {
         let entity = entity_arc.get_entity();
         let cargo = !Arc::ptr_eq(source_world, destination)
             && entity_arc.get_player().is_none()
-            && ((transition.portal_ticket.is_some()
-                && entity.has_passengers()
-                && entity_arc.is_living_or_vehicle())
+            && (entity.is_boat_or_minecart()
+                || (entity.has_passengers() && entity_arc.is_living_or_vehicle())
                 || carries_transfer_cargo(entity_arc.as_ref())
                 || entity
                     .get_indirect_passengers()
@@ -5338,6 +5459,18 @@ impl Entity {
         })
     }
 
+    // Independent moves survive one dismount. A new seat supersedes the
+    // request even when a listener releases that seat before returning.
+    fn independent_ride_current(&self, revision: u64) -> bool {
+        let current = self.riding_revision();
+        current == revision || (current == revision.wrapping_add(1) && !self.has_vehicle())
+    }
+
+    pub(crate) fn command_transfer_current(&self, revision: u64, epoch: u64) -> bool {
+        self.independent_ride_current(revision)
+            && self.portal_epoch.load(Ordering::Acquire) == epoch
+    }
+
     pub(crate) fn transfer_current(&self, revision: u64, epoch: u64) -> bool {
         self.riding_revision() == revision && self.portal_epoch.load(Ordering::Acquire) == epoch
     }
@@ -5347,6 +5480,7 @@ impl Entity {
         carrier: &Arc<dyn EntityBase>,
         cause: TeleportCause,
         transition: crate::world::portal::TeleportTransition,
+        ticket: Option<Arc<pumpkin_world::level::FetchTicket>>,
     ) {
         // Keep ordinary entities on their own teleport paths (e.g. item merging).
         // If unload is undecided, defer before running any observable callbacks.
@@ -5359,10 +5493,12 @@ impl Entity {
                 destination.transfers_open.try_read(),
             ) else {
                 let entity = carrier.get_entity();
-                source.queue_portal_teleport(
+                source.retry_portal_teleport(
                     entity.entity_id,
+                    entity.teleport_revision(),
                     cause,
-                    crate::world::portal::PortalDestination::AwaitAdmission {
+                    crate::world::portal::PortalDestination::Retry {
+                        stage: crate::world::portal::RetryStage::AwaitAdmission,
                         transition,
                         revision: entity.riding_revision(),
                         epoch: entity
@@ -5370,6 +5506,7 @@ impl Entity {
                             .fetch_add(1, Ordering::AcqRel)
                             .wrapping_add(1),
                     },
+                    ticket,
                 );
                 return;
             };
@@ -5378,7 +5515,7 @@ impl Entity {
             }
             Some((from, to))
         };
-        Self::apply_portal_teleport(source, carrier, cause, transition);
+        Self::apply_portal_teleport(source, carrier, cause, transition, ticket);
     }
 
     /// Runs a resolved portal transition synchronously on `source_world`'s tick, like
@@ -5389,12 +5526,18 @@ impl Entity {
         entity_arc: &Arc<dyn EntityBase>,
         cause: TeleportCause,
         transition: TeleportTransition,
+        ticket: Option<Arc<pumpkin_world::level::FetchTicket>>,
     ) {
         let entity = entity_arc.get_entity();
+        let teleport_revision = entity.teleport_revision();
         let epoch = Self::begin_cargo_portal(source_world, entity_arc, &transition);
+        let local = Arc::ptr_eq(source_world, &transition.new_world);
+        let passengers = (epoch.is_some() || (local && entity.has_passengers()))
+            .then(|| entity.passenger_teleports());
         let revision = entity.riding_revision();
         let can_enter = || {
             entity.riding_revision() == revision
+                && entity.teleport_revision() == teleport_revision
                 && epoch.is_none_or(|value| entity.portal_epoch.load(Ordering::Acquire) == value)
                 && entity_arc.can_use_portal()
                 && Arc::ptr_eq(&entity.world.load(), source_world)
@@ -5416,9 +5559,9 @@ impl Entity {
         }
 
         if let Some(player) = entity_arc.get_player()
-            && !Arc::ptr_eq(source_world, dest_world)
+            && !local
         {
-            player.schedule_portal_transfer(transition, cause, revision);
+            player.schedule_portal_transfer(transition, cause, revision, ticket);
             return;
         }
 
@@ -5436,22 +5579,27 @@ impl Entity {
         let (yaw, yaw_delta) = rotation(transition.yaw, old_yaw);
         let (pitch, pitch_delta) = rotation(transition.pitch, old_pitch);
 
-        if let Some(epoch) = epoch {
-            if let Some(position) = entity.teleport_event_destination(transition.position, cause) {
+        if let (Some(epoch), Some(passengers)) = (epoch, &passengers) {
+            if let Some(position) = entity.teleport_event_destination(transition.position, cause)
+                && can_enter()
+            {
                 Self::finish_cargo_portal(
                     source_world,
                     entity_arc,
                     cause,
                     &TeleportTransition {
-                        position,
+                        position: entity_arc.teleport_position(position),
                         yaw,
                         pitch,
                         relative_rotation: false,
                         ..transition
                     },
+                    teleport_revision,
                     revision,
                     epoch,
-                    None,
+                    &TransferRole::Root,
+                    passengers,
+                    ticket.as_ref(),
                 );
             }
             return;
@@ -5470,94 +5618,92 @@ impl Entity {
         if entity_arc.get_player().is_some() {
             return;
         }
-        if matches!(
-            cause,
-            TeleportCause::NetherPortal | TeleportCause::EndPortal | TeleportCause::EndGateway
-        ) {
-            dest_world.place_portal_ticket(
-                transition
-                    .portal_ticket
-                    .unwrap_or_else(|| BlockPos::floored_v(position)),
-            );
-        }
+        Self::place_exit_ticket(&transition, cause, position);
 
         // Vanilla `teleportSameDimension`. A player's riders stay seated and follow it,
         // as vanilla `ServerPlayer.teleport` leaves them be.
-        if Arc::ptr_eq(source_world, dest_world) {
+        if local
+            && let Some(passengers) = passengers
+            && entity.teleport_revision() == teleport_revision.wrapping_add(1)
+        {
             Self::teleport_passengers_with_vehicle(
                 entity,
                 old_pos,
                 position,
-                yaw_delta,
-                pitch_delta,
+                (yaw_delta, pitch_delta),
                 dest_world,
                 cause,
+                &passengers,
             );
         }
     }
 
     /// Resume the approved move without repeating plugin offsets or platform creation.
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn finish_cargo_portal(
         source: &Arc<World>,
         carrier: &Arc<dyn EntityBase>,
         cause: TeleportCause,
         transition: &crate::world::portal::TeleportTransition,
+        teleport_revision: u64,
         revision: u64,
         epoch: u64,
-        vehicle: Option<i32>,
+        role: &TransferRole,
+        passengers: &PassengerTeleports,
+        ticket: Option<&Arc<pumpkin_world::level::FetchTicket>>,
     ) {
         let entity = carrier.get_entity();
-        if entity.portal_epoch.load(Ordering::Acquire) != epoch
-            || entity.riding_revision() != revision
-            || !carrier.can_use_portal()
+        // A passenger follows an approved carrier. Retrying its seat must
+        // not impose portal entry rules that the immediate move never used.
+        if entity.teleport_revision() != teleport_revision
+            || !entity.transfer_current(revision, epoch)
             || !Arc::ptr_eq(&entity.world.load(), source)
-            || !Self::can_teleport(carrier.as_ref(), source, &transition.new_world)
+            || (matches!(role, TransferRole::Root)
+                && (!carrier.can_use_portal()
+                    || !Self::can_teleport(carrier.as_ref(), source, &transition.new_world)))
         {
             return;
         }
-        let target = &transition.new_world;
-        let parent = if let Some(id) = vehicle {
-            let Some(parent) = target.get_entity_by_id(id) else {
-                return;
-            };
-            Some(parent)
-        } else {
-            None
-        };
         let Some(moved) = entity.transfer_to_world(
             source,
             transition,
             cause,
             TransferOrigin::Approved {
+                teleport_revision,
                 revision,
                 epoch,
-                vehicle,
+                role,
+                ticket,
             },
+            passengers,
         ) else {
             return;
         };
-        if let Some(parent) = parent {
+        if let TransferRole::Passenger(Some(seat)) = role
+            && let Some(parent) = seat.vehicle(&transition.new_world)
+        {
             let base = parent.get_entity();
-            let rider = moved.get_entity();
-            let revision = rider.riding_revision();
-            let epoch = rider.portal_epoch.load(Ordering::Acquire);
-            moved.on_started_riding();
-            base.attach_passenger(
-                parent.clone(),
-                moved.clone(),
-                parent.max_passengers(),
-                PassengerMount::Gameplay,
-                None,
-                || rider.transfer_current(revision, epoch),
-            );
-        } else if matches!(
+            base.restore_passenger_link(&parent, &moved.entity, Some(seat), || {
+                moved.current() && seat.current(base)
+            });
+        } else if matches!(role, TransferRole::Root) {
+            Self::place_exit_ticket(transition, cause, transition.position);
+        }
+    }
+
+    fn place_exit_ticket(
+        transition: &TeleportTransition,
+        cause: TeleportCause,
+        position: Vector3<f64>,
+    ) {
+        if matches!(
             cause,
             TeleportCause::NetherPortal | TeleportCause::EndPortal | TeleportCause::EndGateway
         ) {
-            target.place_portal_ticket(
+            transition.new_world.place_portal_ticket(
                 transition
                     .portal_ticket
-                    .unwrap_or_else(|| BlockPos::floored_v(transition.position)),
+                    .unwrap_or_else(|| BlockPos::floored_v(position)),
             );
         }
     }
@@ -5582,11 +5728,12 @@ impl Entity {
         entity: &Self,
         old_position: Vector3<f64>,
         position: Vector3<f64>,
-        yaw_delta: Option<f32>,
-        pitch_delta: Option<f32>,
+        rotation: (Option<f32>, Option<f32>),
         world: &Arc<World>,
         cause: TeleportCause,
+        requests: &PassengerTeleports,
     ) {
+        let (yaw_delta, pitch_delta) = rotation;
         let carrier_current = entity.teleport_ride_guard(cause);
         let passengers = entity.passengers_with_revisions();
         for (passenger, revision) in passengers {
@@ -5594,7 +5741,10 @@ impl Entity {
             if !carrier_current() {
                 return;
             }
-            if passenger_entity.riding_revision() != revision {
+            let Some(original) = requests.get(&passenger_entity.entity_id) else {
+                continue;
+            };
+            if original.riding != revision || passenger_entity.riding_revision() != revision {
                 continue;
             }
             let passenger_old_position = passenger_entity.pos.load();
@@ -5602,10 +5752,16 @@ impl Entity {
             let (yaw, pitch) = Self::teleport_look(passenger.as_ref());
             let yaw = yaw_delta.map(|delta| yaw + delta);
             let pitch = pitch_delta.map(|delta| pitch + delta);
-            let moved = passenger.get_player().map_or_else(
-                || passenger.teleport_with_cause(destination, yaw, pitch, world.clone(), cause),
-                |player| player.teleport_as_passenger(destination, yaw, pitch, world, cause),
-            );
+            // A newer independent request owns this passenger. Release only
+            // the original seat, just as for a veto, without replaying its event.
+            let moved = if passenger_entity.teleport_revision() != original.teleport {
+                None
+            } else {
+                passenger.get_player().map_or_else(
+                    || passenger.teleport_with_cause(destination, yaw, pitch, world.clone(), cause),
+                    |player| player.teleport_as_passenger(destination, yaw, pitch, world, cause),
+                )
+            };
             if !carrier_current() {
                 return;
             }
@@ -5622,15 +5778,18 @@ impl Entity {
                 entity.detach_passenger_if_current(id, None, Some(revision), &carrier_current);
                 continue;
             };
-            if passenger_entity.riding_revision() == revision && passenger.get_player().is_none() {
+            if passenger_entity.riding_revision() == revision
+                && passenger.get_player().is_none()
+                && passenger_entity.teleport_revision() == original.teleport.wrapping_add(1)
+            {
                 Self::teleport_passengers_with_vehicle(
                     passenger_entity,
                     passenger_old_position,
                     passenger_position,
-                    yaw_delta,
-                    pitch_delta,
+                    rotation,
                     world,
                     cause,
+                    requests,
                 );
             }
         }
@@ -7075,9 +7234,27 @@ impl Entity {
         world: &Arc<World>,
         cause: TeleportCause,
     ) -> Option<Vector3<f64>> {
-        let position = self.teleport_event_destination(position, cause)?;
-        self.teleport_and_return(position, yaw, pitch, world, cause)?;
-        Some(position)
+        self.teleport_adjusted(position, yaw, pitch, world, cause, std::convert::identity)
+            .map(|(position, _)| position)
+    }
+
+    fn teleport_adjusted(
+        &self,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        world: &Arc<World>,
+        cause: TeleportCause,
+        adjust: impl FnOnce(Vector3<f64>) -> Vector3<f64>,
+    ) -> Option<(Vector3<f64>, Teleported)> {
+        let source = self.world.load_full();
+        let revision = self.teleport_revision();
+        let passengers = (!Arc::ptr_eq(&source, world)).then(|| self.passenger_teleports());
+        let position = adjust(self.teleport_event_destination(position, cause)?);
+        let transition = TeleportTransition::absolute(world.clone(), position, yaw, pitch);
+        let moved =
+            self.direct_transfer(&source, &transition, cause, revision, passengers.as_ref())?;
+        Some((position, moved))
     }
 
     // A portal computes passenger offsets from the entire original ride.
@@ -7088,23 +7265,26 @@ impl Entity {
             TeleportCause::NetherPortal | TeleportCause::EndPortal | TeleportCause::EndGateway
         );
         let revision = self.riding_revision();
+        let request = self.teleport_revision();
         let ancestors = portal.then(|| {
             self.vehicle_chain()
                 .map(|carrier| {
                     let revision = carrier.get_entity().riding_revision();
-                    (carrier, revision)
+                    let teleport = carrier.get_entity().teleport_revision();
+                    (carrier, revision, teleport)
                 })
                 .collect::<Vec<_>>()
         });
         move || {
             let Some(chain) = &ancestors else {
-                // A dismount allows an independent move, a new seat supersedes it.
-                return self.riding_revision() == revision || !self.has_vehicle();
+                return self.independent_ride_current(revision);
             };
             self.riding_revision() == revision
-                && chain
-                    .iter()
-                    .all(|(carrier, expected)| carrier.get_entity().riding_revision() == *expected)
+                && self.teleport_revision() == request
+                && chain.iter().all(|(carrier, expected, teleport)| {
+                    carrier.get_entity().riding_revision() == *expected
+                        && carrier.get_entity().teleport_revision() == *teleport
+                })
         }
     }
 
@@ -7163,28 +7343,31 @@ impl Entity {
         world: &Arc<World>,
         cause: TeleportCause,
     ) -> Option<Teleported> {
-        let current_world = self.world.load_full();
-        if !Arc::ptr_eq(&current_world, world) {
-            if cause == TeleportCause::Plugin
-                && self.entity_type != &EntityType::PLAYER
-                && current_world
-                    .server
-                    .upgrade()
-                    .is_some_and(|server| server.advanced_config.world.region_tick_scheduler)
-            {
-                return None;
-            }
-            self.invalidate_pending_teleports();
-            let transition = TeleportTransition::absolute(world.clone(), position, yaw, pitch);
-            return self
-                .transfer_to_world(&current_world, &transition, cause, TransferOrigin::Direct)
-                .map(Teleported::ToWorld);
+        let source = self.world.load_full();
+        let transition = TeleportTransition::absolute(world.clone(), position, yaw, pitch);
+        if !Arc::ptr_eq(&source, world) {
+            return self.direct_transfer(
+                &source,
+                &transition,
+                cause,
+                self.teleport_revision(),
+                Some(&self.passenger_teleports()),
+            );
         }
-
+        // Eventless local callers finish entity-specific work synchronously.
         if cause == TeleportCause::Plugin && !world.permits_plugin_teleport(position) {
             return None;
         }
         self.invalidate_pending_teleports();
+        self.teleport_within_world(&transition, cause);
+        Some(Teleported::WithinWorld)
+    }
+
+    fn teleport_within_world(&self, transition: &TeleportTransition, cause: TeleportCause) {
+        let world = &transition.new_world;
+        let position = transition.position;
+        let yaw = transition.yaw;
+        let pitch = transition.pitch;
         if cause == TeleportCause::EndGateway && self.entity_type == &EntityType::ENDER_PEARL {
             self.set_velocity(Vector3::default());
         } else if cause == TeleportCause::NetherPortal {
@@ -7227,7 +7410,6 @@ impl Entity {
         } else {
             world.broadcast_to_chunk(chunk_pos, &packet);
         }
-        Some(Teleported::WithinWorld)
     }
 
     // PositionMoveRotation.calculateAbsolute rotates the incoming motion by old yaw minus new.
@@ -7334,6 +7516,81 @@ impl Entity {
         }
     }
 
+    fn direct_transfer(
+        &self,
+        source: &Arc<World>,
+        transition: &TeleportTransition,
+        cause: TeleportCause,
+        revision: u64,
+        passengers: Option<&PassengerTeleports>,
+    ) -> Option<Teleported> {
+        if !Arc::ptr_eq(&self.world.load(), source) {
+            return None;
+        }
+        if cause == TeleportCause::Plugin {
+            if Arc::ptr_eq(source, &transition.new_world) {
+                if !source.permits_plugin_teleport(transition.position) {
+                    return None;
+                }
+            } else if self.entity_type != &EntityType::PLAYER
+                && source
+                    .server
+                    .upgrade()
+                    .is_some_and(|server| server.advanced_config.world.region_tick_scheduler)
+            {
+                return None;
+            }
+        }
+        // Never invalidate a newer request made inside EntityTeleportEvent.
+        let request = self.claim_teleport(revision)?;
+        self.resume_direct_transfer(source, transition, cause, request, passengers, None)
+    }
+
+    pub(crate) fn resume_direct_transfer(
+        &self,
+        source: &Arc<World>,
+        transition: &TeleportTransition,
+        cause: TeleportCause,
+        request: u64,
+        passengers: Option<&PassengerTeleports>,
+        ticket: Option<&Arc<pumpkin_world::level::FetchTicket>>,
+    ) -> Option<Teleported> {
+        // A command owns the requested region, but a listener can choose another.
+        // Keep the source ride intact until we own the approved destination.
+        if cause == TeleportCause::Command
+            && pumpkin_scheduler::RegionContext::current().is_some()
+            && !transition
+                .new_world
+                .permits_plugin_teleport(transition.position)
+        {
+            source.retry_portal_teleport(
+                self.entity_id,
+                request,
+                cause,
+                crate::world::portal::PortalDestination::Retry {
+                    transition: transition.clone(),
+                    stage: crate::world::portal::RetryStage::Command(passengers.cloned()),
+                    revision: self.riding_revision(),
+                    epoch: self.portal_epoch.load(Ordering::Acquire),
+                },
+                ticket.cloned(),
+            );
+            return None;
+        }
+        if Arc::ptr_eq(source, &transition.new_world) {
+            self.teleport_within_world(transition, cause);
+            return Some(Teleported::WithinWorld);
+        }
+        self.transfer_to_world(
+            source,
+            transition,
+            cause,
+            TransferOrigin::Direct { request, ticket },
+            passengers?,
+        )
+        .map(|moved| Teleported::ToWorld(moved.entity))
+    }
+
     /// Vanilla `Entity.teleportCrossDimension`: clones this non-player entity into `dest_world`
     /// from NBT, marks the old instance removed with `RemovalReason::ChangedDimension`, and
     /// recursively transfers any passengers.
@@ -7343,7 +7600,8 @@ impl Entity {
         transition: &TeleportTransition,
         cause: TeleportCause,
         origin: TransferOrigin<'_>,
-    ) -> Option<Arc<dyn EntityBase>> {
+        passengers: &PassengerTeleports,
+    ) -> Option<TransferredEntity> {
         self.transfer_admitted(
             source_world,
             &transition.new_world,
@@ -7353,6 +7611,7 @@ impl Entity {
             transition.pitch,
             cause,
             origin,
+            passengers,
             &mut rustc_hash::FxHashMap::default(),
         )
     }
@@ -7368,8 +7627,9 @@ impl Entity {
         pitch: Option<f32>,
         cause: TeleportCause,
         origin: TransferOrigin<'_>,
+        passenger_teleports: &PassengerTeleports,
         reservations: &mut rustc_hash::FxHashMap<uuid::Uuid, crate::world::VehicleReservation<'a>>,
-    ) -> Option<Arc<dyn EntityBase>> {
+    ) -> Option<TransferredEntity> {
         if self.is_removed()
             || self.entity_type == &EntityType::PLAYER
             || self.entity_type == &EntityType::ENDER_DRAGON
@@ -7381,20 +7641,55 @@ impl Entity {
 
         let old_arc = source_world.get_entity_by_id(self.entity_id)?;
 
+        let ticket = match origin {
+            TransferOrigin::Direct { ticket, .. }
+            | TransferOrigin::Passenger { ticket, .. }
+            | TransferOrigin::Approved { ticket, .. } => ticket,
+        };
+        let command_epoch = self.portal_epoch.load(Ordering::Acquire);
+        let command_revision = self.riding_revision();
         let retry = || {
             if let TransferOrigin::Passenger { retry, .. } = origin {
                 retry.set(true);
-            } else if let TransferOrigin::Approved {
-                revision,
-                epoch,
-                vehicle,
+            } else if let TransferOrigin::Direct {
+                request,
+                ticket: Some(ticket),
             } = origin
             {
-                source_world.queue_portal_teleport(
+                source_world.retry_portal_teleport(
                     self.entity_id,
+                    request,
                     cause,
-                    crate::world::portal::PortalDestination::RetryCargo {
-                        vehicle,
+                    crate::world::portal::PortalDestination::Retry {
+                        stage: crate::world::portal::RetryStage::Command(Some(
+                            passenger_teleports.clone(),
+                        )),
+                        transition: TeleportTransition {
+                            portal_ticket,
+                            ..TeleportTransition::absolute(dest_world.clone(), position, yaw, pitch)
+                        },
+                        revision: command_revision,
+                        epoch: command_epoch,
+                    },
+                    Some(ticket.clone()),
+                );
+            } else if let TransferOrigin::Approved {
+                teleport_revision,
+                revision,
+                epoch,
+                role,
+                ..
+            } = origin
+            {
+                source_world.retry_portal_teleport(
+                    self.entity_id,
+                    teleport_revision,
+                    cause,
+                    crate::world::portal::PortalDestination::Retry {
+                        stage: crate::world::portal::RetryStage::Cargo {
+                            passengers: passenger_teleports.clone(),
+                            role: role.clone(),
+                        },
                         transition: TeleportTransition {
                             portal_ticket,
                             ..TeleportTransition::absolute(dest_world.clone(), position, yaw, pitch)
@@ -7402,10 +7697,18 @@ impl Entity {
                         revision,
                         epoch,
                     },
+                    ticket.cloned(),
                 );
             }
             None
         };
+        // A listener can redirect the carrier or an individual rider. Resume
+        // the approved destination with its own region before claiming cargo.
+        if !matches!(origin, TransferOrigin::Direct { .. })
+            && !dest_world.permits_plugin_teleport(position)
+        {
+            return retry();
+        }
         // The root holds both guards through all recursive passenger moves.
         // An unload can still fail, so only a closed world cancels the retry.
         let _admission = if matches!(origin, TransferOrigin::Passenger { .. }) {
@@ -7426,12 +7729,16 @@ impl Entity {
         if !matches!(origin, TransferOrigin::Passenger { .. }) {
             let revision = self.riding_revision();
             let epoch = self.portal_epoch.load(Ordering::Acquire);
+            // A replaced seat and its entire subtree stay behind. Their UUIDs
+            // and cargo must not block admission of the original request.
             let passengers: Vec<_> = self
-                .get_indirect_passengers()
-                .filter(|rider| carries_transfer_cargo(rider.as_ref()))
+                .passenger_branches(|rider| {
+                    passenger_teleports.get(&rider.entity_id) == Some(&rider.passenger_revision())
+                })
+                .filter(|rider| rider.get_player().is_none())
                 .collect();
             // A passenger cannot ask its carrier to retry after detachment.
-            // Close idle menus and reserve every cargo UUID before unlinking.
+            // Reserve ordinary riders too, before either world loses the tree.
             for node in std::iter::once(&old_arc).chain(&passengers) {
                 if let Some(horse) = chested_mount(node.as_ref()) {
                     close_mount_menus(source_world, horse);
@@ -7443,42 +7750,82 @@ impl Entity {
             {
                 return None;
             }
-            if !passengers.is_empty() || carries_transfer_cargo(old_arc.as_ref()) {
-                for node in std::iter::once(&old_arc).chain(&passengers) {
-                    let id = node.get_entity().entity_uuid;
-                    let Some(reserve) = dest_world.reserve_vehicle_transfer(id) else {
-                        if dest_world.get_entity_by_uuid(id).is_some() {
-                            return None;
-                        }
-                        return retry();
-                    };
-                    reservations.insert(id, reserve);
-                }
-                if passengers
+            // Direct non-cargo moves historically transfer riders independently
+            // when the destination already has the carrier. A temporary UUID
+            // reservation must instead leave the source tree intact.
+            let reserve_root = !matches!(origin, TransferOrigin::Direct { .. })
+                || ((ticket.is_some()
+                    || self.has_vehicle()
+                    || self.is_boat_or_minecart()
+                    || self.has_passengers())
+                    && dest_world.get_entity_by_uuid(self.entity_uuid).is_none())
+                || carries_transfer_cargo(old_arc.as_ref())
+                || passengers
                     .iter()
-                    .any(|rider| !passenger_cargo_ready(rider.as_ref()))
-                {
+                    .any(|rider| carries_transfer_cargo(rider.as_ref()));
+            for node in reserve_root
+                .then_some(&old_arc)
+                .into_iter()
+                .chain(&passengers)
+            {
+                let id = node.get_entity().entity_uuid;
+                let Some(reserve) = dest_world.reserve_vehicle_transfer(id) else {
+                    if dest_world.get_entity_by_uuid(id).is_some() {
+                        return None;
+                    }
                     return retry();
-                }
+                };
+                reservations.insert(id, reserve);
             }
-            if matches!(origin, TransferOrigin::Direct)
-                && mount.is_some()
+            if passengers.iter().any(|rider| {
+                carries_transfer_cargo(rider.as_ref()) && !passenger_cargo_ready(rider.as_ref())
+            }) {
+                return retry();
+            }
+            if matches!(origin, TransferOrigin::Direct { .. })
+                && carries_transfer_cargo(old_arc.as_ref())
                 && self.has_vehicle()
                 && !passenger_cargo_ready(old_arc.as_ref())
             {
-                return None;
+                return retry();
             }
         }
 
         // Dismount before claiming removal so dismount event handlers still see the entity in
         // `source_world`. If a plugin cancels the dismount, abort the cross-world transfer.
-        if matches!(origin, TransferOrigin::Direct)
+        if let TransferOrigin::Direct { request, .. } = origin
             && let Some(vehicle) = self.get_vehicle()
         {
-            vehicle
-                .get_entity()
-                .remove_passenger_before_teleport(self.entity_id);
-            if self.has_vehicle() {
+            let busy = std::cell::Cell::new(false);
+            vehicle.get_entity().remove_passenger_validated(
+                self.entity_id,
+                PassengerRemoval::Teleport,
+                Some(command_revision),
+                &|| {
+                    if self.teleport_revision() != request
+                        || !self.transfer_current(command_revision, command_epoch)
+                    {
+                        return false;
+                    }
+                    // Saving cargo reads the vehicle link. Check after both
+                    // exit events, under the commit lock but before locking the link.
+                    if carries_transfer_cargo(old_arc.as_ref())
+                        && !passenger_cargo_ready(old_arc.as_ref())
+                    {
+                        busy.set(true);
+                        return false;
+                    }
+                    true
+                },
+                || self.teleport_revision() == request,
+            );
+            if busy.get() {
+                return retry();
+            }
+            if self.has_vehicle()
+                || self.teleport_revision() != request
+                || !self.command_transfer_current(command_revision, command_epoch)
+            {
                 return None;
             }
         }
@@ -7532,16 +7879,41 @@ impl Entity {
         } else {
             None
         };
-        if self.has_vehicle()
-            || matches!(origin, TransferOrigin::Passenger { revision, epoch, .. } | TransferOrigin::Approved { revision, epoch, .. } if !self.transfer_current(revision, epoch))
-            || !source_world.claim_dimension_transfer(self)
-        {
+        let current = match origin {
+            TransferOrigin::Direct { request, .. } => {
+                self.teleport_revision() == request
+                    && self.command_transfer_current(command_revision, command_epoch)
+            }
+            TransferOrigin::Passenger {
+                teleport_revision,
+                revision,
+                epoch,
+                ..
+            }
+            | TransferOrigin::Approved {
+                teleport_revision,
+                revision,
+                epoch,
+                ..
+            } => {
+                self.teleport_revision() == teleport_revision
+                    && self.transfer_current(revision, epoch)
+            }
+        };
+        if !current || self.has_vehicle() || !source_world.claim_dimension_transfer(self) {
             return None;
         }
         self.removed.store(true, Ordering::Release);
         if let Some(cargo) = cargo {
             cargo.retire();
         }
+        let riders = self.passengers_with_revisions();
+        // Keep detached riders registered until their move completes or the
+        // queue takes over the pin, including during sibling callbacks.
+        let _pins: Vec<_> = riders
+            .iter()
+            .map(|(rider, _)| crate::world::TransferPin::new(rider))
+            .collect();
         drop(commit);
         drop(inventory);
 
@@ -7551,17 +7923,22 @@ impl Entity {
         let yaw_delta = yaw.map(|y| y - self.yaw.load());
         let pitch_delta = pitch.map(|p| p - self.pitch.load());
 
-        let detached: Vec<_> = self
-            .passengers_with_revisions()
+        let detached: Vec<_> = riders
             .into_iter()
             .filter_map(|(passenger, revision)| {
+                // Release every current seat on the departing carrier, but
+                // only transfer the attachment that preceded the callbacks.
+                let teleport_revision = passenger_teleports
+                    .get(&passenger.get_entity().entity_id)
+                    .filter(|original| original.riding == revision)
+                    .map(|original| original.teleport);
                 let (revision, origin) = self.detach_passenger_if_current(
                     passenger.get_entity().entity_id,
                     None,
                     Some(revision),
                     &|| true,
                 )?;
-                Some((passenger, revision, origin))
+                Some((passenger, revision, origin, teleport_revision?))
             })
             .collect();
 
@@ -7621,11 +7998,17 @@ impl Entity {
         // Transfer non-player passengers recursively before spawning the new vehicle so they can
         // re-mount immediately. Defer player passengers until `new_entity` exists in `dest_world`
         // so they can re-mount once `Player::teleport_world` finishes.
+        let order: Arc<[uuid::Uuid]> = detached
+            .iter()
+            .map(|(rider, ..)| rider.get_entity().entity_uuid)
+            .collect();
         let mut new_passengers = Vec::with_capacity(detached.len());
         let mut player_passengers = Vec::new();
         let mut deferred = Vec::new();
-        for (passenger, revision, origin) in detached {
-            if passenger.get_entity().riding_revision() != revision {
+        for (passenger, revision, origin, teleport_revision) in detached {
+            if passenger.get_entity().teleport_revision() != teleport_revision
+                || passenger.get_entity().riding_revision() != revision
+            {
                 continue;
             }
             let passenger_entity = passenger.get_entity();
@@ -7656,6 +8039,10 @@ impl Entity {
                 let Some(exit) = passenger_entity.fire_teleport_event(passenger_position) else {
                     continue;
                 };
+                if passenger_entity.teleport_revision() != teleport_revision {
+                    continue;
+                }
+                let exit = passenger.teleport_position(exit);
                 let retry = std::cell::Cell::new(false);
                 if let Some(new_passenger) = passenger_entity.transfer_admitted(
                     source_world,
@@ -7666,10 +8053,13 @@ impl Entity {
                     passenger_pitch,
                     cause,
                     TransferOrigin::Passenger {
+                        teleport_revision,
                         revision,
                         epoch,
                         retry: &retry,
+                        ticket,
                     },
+                    passenger_teleports,
                     reservations,
                 ) {
                     new_passengers.push(new_passenger);
@@ -7681,7 +8071,13 @@ impl Entity {
                         passenger_pitch,
                     );
                     transition.portal_ticket = portal_ticket;
-                    deferred.push((passenger_entity.entity_id, transition, revision, epoch));
+                    deferred.push((
+                        passenger_entity.entity_id,
+                        transition,
+                        revision,
+                        epoch,
+                        teleport_revision,
+                    ));
                 }
             }
         }
@@ -7708,47 +8104,71 @@ impl Entity {
                 None => new_entity.init_data_tracker(),
             }
             for passenger in &new_passengers {
-                new_base.add_passenger_silently(new_entity.clone(), passenger.clone());
+                new_base.restore_passenger_link(&new_entity, &passenger.entity, None, || {
+                    passenger.current()
+                });
             }
+            let revision = new_base.passenger_revision();
+            let epoch = new_base.portal_epoch.load(Ordering::Acquire);
             if reservation.map_or_else(
                 || dest_world.add_entity_silent(new_entity.clone()),
                 |reservation| reservation.publish(&new_entity),
             ) {
-                return Some(new_entity);
+                return Some(TransferredEntity {
+                    entity: new_entity,
+                    revision,
+                    epoch,
+                });
             }
             // The passengers registered independently. Undo only links
             // still owned by this rejected carrier before its Arc drops.
             for passenger in new_passengers {
-                let id = passenger.get_entity().entity_id;
+                let id = passenger.entity.get_entity().entity_id;
                 if new_base.has_passenger(id) {
                     new_base.remove_passenger_sync(id);
                 }
             }
             None
         });
+        // Direct callers run the hook themselves. Recursive and resumed
+        // passengers must finish it before their parent restores the seat:
+        // merging with a nearby item can consume the replacement.
+        if !matches!(origin, TransferOrigin::Direct { .. })
+            && let Some(moved) = &transferred
+        {
+            old_arc.on_teleported(dest_world, Teleported::ToWorld(moved.entity.clone()));
+        }
         // Even when recreation fails, the unmounted fallback must belong to
         // the detached session and must not supersede a newer teleport.
-        let vehicle_id = transferred
-            .as_ref()
-            .map(|vehicle| vehicle.get_entity().entity_id);
-        if let Some(id) = vehicle_id {
-            for (passenger, transition, revision, epoch) in deferred {
-                source_world.queue_portal_teleport(
-                    passenger,
-                    cause,
-                    crate::world::portal::PortalDestination::RetryCargo {
-                        vehicle: Some(id),
-                        transition,
-                        revision,
-                        epoch,
+        // Use the state captured before publication, not the state after
+        // callbacks or a delayed player arrival may have moved the carrier.
+        let seat = transferred.as_ref().map(|vehicle| TransferredSeat {
+            vehicle_id: vehicle.entity.get_entity().entity_id,
+            teleport: vehicle.revision.teleport,
+            epoch: vehicle.epoch,
+            order,
+        });
+        for (passenger, transition, revision, epoch, teleport_revision) in deferred {
+            source_world.retry_portal_teleport(
+                passenger,
+                teleport_revision,
+                cause,
+                crate::world::portal::PortalDestination::Retry {
+                    stage: crate::world::portal::RetryStage::Cargo {
+                        passengers: passenger_teleports.clone(),
+                        role: TransferRole::Passenger(seat.clone()),
                     },
-                );
-            }
+                    transition,
+                    revision,
+                    epoch,
+                },
+                ticket.cloned(),
+            );
         }
         for (passenger, destination, origin) in player_passengers {
             if let Some(player) = passenger.get_player()
                 && let Some(transfer) =
-                    player.transfer_with_vehicle(destination, cause, vehicle_id, origin)
+                    player.transfer_with_vehicle(destination, cause, seat.clone(), origin)
             {
                 player.spawn_task(transfer);
             }
@@ -8733,10 +9153,22 @@ impl Entity {
     /// Depth-first seat order, excluding the carrier. Release each list before
     /// visiting its children, which can belong to a different tick island.
     pub fn get_indirect_passengers(&self) -> impl Iterator<Item = Arc<dyn EntityBase>> + use<> {
+        self.passenger_branches(|_| true)
+    }
+
+    fn passenger_branches<F: Fn(&Entity) -> bool>(
+        &self,
+        include: F,
+    ) -> impl Iterator<Item = Arc<dyn EntityBase>> + use<F> {
         let mut pending = self.passenger_snapshot();
         pending.reverse();
         std::iter::from_fn(move || {
-            let rider = pending.pop()?;
+            let rider = loop {
+                let next = pending.pop()?;
+                if include(next.get_entity()) {
+                    break next;
+                }
+            };
             pending.extend(
                 rider
                     .get_entity()
@@ -8809,6 +9241,13 @@ impl Entity {
             let _ = vehicle.get_entity().remove_passenger(self.entity_id);
         }
         !self.has_vehicle()
+    }
+
+    pub(crate) fn passenger_revision(&self) -> PassengerRevision {
+        PassengerRevision {
+            riding: self.riding_revision(),
+            teleport: self.teleport_revision(),
+        }
     }
 
     pub(crate) fn riding_revision(&self) -> u64 {
@@ -8993,21 +9432,29 @@ impl Entity {
         vehicle: Arc<dyn EntityBase>,
         player: &Arc<Player>,
         teleport_id: i32,
-        revision: u64,
+        revision: PassengerRevision,
+        seat: &TransferredSeat,
     ) {
         let current = || {
-            player.get_entity().riding_revision() == revision
+            seat.current(self)
+                && player.get_entity().passenger_revision() == revision
                 && player.position_teleport_id.load(Ordering::Acquire) == teleport_id
         };
-        if !current() || !self.could_accept_passenger() {
+        // A forced group may exceed the normal seat count, but a new
+        // occupant at the destination still consumes one of those seats.
+        let capacity = vehicle.max_passengers().max(seat.order.len());
+        if !current()
+            || !self.could_accept_passenger()
+            || !self.has_open_seat(player.as_ref(), capacity)
+        {
             return;
         }
         player.on_started_riding();
         self.attach_passenger(
             vehicle,
             player.clone(),
-            usize::MAX,
-            PassengerMount::Transfer(teleport_id),
+            capacity,
+            PassengerMount::Transfer(&seat.order),
             None,
             current,
         );
@@ -9139,7 +9586,7 @@ impl Entity {
         vehicle: Arc<dyn EntityBase>,
         passenger: Arc<dyn EntityBase>,
         capacity: usize,
-        mount: PassengerMount,
+        mount: PassengerMount<'_>,
         switch: Option<(&Self, u64)>,
         still_eligible: impl Fn() -> bool,
     ) -> bool {
@@ -9266,7 +9713,7 @@ impl Entity {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if passenger_entity.is_removed()
             || !Arc::ptr_eq(&world, &passenger_entity.world.load())
-            || matches!(mount, PassengerMount::Transfer(id) if passenger.get_player().is_none_or(|player| player.position_teleport_id.load(Ordering::Acquire) != id))
+            || (matches!(mount, PassengerMount::Transfer(_)) && !still_eligible())
             || (mount == PassengerMount::Restoration
                 && !passenger
                     .get_player()
@@ -9345,16 +9792,11 @@ impl Entity {
             .bedrock_flags
             .fetch_or(1i64 << entity_data_flag::RIDING, Ordering::Relaxed);
         let first_passenger = passengers.is_empty();
-        // A player takes the first seat when a non-player occupies it.
-        let displaced_driver = passengers
-            .first()
-            .filter(|first| passenger.get_player().is_some() && first.get_player().is_none())
-            .map(|first| first.get_entity().entity_id);
-        if displaced_driver.is_some() {
-            passengers.insert(0, passenger.clone());
-        } else {
-            passengers.push(passenger.clone());
-        }
+        let order: &[uuid::Uuid] = match mount {
+            PassengerMount::Transfer(order) => order,
+            _ => &[],
+        };
+        let displaced_driver = Self::insert_passenger(&mut passengers, &passenger, order);
         let riding_revision = passenger_entity
             .riding_revision
             .fetch_add(1, Ordering::Release)
@@ -9404,6 +9846,38 @@ impl Entity {
         )
     }
 
+    fn insert_passenger(
+        passengers: &mut Vec<Arc<dyn EntityBase>>,
+        passenger: &Arc<dyn EntityBase>,
+        order: &[uuid::Uuid],
+    ) -> Option<i32> {
+        // Restore the original order across player and mob arrivals. A
+        // newcomer has no place in that order, so normal driver priority applies.
+        let passenger_entity = passenger.get_entity();
+        let insert_at = if passenger.get_player().is_some()
+            && passengers.first().is_some_and(|first| {
+                first.get_player().is_none() && !order.contains(&first.get_entity().entity_uuid)
+            }) {
+            0
+        } else if let Some(index) = order
+            .iter()
+            .position(|id| *id == passenger_entity.entity_uuid)
+        {
+            passengers
+                .iter()
+                .position(|other| order[index + 1..].contains(&other.get_entity().entity_uuid))
+                .unwrap_or(passengers.len())
+        } else {
+            passengers.len()
+        };
+        let displaced_driver = passengers
+            .first()
+            .filter(|_| insert_at == 0)
+            .map(|first| first.get_entity().entity_id);
+        passengers.insert(insert_at, passenger.clone());
+        displaced_driver
+    }
+
     /// Complete the mount before publishing its passenger list. Callbacks may replace the link.
     fn finish_passenger_mount(
         &self,
@@ -9411,7 +9885,7 @@ impl Entity {
         passenger: &dyn EntityBase,
         world: &Arc<World>,
         committed: CommittedPassengerMount,
-        mount: PassengerMount,
+        mount: PassengerMount<'_>,
     ) -> bool {
         let CommittedPassengerMount {
             revision,
@@ -9484,6 +9958,16 @@ impl Entity {
         if !still_boarded() {
             return false;
         }
+        self.publish_passenger_mount(world, passenger, displaced_driver) && still_boarded()
+    }
+
+    fn publish_passenger_mount(
+        &self,
+        world: &World,
+        passenger: &dyn EntityBase,
+        displaced_driver: Option<i32>,
+    ) -> bool {
+        let rider = passenger.get_entity();
         let passenger_ids: Vec<_> = self
             .passengers
             .lock()
@@ -9504,7 +9988,7 @@ impl Entity {
             &[Some(be_link), changed_role],
             None,
         );
-        still_boarded()
+        true
     }
 
     fn java_rider_placement_baseline(player: &Player) -> (Vector3<f64>, i32) {
@@ -9727,16 +10211,29 @@ impl Entity {
         vehicle: Arc<dyn EntityBase>,
         passenger: Arc<dyn EntityBase>,
     ) {
-        if !self.could_accept_passenger() {
+        self.restore_passenger_link(&vehicle, &passenger, None, || true);
+    }
+
+    fn restore_passenger_link(
+        &self,
+        vehicle: &Arc<dyn EntityBase>,
+        passenger: &Arc<dyn EntityBase>,
+        seat: Option<&TransferredSeat>,
+        current: impl Fn() -> bool,
+    ) {
+        if !current() || !self.could_accept_passenger() {
             return;
         }
+        let rider = passenger.get_entity();
+        let capacity = seat.map_or(usize::MAX, |seat| {
+            vehicle.max_passengers().max(seat.order.len())
+        });
         passenger.on_started_riding();
         let world = self.world.load_full();
-        let _riding_links = world
+        let riding_links = world
             .riding_link_commits
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let rider = passenger.get_entity();
         if !self.can_link_rider(&world, vehicle.as_ref(), rider) {
             return;
         }
@@ -9749,6 +10246,8 @@ impl Entity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.is_removed()
+            || passengers.len() >= capacity
+            || !current()
             || rider.is_removed()
             || !Arc::ptr_eq(&world, &rider.world.load())
             || passenger.get_player().is_some_and(Player::leaving_world)
@@ -9757,7 +10256,7 @@ impl Entity {
             return;
         }
         rider.riding.store(true, Ordering::Release);
-        *rider_vehicle = Some(Arc::downgrade(&vehicle));
+        *rider_vehicle = Some(Arc::downgrade(vehicle));
         if let Some(player) = passenger.get_player() {
             player.clear_pending_vehicle();
         }
@@ -9765,15 +10264,22 @@ impl Entity {
         rider
             .bedrock_flags
             .fetch_or(1i64 << entity_data_flag::RIDING, Relaxed);
-        rider.riding_revision.fetch_add(1, Ordering::Release);
-        if passenger.get_player().is_some()
-            && passengers
-                .first()
-                .is_some_and(|first| first.get_player().is_none())
-        {
-            passengers.insert(0, passenger.clone());
-        } else {
-            passengers.push(passenger.clone());
+        let committed = rider
+            .riding_revision
+            .fetch_add(1, Ordering::Release)
+            .wrapping_add(1);
+        let order: &[uuid::Uuid] = seat.map_or(&[], |seat| &seat.order);
+        let displaced = Self::insert_passenger(&mut passengers, passenger, order);
+        drop(rider_vehicle);
+        drop(passengers);
+        drop(riding_links);
+        // Deferred riders join an already published vehicle. Notify its
+        // viewers without firing gameplay events for a new mount.
+        if seat.is_some() {
+            rider.send_bedrock_riding_flags(passenger.as_ref(), committed);
+            if rider.riding_revision() == committed && !self.is_removed() && !rider.is_removed() {
+                self.publish_passenger_mount(&world, passenger.as_ref(), displaced);
+            }
         }
     }
 
@@ -9811,6 +10317,17 @@ impl Entity {
                 .and_then(|player| player.client.java())
         {
             client.record_vehicle_ride_end(revision, position);
+        }
+    }
+
+    /// Cut only edges incident on a rejected saved instance. Its children
+    /// can still enter the world with their own passenger trees.
+    pub(crate) fn unlink_rejected_load(&self) {
+        if let Some(parent) = self.get_vehicle() {
+            parent.get_entity().detach_passenger(self.entity_id, None);
+        }
+        for child in self.passenger_snapshot() {
+            self.detach_passenger(child.get_entity().entity_id, None);
         }
     }
 
@@ -12735,6 +13252,81 @@ mod cross_dimension_teleport_tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn teleport_during_end_platform_construction_supersedes_the_crossing() -> TestResult {
+        use crate::entity::{EntityBase, ai::test_support};
+        use crate::plugin::{
+            BoxFuture, EventPriority, EventRwHandler, block::block_break::BlockBreakEvent,
+        };
+        use crate::server::Server;
+        use pumpkin_data::Block;
+        use pumpkin_util::math::position::BlockPos;
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+        struct Redirect {
+            traveler: Arc<dyn EntityBase>,
+            trigger: BlockPos,
+            target: Vector3<f64>,
+        }
+
+        impl EventRwHandler<BlockBreakEvent> for Redirect {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut BlockBreakEvent,
+            ) -> BoxFuture<'a, ()> {
+                if event.block_position == self.trigger {
+                    event.drop = false;
+                    let entity = self.traveler.get_entity();
+                    entity.teleport(self.target, None, None, &entity.world.load_full());
+                }
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let end = server.create_world("end".into(), Dimension::THE_END);
+        let spawn = BlockPos::new(100, 50, 0);
+        for pos in [spawn, spawn.add(0, 0, -2)] {
+            let chunk = pos.chunk_position();
+            end.level
+                .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        }
+        end.set_block_state(
+            &spawn.down(),
+            Block::STONE.default_state.id,
+            BlockFlags::empty(),
+        );
+        let id = Uuid::new_v4();
+        let cow = from_type(&EntityType::COW, Vector3::new(0.5, 64.0, 0.5), &source, id);
+        assert!(source.add_entity_silent(cow.clone()));
+        let target = Vector3::new(5.5, 64.0, 0.5);
+        server.plugin_manager.register_blocking(
+            Arc::new(Redirect {
+                traveler: cow.clone(),
+                trigger: spawn.down(),
+                target,
+            }),
+            EventPriority::Normal,
+            None,
+        );
+
+        Entity::complete_portal_teleport(
+            &source,
+            &cow,
+            TeleportCause::EndPortal,
+            TeleportTransition::absolute(end.clone(), spawn.to_f64(), None, None),
+            None,
+        );
+        assert_eq!(cow.get_entity().pos.load(), target);
+        assert!(source.get_entity_by_uuid(id).is_some());
+        assert!(end.get_entity_by_uuid(id).is_none());
+        server.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn teleport_moves_non_player_entity_across_worlds() -> TestResult {
         let overworld_dir = tempfile::tempdir()?;
@@ -12898,6 +13490,7 @@ mod cross_dimension_teleport_tests {
                 missing_respawn_block: false,
                 portal_ticket: None,
             },
+            None,
         );
 
         assert_eq!(vehicle.get_entity().pos.load(), dest);
@@ -12979,6 +13572,7 @@ mod cross_dimension_teleport_tests {
                 &cow,
                 TeleportCause::NetherPortal,
                 transition,
+                None,
             );
         };
 

@@ -2796,7 +2796,9 @@ async fn boat_vehicle_visits_an_accepted_bent_path_in_the_first_effect_pass() ->
 
     queue_vehicle_position(&rider, corner, 0.0)?;
     queue_vehicle_position(&rider, destination, 0.0)?;
-    World::process_player_packets(&world.players.load());
+    world
+        .process_player_packets(&world.server.upgrade().ok_or("missing server")?)
+        .await?;
     assert_eq!(entity.pos.load(), destination);
     assert_eq!(world.get_block(&pad), &Block::LILY_PAD);
     assert_eq!(entity.get_frozen_ticks(), 0);
@@ -3285,7 +3287,9 @@ async fn a_player_boarding_an_occupied_boat_takes_the_controls() -> TestResult {
     );
     let destination = CENTER.add_raw(0.1, 0.0, 0.0);
     queue_vehicle_position(&driver, destination, 0.0)?;
-    World::process_player_packets(&world.players.load());
+    world
+        .process_player_packets(&world.server.upgrade().ok_or("missing server")?)
+        .await?;
     assert_eq!(hull.pos.load(), destination);
 
     hull.remove_passenger(pig_id);
@@ -3409,13 +3413,12 @@ fn load_saved_vehicle(
     let mut record = pumpkin_nbt::compound::NbtCompound::new();
     vehicle.write_nbt(&mut record);
     let pos = vehicle.chunk_pos.load();
-    let chunk = Arc::new(pumpkin_world::chunk::ChunkEntityData {
-        x: pos.x,
-        z: pos.y,
-        data: Mutex::new(vec![record]),
-        live: AtomicBool::new(false),
-        dirty: AtomicBool::new(false),
-    });
+    world.level.spawn_entity_generation(pos);
+    let chunk = world
+        .level
+        .get_entity_chunk_sync(&pos)
+        .ok_or("missing vehicle chunk")?;
+    *chunk.data.lock().unwrap_or_else(PoisonError::into_inner) = vec![record];
     world
         .activate_entity_chunk(&chunk)
         .ok_or_else(|| "Expected first load".into())
@@ -3886,7 +3889,8 @@ async fn transfer_with_cart(bedrock: bool, superseded: bool) -> TestResult {
             .ok_or("Missing destination tracker")?;
         tracker.add_pairing(&player);
     }
-    nether.drain_pending_portal_teleports();
+    nether.maintain_regions().await?;
+    nether.drain_pending_portal_teleports().await?;
     if let Some(mut packets) = bedrock_peer {
         assert_eq!(
             super::vehicle_tests::bedrock_links(&mut packets, transferred.get_entity().entity_id)?,
@@ -3980,7 +3984,13 @@ async fn teleport_before_pairing_discards_the_saved_vehicle() -> TestResult {
     let rider = player.get_entity();
     let original = Entity::new(world.clone(), CENTER, &EntityType::MINECART);
     read_saved_attachment(&player, &original);
-    player.send_initial_teleport(CENTER, 0.0, 0.0);
+    player.send_initial_teleport(
+        CENTER,
+        0.0,
+        0.0,
+        player.get_entity().teleport_revision(),
+        player.chunk_send_epoch.load(Ordering::Acquire),
+    );
     let loaded = load_saved_vehicle(&world, &original)?;
     let [vehicle] = loaded.as_slice() else {
         return Err("Missing saved vehicle".into());
@@ -7433,7 +7443,7 @@ async fn bedrock_boat_placement_uses_the_selected_hotbar_slot() -> TestResult {
 
     let mut packet = bedrock_use_item_transaction(2, &boat, 1);
     packet.legacy_request_id = pumpkin_protocol::codec::var_int::VarInt(-5);
-    client.handle_inventory_action(&player, packet);
+    client.handle_inventory_action(&player, packet, &mut crate::world::PacketRegions::default());
     assert_eq!(bedrock_boat_legacy_responses(&mut packets)?, [(-5, 0)]);
     assert_eq!(boat_placement_actors(&world).len(), 1);
     assert!(player.inventory().held_item().is_empty());
@@ -7555,7 +7565,11 @@ async fn bedrock_boat_block_click_debits_the_original_slot() -> TestResult {
             old_item: NetworkItemDescriptor::from(stack),
             new_item: NetworkItemDescriptor::from(ItemStack::EMPTY),
         });
-        client.handle_inventory_action(&player, packet);
+        client.handle_inventory_action(
+            &player,
+            packet,
+            &mut crate::world::PacketRegions::default(),
+        );
         Ok::<_, Box<dyn std::error::Error>>(())
     };
     predicted_deposit(0, &first, -1)?;
@@ -7648,11 +7662,11 @@ async fn bedrock_offhand_brush_uses_the_selected_hand() -> TestResult {
         if let TransactionData::UseItem(data) = &mut packet.transaction_data {
             data.hand = HandSlot::Offhand;
         }
-        player
-            .client
-            .bedrock()
-            .unwrap()
-            .handle_inventory_action(&player, packet);
+        player.client.bedrock().unwrap().handle_inventory_action(
+            &player,
+            packet,
+            &mut crate::world::PacketRegions::default(),
+        );
         assert_eq!(
             *player.living_entity.active_hand.lock().unwrap(),
             Some(pumpkin_util::Hand::Left)
@@ -7712,7 +7726,7 @@ async fn bedrock_boat_in_main_hand_preserves_offhand_block_and_item_actions() ->
         || LeverLikeProperties::from_state_id(world.get_block_state_id(&position)).powered;
     let client = player.client.bedrock().ok_or("Bedrock player")?;
     assert!(!powered());
-    client.handle_inventory_action(&player, packet);
+    client.handle_inventory_action(&player, packet, &mut crate::world::PacketRegions::default());
     assert!(powered());
     assert_eq!(player.inventory().held_item().uid, boat.uid);
 
@@ -7725,7 +7739,7 @@ async fn bedrock_boat_in_main_hand_preserves_offhand_block_and_item_actions() ->
     if let TransactionData::UseItem(data) = &mut packet.transaction_data {
         data.hand = HandSlot::Offhand;
     }
-    client.handle_inventory_action(&player, packet);
+    client.handle_inventory_action(&player, packet, &mut crate::world::PacketRegions::default());
     assert_eq!(player.inventory().held_item().uid, boat.uid);
     assert!(
         player
@@ -7760,7 +7774,11 @@ async fn bedrock_boat_in_main_hand_preserves_offhand_block_and_item_actions() ->
         data.hand = HandSlot::Offhand;
         data.item_in_hand_network_id = Some(rocket.uid);
     }
-    client.handle_inventory_action(&player, deposit);
+    client.handle_inventory_action(
+        &player,
+        deposit,
+        &mut crate::world::PacketRegions::default(),
+    );
     assert_eq!(player.inventory().held_item().uid, boat.uid);
     assert!(player.inventory().get_slot(2).is_empty());
     assert!(
@@ -7964,7 +7982,11 @@ async fn bedrock_campfire_debits_before_statistics_and_rejects_stale_food() -> T
             data.client_prediction = 1;
             data.item_in_hand_network_id = Some(stack.uid);
         }
-        client.handle_inventory_action(&player, packet);
+        client.handle_inventory_action(
+            &player,
+            packet,
+            &mut crate::world::PacketRegions::default(),
+        );
     };
     let food = ItemStack::new(2, &Item::BEEF);
     player.inventory().set_held_item(food.clone());
@@ -8030,7 +8052,11 @@ async fn bedrock_boat_pot_uses_the_live_hand_and_leaves_canonical_air() -> TestR
         if let TransactionData::UseItem(data) = &mut packet.transaction_data {
             data.item_in_hand_network_id = Some(id);
         }
-        client.handle_inventory_action(&player, packet);
+        client.handle_inventory_action(
+            &player,
+            packet,
+            &mut crate::world::PacketRegions::default(),
+        );
     };
     deposit(earlier.uid);
     assert!(pot.get_item().is_none_or(|item| item.is_empty()));
@@ -8056,7 +8082,7 @@ async fn bedrock_boat_pot_uses_the_live_hand_and_leaves_canonical_air() -> TestR
     if let TransactionData::UseItem(data) = &mut packet.transaction_data {
         data.block_position = lever;
     }
-    client.handle_inventory_action(&player, packet);
+    client.handle_inventory_action(&player, packet, &mut crate::world::PacketRegions::default());
     assert!(LeverLikeProperties::from_state_id(world.get_block_state_id(&lever)).powered);
     client.clear_player();
     client.close().await;
@@ -8176,7 +8202,11 @@ fn bedrock_boat_interaction(
     action: i32,
 ) -> TestResult {
     let client = player.client.bedrock().ok_or("Bedrock player")?;
-    client.handle_inventory_action(player, bedrock_use_item_transaction(slot, stack, action));
+    client.handle_inventory_action(
+        player,
+        bedrock_use_item_transaction(slot, stack, action),
+        &mut crate::world::PacketRegions::default(),
+    );
     Ok(())
 }
 
@@ -9198,7 +9228,11 @@ async fn vehicle_spectator_block_use_observes_the_veto_and_current_mode() -> Tes
         if let TransactionData::UseItem(data) = &mut packet.transaction_data {
             data.block_position = chest_pos;
         }
-        bedrock_client.handle_inventory_action(&bedrock, packet);
+        bedrock_client.handle_inventory_action(
+            &bedrock,
+            packet,
+            &mut crate::world::PacketRegions::default(),
+        );
     };
     let window_type = || {
         bedrock
@@ -9324,7 +9358,11 @@ async fn bedrock_boat_offhand_firework_commits_before_spawn_observers() -> TestR
         };
         data.hand = HandSlot::Offhand;
         data.item_in_hand_network_id = Some(rocket.uid);
-        client.handle_inventory_action(&player, packet);
+        client.handle_inventory_action(
+            &player,
+            packet,
+            &mut crate::world::PacketRegions::default(),
+        );
         Ok(())
     };
     player.start_cooldown(GROUP.to_owned(), 20);
@@ -9598,12 +9636,41 @@ async fn delayed_vehicle_transfer_yields_to_a_source_world_teleport() -> TestRes
     let [cart] = loaded.as_slice() else {
         return Err("Missing destination cart".into());
     };
+    // A dismount callback can queue a teleport before the carrier creates its future.
+    let stale = crate::entity::player::VehicleTransfer::capture(
+        &player,
+        &world,
+        player.get_entity().riding_revision(),
+    );
+    let newer = player.get_entity().invalidate_pending_teleports();
+    assert!(
+        player
+            .transfer_with_vehicle(
+                super::portal::TeleportTransition::absolute(
+                    nether.clone(),
+                    destination,
+                    None,
+                    None
+                ),
+                TeleportCause::Unknown,
+                Some(crate::entity::TransferredSeat::capture(
+                    cart.get_entity(),
+                    Arc::default()
+                )),
+                stale,
+            )
+            .is_none()
+    );
+    assert_eq!(player.get_entity().teleport_revision(), newer);
     // Hold the same future that the carrier hands to the client's task queue.
     let transfer = player
         .transfer_with_vehicle(
             super::portal::TeleportTransition::absolute(nether.clone(), destination, None, None),
             TeleportCause::Unknown,
-            Some(cart.get_entity().entity_id),
+            Some(crate::entity::TransferredSeat::capture(
+                cart.get_entity(),
+                Arc::default(),
+            )),
             crate::entity::player::VehicleTransfer::capture(
                 &player,
                 &world,
@@ -9836,7 +9903,10 @@ async fn bedrock_vehicle_arrival_respects_a_dimension_listener_teleport() -> Tes
         .transfer_with_vehicle(
             super::portal::TeleportTransition::absolute(nether.clone(), CENTER, None, None),
             TeleportCause::Unknown,
-            Some(123),
+            Some(crate::entity::TransferredSeat::capture(
+                &Entity::new(nether.clone(), CENTER, &EntityType::MINECART),
+                Arc::default(),
+            )),
             crate::entity::player::VehicleTransfer::capture(
                 &player,
                 &world,
@@ -10324,6 +10394,7 @@ async fn java_vehicle_interaction_uses_live_reach_and_target_block() -> TestResu
                 sneaking: false,
             },
             &server,
+            &mut crate::world::PacketRegions::default(),
         );
     assert!(hull.has_passenger(player.entity_id()));
     assert!(player.get_entity().stop_riding());
@@ -12495,7 +12566,11 @@ impl DeparturePath {
                 }
                 data.block_position = rail;
                 data.item_in_hand_network_id = Some(stack.uid);
-                client.handle_inventory_action(player, packet);
+                client.handle_inventory_action(
+                    player,
+                    packet,
+                    &mut crate::world::PacketRegions::default(),
+                );
             } else if matches!(self, Self::Registry) {
                 let mut supplied = stack.clone();
                 server.item_registry.use_on_block(
@@ -12587,7 +12662,10 @@ async fn check_bedrock_arrival(action: ArrivalAction) -> TestResult {
         .transfer_with_vehicle(
             super::portal::TeleportTransition::absolute(nether.clone(), CENTER, None, None),
             TeleportCause::Unknown,
-            Some(123),
+            Some(crate::entity::TransferredSeat::capture(
+                &Entity::new(nether.clone(), CENTER, &EntityType::MINECART),
+                Arc::default(),
+            )),
             crate::entity::player::VehicleTransfer::capture(
                 &player,
                 &world,
@@ -12835,7 +12913,11 @@ async fn bedrock_spawn_egg_checks_source_and_records_only_committed_vault_use() 
         if let TransactionData::UseItem(data) = &mut packet.transaction_data {
             data.item_in_hand_network_id = Some(stack.uid);
         }
-        client.handle_inventory_action(&player, packet);
+        client.handle_inventory_action(
+            &player,
+            packet,
+            &mut crate::world::PacketRegions::default(),
+        );
     };
     let outcome = || {
         let pigs = world
@@ -12928,7 +13010,11 @@ async fn stale_bedrock_prediction_preserves_live_spawn_egg() -> TestResult {
             data.client_prediction = prediction;
             data.item_in_hand_network_id = Some(stack.uid);
         }
-        client.handle_inventory_action(&player, packet);
+        client.handle_inventory_action(
+            &player,
+            packet,
+            &mut crate::world::PacketRegions::default(),
+        );
     };
     let before = world.entities.load().len();
     click(&ItemStack::new(1, &Item::STICK), 1);

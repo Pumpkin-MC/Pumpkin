@@ -3,7 +3,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
-use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::world::{World, map::MapData};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::BlockDirection;
@@ -463,33 +462,23 @@ impl EntityBase for ItemFrameEntity {
 
     /// Vanilla `BlockAttachedEntity.setPos`: it hangs in the block containing the
     /// target and takes its place there.
-    fn teleport_with_cause(
-        &self,
-        position: Vector3<f64>,
-        yaw: Option<f32>,
-        pitch: Option<f32>,
-        world: Arc<World>,
-        cause: TeleportCause,
-    ) -> Option<Vector3<f64>> {
-        let position = self.entity.teleport_event_destination(position, cause)?;
-        let position =
-            super::hanging_position(BlockPos::floored_v(position), self.get_facing(), 1, 1);
-        let moved = self
-            .entity
-            .teleport_and_return(position, yaw, pitch, &world, cause)?;
+    fn teleport_position(&self, position: Vector3<f64>) -> Vector3<f64> {
+        super::hanging_position(BlockPos::floored_v(position), self.get_facing(), 1, 1)
+    }
+
+    fn on_teleported(&self, world: &World, moved: crate::entity::Teleported) {
         // A save can run before the next periodic map update.
         match moved {
             crate::entity::Teleported::WithinWorld => {
-                let _ = self.track_map(&world);
+                let _ = self.track_map(world);
             }
             crate::entity::Teleported::ToWorld(replacement) => {
                 self.remove_framed_map(&mut self.displayed_item());
                 if let Some(frame) = replacement.cast_any().downcast_ref::<Self>() {
-                    let _ = frame.track_map(&world);
+                    let _ = frame.track_map(world);
                 }
             }
         }
-        Some(position)
     }
 
     fn get_living_entity(&self) -> Option<&LivingEntity> {

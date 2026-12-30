@@ -213,6 +213,7 @@ impl JavaClient {
         player: &Arc<Player>,
         server: &Arc<Server>,
         packet: &SMoveVehicle,
+        regions: &mut crate::world::PacketRegions<'_>,
     ) {
         if packet.x.is_nan()
             || packet.y.is_nan()
@@ -267,7 +268,7 @@ impl JavaClient {
             state.floating_ticks = 0;
             self.vehicle_movement.store(Some(state));
         }
-        let proposed = bounded_position(Vector3::new(packet.x, packet.y, packet.z));
+        let proposed = Player::clamp_client_position(Vector3::new(packet.x, packet.y, packet.z));
         let too_fast = |target: Vector3<f64>| {
             (target - state.first_good).length_squared() - vehicle.velocity.load().length_squared()
                 > MOVED_TOO_QUICKLY_VEHICLE_THRESHOLD_SQ
@@ -290,6 +291,9 @@ impl JavaClient {
             return;
         }
 
+        if !regions.movement(proposed) {
+            return;
+        }
         let old_pos = vehicle.pos.load();
         let Some(target) =
             vehicle_move_destination(player, server, root.as_ref(), old_pos, proposed)
@@ -301,6 +305,12 @@ impl JavaClient {
             return;
         };
 
+        // The listener has already fired. Do not retry its side effects if
+        // it redirected the vehicle outside this turn's reserved regions.
+        if target != proposed && !player.world().permits_plugin_teleport(target) {
+            correct_vehicle(self, player, root.as_ref());
+            return;
+        }
         self.apply_vehicle_move(player, server, root.as_ref(), state, target, packet);
     }
 
@@ -465,15 +475,7 @@ fn vehicle_move_destination(
         && Arc::ptr_eq(&world, &player.world())
         && Arc::ptr_eq(&world, &vehicle.world.load())
         && controls(player, root);
-    valid.then(|| bounded_position(event.to))
-}
-
-const fn bounded_position(position: Vector3<f64>) -> Vector3<f64> {
-    Vector3::new(
-        Player::clamp_horizontal(position.x),
-        Player::clamp_vertical(position.y),
-        Player::clamp_horizontal(position.z),
-    )
+    valid.then(|| Player::clamp_client_position(event.to))
 }
 
 fn check_ride_in_lava(
@@ -581,13 +583,23 @@ mod tests {
             on_ground: false,
         };
         rider.tick_counter.store(21, Ordering::Relaxed);
-        client.handle_move_vehicle(&rider, &server, &packet);
+        client.handle_move_vehicle(
+            &rider,
+            &server,
+            &packet,
+            &mut crate::world::PacketRegions::default(),
+        );
         assert_eq!(client.vehicle_correction_tick.load(Ordering::Relaxed), 21);
 
         // A failed Java enqueue closes the connection.
         client.close();
         rider.tick_counter.store(42, Ordering::Relaxed);
-        client.handle_move_vehicle(&rider, &server, &packet);
+        client.handle_move_vehicle(
+            &rider,
+            &server,
+            &packet,
+            &mut crate::world::PacketRegions::default(),
+        );
         assert_eq!(client.vehicle_correction_tick.load(Ordering::Relaxed), 21);
         world.level.shutdown().await;
         Ok(())
@@ -644,6 +656,7 @@ mod tests {
                     pitch: 0.0,
                     on_ground: false,
                 },
+                &mut crate::world::PacketRegions::default(),
             );
             assert_eq!(boat_entity.pos.load(), target);
         };

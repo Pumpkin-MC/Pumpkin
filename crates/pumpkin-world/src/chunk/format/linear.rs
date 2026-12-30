@@ -637,18 +637,37 @@ impl RegionFile for LinearV2File {
     }
 
     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool> {
-        if self.chunks_data[index].take().is_none() {
-            // Damaged buckets have no decoded payloads. An explicit deletion
-            // can still settle a required slot once, just like a replacement.
-            let bucket = Self::chunk_bucket_index(index, self.grid_size);
-            if !self.damaged.get(&bucket).is_some_and(|repair| {
-                repair.required.contains(&index) && !repair.replaced.contains(&index)
-            }) {
-                return Ok(false);
+        let chunk = self.chunks_data[index].take();
+        let bucket_index = Self::chunk_bucket_index(index, self.grid_size);
+        let repair = self.damaged.get(&bucket_index);
+        let replaced = repair.is_some_and(|repair| repair.replaced.contains(&index));
+        if chunk.is_none()
+            && !repair.is_some_and(|repair| repair.required.contains(&index) && !replaced)
+        {
+            return Ok(false);
+        }
+        let timestamp = std::mem::take(&mut self.timestamps[index]);
+        let staged = self.staged;
+        // An incomplete repair keeps its compressed bucket until every required
+        // slot is settled. Other buckets can still be flushed independently.
+        if let Some(repair) = self.damaged.get_mut(&bucket_index) {
+            repair.replaced.insert(index);
+            if !repair.complete() {
+                return Ok(true);
             }
         }
-        self.timestamps[index] = 0;
-        self.mark_changed(index);
+        let bucket = self.buckets[bucket_index].take();
+        self.staged = true;
+        if let Err(err) = self.persist(true, MAX_DECOMPRESSED_REGION_BYTES) {
+            self.chunks_data[index] = chunk;
+            self.timestamps[index] = timestamp;
+            self.buckets[bucket_index] = bucket;
+            self.staged = staged;
+            if !replaced && let Some(repair) = self.damaged.get_mut(&bucket_index) {
+                repair.replaced.remove(&index);
+            }
+            return Err(err);
+        }
         Ok(true)
     }
 
@@ -889,6 +908,27 @@ mod tests {
         assert!(manager.delete_chunk(&folder, Vector2::new(1, 0)).await);
         manager.sync_regions(&[damaged]).await.unwrap();
         assert!(open().read_entity_chunk(0).unwrap().is_none());
+    }
+
+    #[test]
+    fn failed_delete_preserves_the_chunk_across_later_flushes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("r.0.0.linear");
+        let pos = Vector2::new(0, 0);
+        let mut file = LinearV2File::open(&path, pos).unwrap();
+        file.stage_chunk(0, fake_nbt(1));
+        file.flush(true).unwrap();
+        file.stage_chunk(1, fake_nbt(2));
+
+        std::fs::create_dir(path.with_extension("tmp")).unwrap();
+        assert!(file.delete_chunk(0).is_err());
+        assert_eq!(file.read_chunk(0).unwrap(), Some(fake_nbt(1)));
+        std::fs::remove_dir(path.with_extension("tmp")).unwrap();
+        file.flush(true).unwrap();
+
+        let reopened = LinearV2File::open(&path, pos).unwrap();
+        assert_eq!(reopened.read_chunk(0).unwrap(), Some(fake_nbt(1)));
+        assert_eq!(reopened.read_chunk(1).unwrap(), Some(fake_nbt(2)));
     }
 
     #[test]

@@ -647,7 +647,13 @@ mod view_tests {
                 .ok_or("missing return destination")?;
         assert!(Arc::ptr_eq(&exit.new_world, &nether));
         let ordinary_entity: Arc<dyn EntityBase> = ordinary.clone();
-        Entity::complete_portal_teleport(&end, &ordinary_entity, TeleportCause::EndPortal, exit);
+        Entity::complete_portal_teleport(
+            &end,
+            &ordinary_entity,
+            TeleportCause::EndPortal,
+            exit,
+            None,
+        );
 
         enter_exit_portal(&server, &credits);
         assert!(in_list(&end.players_in_credits.load(), &credits));
@@ -726,7 +732,13 @@ mod view_tests {
         );
         transition.relative_rotation = true;
         transition.portal_ticket = Some(BlockPos::new(15, 64, 8));
-        Entity::complete_portal_teleport(&world, &boat, TeleportCause::NetherPortal, transition);
+        Entity::complete_portal_teleport(
+            &world,
+            &boat,
+            TeleportCause::NetherPortal,
+            transition,
+            None,
+        );
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
         let packets =
             packets_through(&mut decoder, CPlayerPosition::to_id(CURRENT_MC_VERSION)).await?;
@@ -1119,6 +1131,30 @@ mod view_tests {
         )?;
         assert!(player.awaiting_teleport.lock().unwrap().is_none());
         assert_eq!(player.watched_section.load().center, Vector2::new(62, 62));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_teleport_from_the_respawn_handler_keeps_its_destination() -> TestResult<()> {
+        use crate::plugin::player::TeleportCause;
+
+        let (server, _, player, peer) = java_player_in(&Dimension::THE_END)?;
+        let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let target = Vector3::new(8.5, 100.0, 8.5);
+        listen(&server, move |event: &mut PacketSentEvent| {
+            if event.packet_id == CRespawn::to_id(CURRENT_MC_VERSION) {
+                event
+                    .player
+                    .request_teleport_to(target, None, None, TeleportCause::Plugin);
+            }
+        });
+
+        player
+            .teleport_world(overworld, Vector3::new(0.5, 100.0, 0.5), None, None)
+            .await;
+        assert_eq!(player.get_entity().pos.load(), target);
+        let teleports = received_teleports(&player, peer).await?;
+        assert_eq!(teleports.last().ok_or("no position packet")?.1, target);
         Ok(())
     }
 

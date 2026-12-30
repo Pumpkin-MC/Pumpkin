@@ -3,8 +3,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
-use crate::plugin::api::events::player::player_teleport::TeleportCause;
-use crate::world::World;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::item::Item;
@@ -17,7 +15,6 @@ use pumpkin_protocol::java::client::play::Metadata;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::version::JavaMinecraftVersion;
-use std::sync::Arc;
 
 /// The world stores a painting facing as a horizontal value: 0 south, 1 west,
 /// 2 north, 3 east (`Direction.get2DDataValue`). The entity data, and the spawn
@@ -271,25 +268,14 @@ impl EntityBase for PaintingEntity {
 
     /// Vanilla `BlockAttachedEntity.setPos`: it hangs in the block containing the
     /// target and takes its place there.
-    fn teleport_with_cause(
-        &self,
-        position: Vector3<f64>,
-        yaw: Option<f32>,
-        pitch: Option<f32>,
-        world: Arc<World>,
-        cause: TeleportCause,
-    ) -> Option<Vector3<f64>> {
-        let position = self.entity.teleport_event_destination(position, cause)?;
+    fn teleport_position(&self, position: Vector3<f64>) -> Vector3<f64> {
         let variant = self.variant();
-        let position = super::hanging_position(
+        super::hanging_position(
             BlockPos::floored_v(position),
             self.facing(),
             variant.width(),
             variant.height(),
-        );
-        self.entity
-            .teleport_and_return(position, yaw, pitch, &world, cause)?;
-        Some(position)
+        )
     }
 
     fn get_living_entity(&self) -> Option<&LivingEntity> {

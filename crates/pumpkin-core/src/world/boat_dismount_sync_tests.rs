@@ -606,7 +606,7 @@ async fn player_dismount(scenario: ExitScenario) -> TestResult {
             | ExitScenario::CancelledPig
             | ExitScenario::Repositioned
     ) {
-        check_movement_after_exit(&world, &rider, position)?;
+        check_movement_after_exit(&world, &rider, position).await?;
         assert_eq!(
             read_dismount_packets(&observer, &mut observer_decoder, &rider, hull).await?,
             [DismountPacket::RiderStep(1024)]
@@ -616,7 +616,11 @@ async fn player_dismount(scenario: ExitScenario) -> TestResult {
     Ok(())
 }
 
-fn check_movement_after_exit(world: &World, rider: &Player, position: Vector3<f64>) -> TestResult {
+async fn check_movement_after_exit(
+    world: &Arc<World>,
+    rider: &Player,
+    position: Vector3<f64>,
+) -> TestResult {
     use pumpkin_protocol::{
         RawPacket, java::server::play::SPlayerPosition, packet::MultiVersionJavaPacket,
     };
@@ -635,7 +639,9 @@ fn check_movement_after_exit(world: &World, rider: &Player, position: Vector3<f6
         id: SPlayerPosition::to_id(CURRENT_MC_VERSION),
         payload: payload.into(),
     });
-    World::process_player_packets(&world.players.load());
+    world
+        .process_player_packets(&world.server.upgrade().ok_or("missing server")?)
+        .await?;
     assert_eq!(rider.get_entity().pos.load(), position);
     Ok(())
 }
@@ -1153,17 +1159,21 @@ async fn java_vehicle_move_after_sneak_commits_before_the_rider_turn() -> TestRe
     let ticking = rustc_hash::FxHashSet::default();
     queue_input(SPlayerInput::SNEAK)?;
     queue_input(0)?;
-    World::process_player_packets(&world.players.load());
-    super::tick_passengers(raft.as_ref(), &ticking, &server);
+    world
+        .process_player_packets(&world.server.upgrade().ok_or("missing server")?)
+        .await?;
+    super::tick_passengers(raft.as_ref(), &ticking, &server, None)?;
     assert!(rider.get_entity().has_vehicle());
 
     queue_input(SPlayerInput::SNEAK)?;
     let destination = raft.get_entity().pos.load().add_raw(0.25, 0.0, 0.0);
     super::vehicle_tests::queue_vehicle_position(&rider, destination, 0.0)?;
-    World::process_player_packets(&world.players.load());
+    world
+        .process_player_packets(&world.server.upgrade().ok_or("missing server")?)
+        .await?;
     assert_eq!(raft.get_entity().pos.load(), destination);
     assert!(rider.get_entity().has_vehicle());
-    super::tick_passengers(raft.as_ref(), &ticking, &server);
+    super::tick_passengers(raft.as_ref(), &ticking, &server, None)?;
     assert!(!rider.get_entity().has_vehicle());
     assert!(!raft.get_entity().has_passengers());
     world.level.shutdown().await;

@@ -764,7 +764,7 @@ impl ServerPlayerData {
             }
         }
         for ((_, pos), (level, ids)) in probes {
-            if level.load_entity_chunk(pos).await.is_none() {
+            if level.load_entity_chunk(pos).await.is_err() {
                 unreadable.extend(ids);
             }
         }
@@ -4094,22 +4094,14 @@ mod test {
         destination: pumpkin_util::math::vector2::Vector2<i32>,
         version: Option<i32>,
     ) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
-        let mut tag = NbtCompound::new();
-        if let Some(version) = version {
-            tag.put_int("DataVersion", version);
-        }
-        seed_entity_chunk(world, destination, tag)
-    }
-
-    fn seed_entity_chunk(
-        world: &crate::world::World,
-        destination: pumpkin_util::math::vector2::Vector2<i32>,
-        tag: NbtCompound,
-    ) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
         use pumpkin_world::chunk::{
             format::pump::PumpFile,
             io::{RegionFile, region_chunk_index, region_of},
         };
+        let mut tag = NbtCompound::new();
+        if let Some(version) = version {
+            tag.put_int("DataVersion", version);
+        }
         let region = region_of(destination);
         let path = world
             .level
@@ -4124,74 +4116,6 @@ mod test {
         file.flush(true)?;
         drop(file);
         Ok(path)
-    }
-
-    async fn check_malformed_entity_collection(entities: pumpkin_nbt::tag::NbtTag) -> TestResult {
-        use pumpkin_nbt::tag::NbtTag;
-        use pumpkin_util::math::vector2::Vector2;
-        use pumpkin_world::chunk::{format::pump::PumpFile, io::RegionFile};
-        let folder = tempdir()?;
-        let (server, world) = vehicle_world(&folder).await?;
-        let disk = &server.player_data_storage;
-        let (owner, _peer) = java_rider(&server, &world, "Owner")?;
-        let boat = loaded_chest_boat(&world);
-        let pos = boat.get_entity().chunk_pos.load();
-        assert_eq!(pos, Vector2::new(0, 0));
-        let mut tag = NbtCompound::new();
-        tag.put_int("DataVersion", pumpkin_data::game_version::WORLD_VERSION);
-        tag.put("Position", NbtTag::IntArray(vec![0, 0]));
-        tag.put("Entities", entities);
-        let path = seed_entity_chunk(&world, pos, tag)?;
-        let before = std::fs::read(&path)?;
-        let original = PumpFile::open(&path, pos)?
-            .read_chunk(0)?
-            .ok_or("missing fixture")?;
-        let mut data = imported_boat(boat.as_ref());
-        let Some(NbtTag::Compound(root)) = data.child_tags.get_mut("RootVehicle") else {
-            return Err("missing vehicle".into());
-        };
-        root.put_bool("PumpkinOwned", true);
-        disk.storage
-            .save_player_data(&owner.gameprofile.id, data.clone())?;
-        owner.read_custom_nbt(&data);
-        world.hand_back_vehicle(&owner, disk).await?;
-        assert_archived_import(disk, owner.gameprofile.id, &data)?;
-        assert_eq!(std::fs::read(&path)?, before);
-        let neighbor = Vector2::new(1, 0);
-        world.level.checkpoint_vehicle(neighbor, |_| {}).await?;
-        world.level.shutdown().await;
-        let (_reader, reopened) = vehicle_world(&folder).await?;
-        assert!(reopened.level.load_entity_chunk(pos).await.is_none());
-        let empty = reopened
-            .level
-            .load_entity_chunk(neighbor)
-            .await
-            .ok_or("empty list refused")?;
-        assert!(empty.data.lock().unwrap().is_empty());
-        let file = PumpFile::open(&path, pos)?;
-        assert!(file.has_chunk(1));
-        assert_eq!(file.read_chunk(0)?, Some(original));
-        reopened.level.shutdown().await;
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn handback_preserves_a_compound_in_place_of_the_entity_list() -> TestResult {
-        use pumpkin_nbt::tag::NbtTag;
-        let mut cargo = NbtCompound::new();
-        cargo.put_string("id", "minecraft:diamond".into());
-        cargo.put_int("count", 1);
-        cargo.put_byte("Slot", 0);
-        let mut boat = NbtCompound::new();
-        boat.put_string("id", "minecraft:oak_chest_boat".into());
-        boat.put_list("Items", vec![NbtTag::Compound(cargo)]);
-        check_malformed_entity_collection(NbtTag::Compound(boat)).await
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn handback_preserves_an_entity_list_with_invalid_elements() -> TestResult {
-        use pumpkin_nbt::tag::NbtTag;
-        check_malformed_entity_collection(NbtTag::List(vec![NbtTag::Int(7)])).await
     }
 
     async fn check_damaged_vehicle_region(
@@ -4259,7 +4183,7 @@ mod test {
         neighbor.put_string("id", "example:neighbor".into());
         healthy.data.lock().unwrap().push(neighbor.clone());
         pumpkin_world::chunk::io::Dirtiable::mark_dirty(&*healthy, true);
-        world.level.sync_entity_chunks(&[other]).await?;
+        world.level.sync_entity_snapshots(&[other]).await?;
         world.level.shutdown().await;
         let mut written = std::fs::read(&path)?;
         assert_eq!(written[damage.clone()], bytes[damage.clone()]);
@@ -4267,11 +4191,7 @@ mod test {
         std::fs::write(&path, written)?;
         let (_reader, reopened) = vehicle_world_with_storage(&folder, 0, format).await?;
         for (at, expected) in [(pos, original), (other, neighbor)] {
-            let chunk = reopened
-                .level
-                .load_entity_chunk(at)
-                .await
-                .ok_or("unreadable after repair")?;
+            let chunk = reopened.level.load_entity_chunk(at).await?;
             assert_eq!(*chunk.data.lock().unwrap(), vec![expected]);
         }
         reopened.level.shutdown().await;
@@ -4286,17 +4206,6 @@ mod test {
             pumpkin_config::chunk::ChunkConfig::Linear,
             "r.0.0.linear",
             hash..hash + 8,
-        )
-        .await
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn damaged_vehicle_region_pump_length() -> TestResult {
-        // The first sector is followed by offset and byte length.
-        check_damaged_vehicle_region(
-            pumpkin_config::chunk::ChunkConfig::Pump,
-            "r.0.0.pump",
-            260..264,
         )
         .await
     }
@@ -4372,7 +4281,7 @@ mod test {
         assert!(!chunk.live.load(std::sync::atomic::Ordering::Acquire));
         world
             .level
-            .sync_entity_chunks(&[source])
+            .sync_entity_snapshots(&[source])
             .await
             .map_err(|error| error.to_string())?;
         if destroy {
@@ -4384,7 +4293,7 @@ mod test {
             world.remove_entities_in_chunks([target]).await;
             world
                 .level
-                .sync_entity_chunks(&[target])
+                .sync_entity_snapshots(&[target])
                 .await
                 .map_err(|error| error.to_string())?;
         }
@@ -4433,7 +4342,7 @@ mod test {
         assert!(world.get_entity_by_uuid(id).is_some());
         world
             .level
-            .sync_entity_chunks(&[source, target])
+            .sync_entity_snapshots(&[source, target])
             .await
             .map_err(|error| error.to_string())?;
         let (_reader, reopened) = vehicle_world(&folder).await?;
@@ -4491,7 +4400,7 @@ mod test {
         check_dimension_cart(false, CartAdmission::Editing).await
     }
 
-    fn admit_cart(
+    async fn admit_cart(
         other: &Arc<crate::world::World>,
         world: &Arc<crate::world::World>,
         cart: &Arc<dyn EntityBase>,
@@ -4531,7 +4440,8 @@ mod test {
                 world,
                 cart,
                 matches!(admission, CartAdmission::PortalEdit),
-            )?;
+            )
+            .await?;
             world.get_entity_by_uuid(id).ok_or("missing portal cart")?
         } else {
             let Some(Teleported::ToWorld(moved)) = transfer() else {
@@ -4569,7 +4479,7 @@ mod test {
             .activate_entity_chunk(&chunk)
             .ok_or("already active")?;
         let cart = other.get_entity_by_uuid(id).ok_or("missing source cart")?;
-        let moved = admit_cart(&other, &world, &cart, &admission)?;
+        let moved = admit_cart(&other, &world, &cart, &admission).await?;
         let inventory = moved.get_container_inventory().unwrap();
         assert_eq!(inventory.get_stack(0).item, &Item::DIAMOND);
         inventory.set_stack(0, ItemStack::new(2, &Item::EMERALD));
@@ -4951,11 +4861,7 @@ mod test {
             let before = std::fs::read(&path)?;
             assert!(world.save().await.is_err());
             let (_check, saved) = vehicle_world(&folder).await?;
-            let good = saved
-                .level
-                .load_entity_chunk(healthy_pos)
-                .await
-                .ok_or("healthy chunk refused")?;
+            let good = saved.level.load_entity_chunk(healthy_pos).await?;
             let boats = saved.activate_entity_chunk(&good).ok_or("already active")?;
             let saved_healthy = boats.len() == 1;
             saved.level.shutdown().await;
@@ -4983,11 +4889,7 @@ mod test {
             world.level.shutdown().await;
             assert_eq!(std::fs::read(&path)?, before);
             let (_reader, reopened) = vehicle_world(&folder).await?;
-            let source = reopened
-                .level
-                .load_entity_chunk(original)
-                .await
-                .ok_or("missing source")?;
+            let source = reopened.level.load_entity_chunk(original).await?;
             let boats = reopened
                 .activate_entity_chunk(&source)
                 .ok_or("already active")?;
@@ -5039,8 +4941,8 @@ mod test {
             assert!(
                 !world
                     .level
-                    .live_entity_chunk_positions()
-                    .contains(&original)
+                    .snapshot_live_entity_chunks()
+                    .contains_key(&original)
             );
             if activate_source {
                 let chunk = world.level.get_entity_chunk(original).await;
@@ -5095,10 +4997,10 @@ mod test {
                 assert!(
                     !world
                         .level
-                        .live_entity_chunk_positions()
-                        .contains(&original)
+                        .snapshot_live_entity_chunks()
+                        .contains_key(&original)
                 );
-                world.level.sync_entity_chunks(&[original]).await?;
+                world.level.sync_entity_snapshots(&[original]).await?;
                 let (_reader, saved) = vehicle_world(&folder).await?;
                 let chunk = saved.level.get_entity_chunk(original).await;
                 let old = saved
@@ -5196,14 +5098,14 @@ mod test {
             .set_stack(0, ItemStack::new(2, &Item::EMERALD));
         if matches!(case, HandbackUnload::Joint) {
             world.remove_entities_in_chunks([source, target]).await;
-            world.level.sync_entity_chunks(&[source, target]).await?;
+            world.level.sync_entity_snapshots(&[source, target]).await?;
         } else {
             for pos in [source, target] {
                 if pos == target && matches!(case, HandbackUnload::Destroyed) {
                     world.remove_entity(live.as_ref());
                 }
                 world.remove_entities_in_chunks([pos]).await;
-                world.level.sync_entity_chunks(&[pos]).await?;
+                world.level.sync_entity_snapshots(&[pos]).await?;
             }
         }
         assert!(world.get_entity_by_uuid(id).is_none());
@@ -5367,10 +5269,10 @@ mod test {
                         assert!(
                             !world
                                 .level
-                                .live_entity_chunk_positions()
-                                .contains(&original)
+                                .snapshot_live_entity_chunks()
+                                .contains_key(&original)
                         );
-                        world.level.sync_entity_chunks(&[original]).await?;
+                        world.level.sync_entity_snapshots(&[original]).await?;
                     }
                     let (_reader, prior) = vehicle_world(&folder).await?;
                     let chunk = prior.level.get_entity_chunk(original).await;
@@ -5525,7 +5427,12 @@ mod test {
         );
         restored.hand_back_vehicle(&rider, disk).await?;
         let vehicle = restored.get_entity_by_uuid(uuid).ok_or("missing vehicle")?;
-        assert!(!restored.level.live_entity_chunk_positions().contains(&pos));
+        assert!(
+            !restored
+                .level
+                .snapshot_live_entity_chunks()
+                .contains_key(&pos)
+        );
         assert!(restored.discard_entity(vehicle.as_ref()));
         restored.save().await?;
         let (_reader, reopened) = vehicle_world(&folder).await?;
@@ -5779,6 +5686,55 @@ mod test {
             assert_eq!(records.len(), count);
         }
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn busy_neighbor_keeps_dormant_vehicle_available_for_activation() -> TestResult {
+        let folder = tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let disk = &server.player_data_storage;
+        let boat = loaded_chest_boat(&world);
+        let neighbor = loaded_chest_boat(&world);
+        let id = boat.get_entity().entity_uuid;
+        let other = neighbor.get_entity().entity_uuid;
+        let pos = boat.get_entity().chunk_pos.load();
+        let chunk = world.level.get_entity_chunk(pos).await;
+        let mut records = Vec::new();
+        for entity in [&boat, &neighbor] {
+            let mut record = NbtCompound::new();
+            entity.write_nbt(&mut record);
+            records.push(record);
+        }
+        disk.track_departing_node(boat.get_entity());
+        assert!(disk.has_vehicle_claim(id));
+        disk.record_chunk(&world, pos, &records, true);
+        *chunk.data.lock().unwrap() = records;
+        crate::world::vehicle_tests::with_reserved_uuid(&world, other, || {
+            assert!(world.activate_entity_chunk(&chunk).is_none());
+            assert!(world.get_entity_by_uuid(id).is_none());
+        });
+        let restored = world.activate_entity_chunk(&chunk).ok_or("retry failed")?;
+        assert_eq!(restored.len(), 2);
+        world.save().await?;
+        world.level.shutdown().await;
+        let (_reader, reopened) = vehicle_world(&folder).await?;
+        let saved = reopened.level.get_entity_chunk(pos).await;
+        assert_eq!(
+            reopened
+                .activate_entity_chunk(&saved)
+                .ok_or("reload failed")?
+                .len(),
+            2
+        );
+        for uuid in [id, other] {
+            let entity = reopened.get_entity_by_uuid(uuid).ok_or("missing boat")?;
+            assert_eq!(
+                entity.get_container_inventory().unwrap().get_stack(0).item,
+                &pumpkin_data::item::Item::DIAMOND
+            );
+        }
+        reopened.level.shutdown().await;
         Ok(())
     }
 

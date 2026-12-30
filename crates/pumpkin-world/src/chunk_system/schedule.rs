@@ -35,7 +35,7 @@ use super::chunk_holder::ChunkHolder;
 use super::chunk_state::{Chunk, StagedChunkEnum};
 use super::dag::{DAG, EdgeKey, Node, NodeKey};
 use super::generation_cache::{Cache, SurfaceBiomeNeighborhood};
-use super::worker_logic::{RecvChunk, io_read_work, io_write_work};
+use super::worker_logic::{ChunkWrite, RecvChunk, io_read_work, io_write_work};
 use super::{
     ChunkLevel, ChunkListener, ChunkLoading, ChunkPos, HashMapType, HashSetType, IOLock,
     LevelChannel,
@@ -113,6 +113,7 @@ pub struct GenerationSchedule {
     last_high_priority: Vec<ChunkPos>,
     send_level: Arc<LevelChannel>,
 
+    scheduled_ticks: crate::level::ScheduledChunks,
     public_chunk_map: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     loaded_chunk_changes: Arc<LoadedChunkChanges>,
     regions: Arc<crate::region::RegionDirectory>,
@@ -136,7 +137,7 @@ pub struct GenerationSchedule {
     last_dependency_gc: Instant,
     recv_chunk: crossbeam::channel::Receiver<(ChunkPos, RecvChunk)>,
     io_read: tokio::sync::mpsc::Sender<Vec<ChunkPos>>,
-    io_write: tokio::sync::mpsc::Sender<Vec<(ChunkPos, Chunk)>>,
+    io_write: tokio::sync::mpsc::Sender<ChunkWrite>,
     send_chunk: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
     listener: Arc<ChunkListener>,
     lighting_config: LightingEngineConfig,
@@ -149,6 +150,12 @@ impl GenerationSchedule {
     // unchanged, but the world still needs to activate the new instance.
     fn publish_chunk(&self, pos: ChunkPos, chunk: &SyncChunk) -> Option<SyncChunk> {
         let previous = self.public_chunk_map.insert(pos, chunk.clone());
+        if chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks() {
+            self.scheduled_ticks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(pos);
+        }
         if previous.is_none() {
             self.regions.chunk_changed(pos);
         }
@@ -197,11 +204,9 @@ impl GenerationSchedule {
             ));
         }
 
-        level.chunk_system_tasks.spawn(io_write_work(
-            recv_write_io,
-            level.clone(),
-            io_lock.clone(),
-        ));
+        level
+            .chunk_system_tasks
+            .spawn(io_write_work(recv_write_io, level.clone()));
 
         let cpus = thread::available_parallelism().map_or(1, std::num::NonZero::get);
         let gen_threads = (cpus / 2).clamp(2, 16);
@@ -220,6 +225,7 @@ impl GenerationSchedule {
                     last_level: ChunkLevel::default(),
                     last_high_priority: Vec::new(),
                     send_level: level_channel,
+                    scheduled_ticks: level_sched.scheduled_chunks.clone(),
                     public_chunk_map: level_sched.loaded_chunks.clone(),
                     loaded_chunk_changes: level_sched.loaded_chunk_changes.clone(),
                     regions: level_sched.regions.clone(),
@@ -1062,6 +1068,21 @@ impl GenerationSchedule {
         }
     }
 
+    fn drop_unloaded_tasks(&mut self, holder: &mut ChunkHolder) {
+        for task in holder.tasks {
+            if !task.is_null() {
+                let is_in_flight = self.graph.nodes.get(task).is_some_and(|n| n.in_flight);
+                if !is_in_flight {
+                    self.waiting_for_chunks.remove(&task);
+                    self.drop_node(task);
+                }
+            }
+        }
+
+        self.graph.drop_edge_chain(holder.occupied_by);
+        holder.occupied_by = EdgeKey::null();
+    }
+
     fn process_unload_queue(&mut self, level: &Level) {
         if self.unload_chunks.is_empty() {
             return;
@@ -1098,18 +1119,7 @@ impl GenerationSchedule {
                 continue;
             }
 
-            for task in holder.tasks {
-                if !task.is_null() {
-                    let is_in_flight = self.graph.nodes.get(task).is_some_and(|n| n.in_flight);
-                    if !is_in_flight {
-                        self.waiting_for_chunks.remove(&task);
-                        self.drop_node(task);
-                    }
-                }
-            }
-
-            self.graph.drop_edge_chain(holder.occupied_by);
-            holder.occupied_by = EdgeKey::null();
+            self.drop_unloaded_tasks(&mut holder);
 
             // Register the write before the chunk disappears from snapshots.
             if holder.chunk.is_some() {
@@ -1154,11 +1164,10 @@ impl GenerationSchedule {
         if chunks.is_empty() {
             return;
         }
-        if let Err(e) = self.io_write.blocking_send(chunks) {
-            super::worker_logic::release_chunk_writes(
-                &self.io_lock,
-                e.0.iter().map(|(pos, _)| *pos),
-            );
+        if let Err(e) = self
+            .io_write
+            .blocking_send(ChunkWrite::save(&self.io_lock, chunks))
+        {
             error!(
                 "Failed to send chunks to io write thread during save (may have shut down): {:?}",
                 e
@@ -1219,11 +1228,10 @@ impl GenerationSchedule {
         }
         drop(data);
 
-        if let Err(e) = self.io_write.blocking_send(chunks) {
-            super::worker_logic::release_chunk_writes(
-                &self.io_lock,
-                e.0.iter().map(|(pos, _)| *pos),
-            );
+        if let Err(e) = self
+            .io_write
+            .blocking_send(ChunkWrite::save(&self.io_lock, chunks))
+        {
             error!("Failed to send chunks to io write thread: {:?}", e);
         }
     }
@@ -1689,6 +1697,42 @@ impl GenerationSchedule {
         self.running_task_count -= 1;
     }
 
+    // Only the scheduler knows which chunks are loading but not yet visible
+    // to gameplay. Queue deletions on the same writer as unload saves.
+    fn process_deletions(&self, level: &Level) {
+        while let Some((pos, accepted)) = level.pending_deletions.pop() {
+            if level.regions().is_closed()
+                || self.chunk_map.contains_key(&pos)
+                || level.is_chunk_retained(&pos)
+            {
+                continue;
+            }
+            let (reply, result) = tokio::sync::oneshot::channel();
+            if accepted.send(result).is_err() {
+                continue;
+            }
+            let mut writes = self
+                .io_lock
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let count = writes.entry(pos).or_default();
+            let Some(next) = count.checked_add(1) else {
+                let _ = reply.send(false);
+                continue;
+            };
+            *count = next;
+            drop(writes);
+            if self
+                .io_write
+                .blocking_send(ChunkWrite::delete(&self.io_lock, pos, reply))
+                .is_err()
+            {
+                break;
+            }
+        }
+    }
+
     #[expect(clippy::too_many_lines)]
     fn work(mut self, level: &Arc<Level>) {
         // The shared pool outlives this level. A queued generator callback can
@@ -1756,6 +1800,8 @@ impl GenerationSchedule {
                 self.save_all_chunk(true, level);
                 break;
             }
+
+            self.process_deletions(level);
 
             // 1. Get latest world state (player moves, etc)
             if self.resort_work(level, self.send_level.get()) {
