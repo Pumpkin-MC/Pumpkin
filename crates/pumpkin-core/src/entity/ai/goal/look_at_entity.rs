@@ -303,7 +303,7 @@ mod tests {
         let (player, _peer) = java_sound_recipient(&server, &world, "Viewer")?;
         player.get_entity().set_pos(Vector3::new(40.5, 64.0, 0.5));
         let cow = CowEntity::new(Entity::new(
-            world,
+            world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
             &EntityType::COW,
         ));
@@ -311,20 +311,27 @@ mod tests {
         let mut goal =
             LookAtEntityGoal::matching(Arc::downgrade(&mob), TargetMatch::Any, 16.0, 1.0, false);
         goal.target_predicate.respects_visibility = false;
-        let reach = goal.tick_reach(cow.as_ref(), false).ok_or("reach")?;
-        assert!(reach.players >= 40.0 && reach.entities >= 16.0);
         assert!(!goal.can_start(cow.as_ref()));
         let mut helmet = ItemStack::new(1, &Item::IRON_HELMET);
         helmet.set_data_component(MobVisibilityImpl {
             targeting_entity_types: IDSet::IDs(vec![&EntityType::COW].into()),
             visibility: 3.0,
         });
-        player
-            .living_entity
-            .entity_equipment
-            .lock()
-            .map_err(|_| "equipment")?
-            .put(&EquipmentSlot::HEAD, helmet);
+        {
+            // While an island tick planned without high visibility is running, a mid-tick
+            // equip cannot escape that tick's planned player reach.
+            let _cap = crate::entity::ai::target_predicate::ParallelVisibilityCapGuard::enter();
+            player
+                .living_entity
+                .entity_equipment
+                .lock()
+                .map_err(|_| "equipment")?
+                .put(&EquipmentSlot::HEAD, helmet);
+            assert!(!goal.can_start(cow.as_ref()));
+        }
+        // Subsequent planning expands reach to cover the amplified visibility, and targeting succeeds.
+        let reach = goal.tick_reach(cow.as_ref(), false).ok_or("reach")?;
+        assert!(reach.players >= 40.0 && reach.entities >= 16.0);
         assert!(goal.can_start(cow.as_ref()));
         Ok(())
     }

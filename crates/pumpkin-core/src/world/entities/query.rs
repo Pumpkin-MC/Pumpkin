@@ -291,7 +291,7 @@ impl World {
             );
             for entity in self
                 .entity_index
-                .query_types(&self.entities, area, |entity_type| {
+                .query_types_pure(&self.entities, area, |entity_type| {
                     entity_types.is_none_or(|types| types.contains(&entity_type))
                 })
             {

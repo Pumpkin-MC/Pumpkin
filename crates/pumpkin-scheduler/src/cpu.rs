@@ -103,7 +103,10 @@ impl WorkerPools {
         let background_limit = if queues.running[0] == queues.single_threaded_simulations
             && queues.jobs[0].is_empty()
         {
-            self.compute.current_num_threads() - queues.single_threaded_simulations
+            self.compute
+                .current_num_threads()
+                .saturating_sub(queues.single_threaded_simulations)
+                .max(self.background_reserve)
         } else {
             self.background_reserve
         };

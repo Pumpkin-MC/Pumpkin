@@ -1842,7 +1842,7 @@ impl MobEntity {
         );
         world
             .entity_index
-            .query_types(&world.entities, pickup_area, |ty| ty == &EntityType::ITEM)
+            .query_types_pure(&world.entities, pickup_area, |ty| ty == &EntityType::ITEM)
             .next()
             .is_some()
     }
@@ -1863,6 +1863,9 @@ impl MobEntity {
                     .is_some_and(|ench| !ench.enchantment.is_empty())
                 || main_hand
                     .get_data_component::<pumpkin_data::data_component_impl::KineticWeaponImpl>()
+                    .is_some()
+                || main_hand
+                    .get_data_component::<pumpkin_data::data_component_impl::AttackRangeImpl>()
                     .is_some()
         };
         // Effects, enchanted/kinetic weapons, boots and attachments can act outside the audited path.
@@ -1888,6 +1891,9 @@ impl MobEntity {
         let mut goals = GoalReach::default();
         GoalSelector::tick_reach(&self.goals_selector, mob, &mut goals)?;
         GoalSelector::tick_reach(&self.target_selector, mob, &mut goals)?;
+        if goals.can_knock_back && living.get_attribute_value(&Attributes::ATTACK_KNOCKBACK) > 0.0 {
+            return None;
+        }
         if self.can_pick_up_loot() {
             let pickup_reach = mob.get_pickup_reach();
             goals.entities = goals

@@ -4109,8 +4109,8 @@ impl LivingEntity {
                             crate::entity::equipment_break_status(&slot),
                             ActorEventID::None,
                         );
-                        *stack = ItemStack::EMPTY.clone();
-                        let broken_stack = stack.clone();
+                        let broken_stack = ItemStack::EMPTY.clone();
+                        equipment_guard.put(&slot, broken_stack.clone());
                         drop(equipment_guard);
 
                         self.sync_equipment_mutation(&slot, broken_stack);
@@ -4621,11 +4621,15 @@ impl LivingEntity {
             active_effects.insert(effect.effect_type, effect);
         }
         drop(hidden_effects);
+        let has_hero = active_effects.contains_key(&StatusEffect::HERO_OF_THE_VILLAGE);
         self.entity
             .set_glowing_from_effect(active_effects.contains_key(&StatusEffect::GLOWING));
         self.entity
             .set_invisible(active_effects.contains_key(&StatusEffect::INVISIBILITY));
         drop(active_effects);
+        if has_hero {
+            self.entity.world.load().mark_hero_of_village_active();
+        }
         self.sync_effect_particles();
     }
 

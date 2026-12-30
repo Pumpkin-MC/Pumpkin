@@ -7811,7 +7811,7 @@ impl Player {
                         &mut *main_inv,
                         std::array::from_fn(|_| ItemStack::EMPTY.clone()),
                     ),
-                    std::mem::take(&mut equipment.equipment),
+                    equipment.take_all(),
                 )
             };
             for stack in main_inv.into_iter().chain(equipment.into_values()) {

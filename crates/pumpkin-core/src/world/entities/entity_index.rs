@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use crate::world::player_search::{MIN_PLAYERS_TO_SORT, PlayerPositions};
@@ -30,7 +30,14 @@ const MAX_ENTITY_COLUMNS: u64 = 64;
 const SMALL_QUERY_CELL_LIMIT: u64 = 32;
 const COMPACT_MIN_SLOTS: usize = 256;
 const SPATIAL_SHARDS: usize = 64;
-const SLOT_LOCKS: usize = 64;
+const SLOT_LOCKS: usize = 256;
+const MOVE_LOG_SIZE: usize = 1024;
+const MOVE_LOG_MASK: usize = MOVE_LOG_SIZE - 1;
+
+#[inline]
+const fn move_log_tag(seq: u64) -> u64 {
+    (seq & 0x7FFF_FFFF) + 1
+}
 
 #[inline]
 const fn cell_shard(cell: Cell) -> usize {
@@ -157,8 +164,6 @@ struct Index {
     column_ranges: Vec<AtomicCell<Option<ColumnRange>>>,
     /// Copy of each entity's bounds, so exact tests skip the entity itself.
     bounds: Vec<AtomicCell<BoundingBox>>,
-    /// Per-slot seqlock version (odd while a slow-path spatial move is active).
-    slot_versions: Vec<AtomicU32>,
     types: Vec<&'static EntityType>,
     /// Mobs with game event listeners, in list order.
     listeners: Vec<usize>,
@@ -173,7 +178,11 @@ struct Index {
     column_count: AtomicUsize,
     column_oversized: RwLock<Vec<usize>>,
     column_oversized_len: AtomicUsize,
-    slot_locks: [Mutex<()>; SLOT_LOCKS],
+    slot_locks: Box<[Mutex<()>; SLOT_LOCKS]>,
+    /// Monotonic counter + ring of `(tag << 32) | slot` published on cross-cell/column moves
+    /// before removing from old shards, so concurrent multi-shard readers never miss moving entities.
+    move_seq: AtomicU64,
+    move_log: Box<[AtomicU64; MOVE_LOG_SIZE]>,
 }
 
 impl Default for Index {
@@ -188,7 +197,6 @@ impl Default for Index {
             ranges: Vec::new(),
             column_ranges: Vec::new(),
             bounds: Vec::new(),
-            slot_versions: Vec::new(),
             types: Vec::new(),
             listeners: Vec::new(),
             parts: Vec::new(),
@@ -200,7 +208,9 @@ impl Default for Index {
             column_count: AtomicUsize::new(0),
             column_oversized: RwLock::default(),
             column_oversized_len: AtomicUsize::new(0),
-            slot_locks: std::array::from_fn(|_| Mutex::new(())),
+            slot_locks: Box::new(std::array::from_fn(|_| Mutex::new(()))),
+            move_seq: AtomicU64::new(0),
+            move_log: Box::new(std::array::from_fn(|_| AtomicU64::new(0))),
         }
     }
 }
@@ -238,9 +248,12 @@ impl Index {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
         *self.column_oversized_len.get_mut() = 0;
+        *self.move_seq.get_mut() = 0;
+        for entry in &mut *self.move_log {
+            *entry.get_mut() = 0;
+        }
         self.types.clear();
         self.bounds.clear();
-        self.slot_versions.clear();
         self.listeners.clear();
         self.parts.clear();
     }
@@ -296,7 +309,6 @@ impl Index {
         }
         let bounds = entity.bounding_box.load();
         self.bounds.push(AtomicCell::new(bounds));
-        self.slot_versions.push(AtomicU32::new(0));
         let range = Self::entity_range(&bounds);
         self.ranges.push(AtomicCell::new(range));
         self.insert_cell_mut(slot, range);
@@ -612,28 +624,20 @@ impl Index {
         let next = Self::entity_range(&area);
         let next_col = Self::entity_column_range(&area);
 
-        // Lock-free fast path when ranges are unchanged and no slow-path move is active.
-        let v1 = self.slot_versions[slot].load(Ordering::Acquire);
-        if v1 & 1 == 0
-            && self.ranges[slot].load() == next
-            && self.column_ranges[slot].load() == next_col
-        {
-            self.bounds[slot].store(area);
-            bounds.store(area);
-            if self.slot_versions[slot].load(Ordering::Acquire) == v1 {
-                return;
-            }
-        }
-
-        // Slow path: insert-before-remove under a per-slot lock so concurrent readers never miss
-        // a moving entity and `EntityIndex::inner` never takes a global write lock.
+        // Serialize updates per slot so same-entity bounds/range writes never tear,
+        // without ever taking a global write lock on `EntityIndex::inner`.
         let _slot_guard = self.slot_locks[slot & (SLOT_LOCKS - 1)]
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.slot_versions[slot].fetch_add(1, Ordering::AcqRel);
 
         let previous = self.ranges[slot].load();
         let prev_col = self.column_ranges[slot].load();
+        if previous == next && prev_col == next_col {
+            self.bounds[slot].store(area);
+            bounds.store(area);
+            return;
+        }
+
         if previous != next {
             self.insert_cell_concurrent(slot, next, previous);
             self.ranges[slot].store(next);
@@ -646,14 +650,52 @@ impl Index {
         self.bounds[slot].store(area);
         bounds.store(area);
 
+        // Publish the move before removing from old shards so concurrent multi-shard readers
+        // either observe the new shards/oversized list or pick up `slot` from `move_log`.
+        let seq = self.move_seq.fetch_add(1, Ordering::AcqRel);
+        let packed = u32::try_from(slot).map_or(0, |s| (move_log_tag(seq) << 32) | u64::from(s));
+        self.move_log[(seq as usize) & MOVE_LOG_MASK].store(packed, Ordering::Release);
+
         if previous != next {
             self.remove_cell_concurrent(slot, previous, next);
         }
         if prev_col != next_col {
             self.remove_column_concurrent(slot, prev_col, next_col);
         }
+    }
 
-        self.slot_versions[slot].fetch_add(1, Ordering::Release);
+    fn collect_moved_slots(
+        &self,
+        seq_before: u64,
+        seq_after: u64,
+        slots: &mut Vec<usize>,
+        matches: impl Fn(&usize) -> bool,
+    ) -> bool {
+        if seq_after == seq_before {
+            return true;
+        }
+        if seq_after.saturating_sub(seq_before) > MOVE_LOG_SIZE as u64 {
+            return false;
+        }
+        for seq in seq_before..seq_after {
+            let expected_tag = move_log_tag(seq);
+            let entry = &self.move_log[(seq as usize) & MOVE_LOG_MASK];
+            let mut packed = entry.load(Ordering::Acquire);
+            let mut spins = 0u32;
+            while (packed >> 32) != expected_tag && spins < 64 {
+                std::hint::spin_loop();
+                packed = entry.load(Ordering::Acquire);
+                spins += 1;
+            }
+            if (packed >> 32) != expected_tag {
+                return false;
+            }
+            let slot = (packed & 0xFFFF_FFFF) as usize;
+            if slot < self.entities.len() && matches(&slot) {
+                slots.push(slot);
+            }
+        }
+        true
     }
 
     fn intersects(&self, slot: usize, area: &BoundingBox) -> bool {
@@ -683,20 +725,11 @@ impl Index {
         let Some(range) = CellRange::of(area) else {
             return (0..self.entities.len()).filter(matches).collect();
         };
+        let seq_before = self.move_seq.load(Ordering::Acquire);
         let mut slots = if range.count() <= SMALL_QUERY_CELL_LIMIT
             && range.count() <= self.cell_count.load(Ordering::Relaxed) as u64
         {
-            let mut slots: Vec<usize> = if self.oversized_len.load(Ordering::Acquire) > 0 {
-                self.oversized
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .iter()
-                    .copied()
-                    .filter(matches)
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let mut slots = Vec::new();
             for cell in range.cells() {
                 let shard = self.cell_shards[cell_shard(cell)]
                     .read()
@@ -705,19 +738,19 @@ impl Index {
                     slots.extend(members.iter().copied().filter(matches));
                 }
             }
+            if self.oversized_len.load(Ordering::Acquire) > 0 {
+                slots.extend(
+                    self.oversized
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .iter()
+                        .copied()
+                        .filter(matches),
+                );
+            }
             slots
         } else if let Some(col_range) = ColumnRange::of(area, COLUMN_SIZE) {
-            let mut slots: Vec<usize> = if self.column_oversized_len.load(Ordering::Acquire) > 0 {
-                self.column_oversized
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .iter()
-                    .copied()
-                    .filter(matches)
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let mut slots = Vec::new();
             if col_range.count() <= self.column_count.load(Ordering::Relaxed) as u64 {
                 for col in col_range.columns() {
                     let shard = self.column_shards[column_shard(col)]
@@ -739,10 +772,24 @@ impl Index {
                     }
                 }
             }
+            if self.column_oversized_len.load(Ordering::Acquire) > 0 {
+                slots.extend(
+                    self.column_oversized
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .iter()
+                        .copied()
+                        .filter(matches),
+                );
+            }
             slots
         } else {
             return (0..self.entities.len()).filter(matches).collect();
         };
+        let seq_after = self.move_seq.load(Ordering::Acquire);
+        if !self.collect_moved_slots(seq_before, seq_after, &mut slots, matches) {
+            return (0..self.entities.len()).filter(matches).collect();
+        }
         // Keep the registry order, including entities spanning several cells.
         slots.sort_unstable();
         slots.dedup();
@@ -750,14 +797,8 @@ impl Index {
     }
 
     fn entities_in_chunks(&self, chunks: &FxHashSet<Vector2<i32>>) -> Vec<Arc<dyn EntityBase>> {
-        let mut slots: Vec<usize> = if self.column_oversized_len.load(Ordering::Acquire) > 0 {
-            self.column_oversized
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-        } else {
-            Vec::new()
-        };
+        let seq_before = self.move_seq.load(Ordering::Acquire);
+        let mut slots = Vec::new();
         for chunk in chunks {
             let col = [chunk.x, chunk.y];
             let shard = self.column_shards[column_shard(col)]
@@ -766,6 +807,23 @@ impl Index {
             if let Some(members) = shard.get(&col) {
                 slots.extend(members.iter().copied());
             }
+        }
+        if self.column_oversized_len.load(Ordering::Acquire) > 0 {
+            slots.extend(
+                self.column_oversized
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .copied(),
+            );
+        }
+        let seq_after = self.move_seq.load(Ordering::Acquire);
+        if !self.collect_moved_slots(seq_before, seq_after, &mut slots, |slot| {
+            self.entities[*slot].is_some()
+        }) {
+            slots = (0..self.entities.len())
+                .filter(|&slot| self.entities[slot].is_some())
+                .collect();
         }
         slots.sort_unstable();
         slots.dedup();
@@ -1256,8 +1314,20 @@ impl EntityIndex {
         })
     }
 
-    /// Like [`Self::query`], limited to entity types that pass `matches`.
+    /// Like [`Self::query_registered`], limited to entity types that pass `matches`.
+    /// Evaluates `matches` after releasing all index locks so callers cannot invert lock order.
     pub fn query_types<F: Fn(&'static EntityType) -> bool>(
+        &self,
+        registry: &EntityRegistry,
+        area: BoundingBox,
+        matches: F,
+    ) -> impl Iterator<Item = Arc<dyn EntityBase>> + use<F> {
+        self.query_registered(registry, area)
+            .filter(move |entity| matches(entity.get_entity().entity_type))
+    }
+
+    /// Internal fast path for pure `&'static EntityType` predicates that never acquire locks.
+    pub(crate) fn query_types_pure<F: Fn(&'static EntityType) -> bool>(
         &self,
         registry: &EntityRegistry,
         area: BoundingBox,

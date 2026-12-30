@@ -683,28 +683,14 @@ fn resolve_motion(
             threats.insert(threats.boxes.len(), reach.entities, &mut budget)?;
         }
     }
-    let melee_attacker_margin = if has_conservative {
-        config.knockback_reach
-    } else {
-        BASE_MELEE_KNOCKBACK_REACH
-    };
-    for report in &reports {
-        if let EntityReach::Audited(audited) = report
-            && audited.can_knock_back
-        {
-            // Melee knockback only affects targets within movement + melee reach,
-            // not the mob's full target-sight (`audited.entities`) radius.
-            let reach = grown_body(audited, melee_attacker_margin).expand_all(3.0);
-            melee_threats.insert(melee_threats.boxes.len(), reach, &mut budget)?;
-        }
-    }
-    let has_melee_threats = !melee_threats.boxes.is_empty();
+    let mut has_melee_threats = false;
     query.stamps.resize(reports.len(), 0);
     let mut reaches = Vec::with_capacity(reports.len());
     for report in reports {
         match report {
             EntityReach::Conservative(reach) => reaches.push(reach),
             EntityReach::Audited(audited) => {
+                let can_knock_back = audited.can_knock_back;
                 let mut count = 0;
                 pushers.for_each_overlapping(query, &audited.bounding_box, &mut budget, |_| {
                     count += 1;
@@ -731,9 +717,18 @@ fn resolve_motion(
                 };
                 let extra = pushes + knockback;
                 let reach = finish(audited, extra);
-                // Travel precedes pushing. Later audited turns can only change this body's
-                // velocity for the next tick, so they do not grow its current movement bound.
+                // Travel precedes pushing and attacks. Later audited turns can only change this
+                // body's velocity for the next tick, so they do not grow its current movement bound.
                 pushers.insert(pushers.boxes.len(), reach.body, &mut budget)?;
+                if can_knock_back {
+                    // Use the attacker's resolved movement box (including pushes/knockback) + 3-block melee reach.
+                    melee_threats.insert(
+                        melee_threats.boxes.len(),
+                        reach.body.expand_all(3.0),
+                        &mut budget,
+                    )?;
+                    has_melee_threats = true;
+                }
                 reaches.push(reach);
             }
         }
@@ -791,7 +786,7 @@ fn prune_contacts(
             .par_iter()
             .zip(checks.par_iter())
             .map_init(
-                || (world.level.chunk_read_cache(&unloads), FxHashMap::default()),
+                || (unloads.chunk_read_cache(), FxHashMap::default()),
                 |(_chunk_cache, sections), (reach, check)| {
                     if reach.block_writes.is_none() || !matches!(check, BlockWriteCheck::Contact) {
                         return false;
@@ -873,6 +868,14 @@ fn prune_contacts(
         }
     }
     Some(())
+}
+
+pub(crate) fn area_may_change_blocks_on_contact(
+    world: &World,
+    area: &BoundingBox,
+    sections: &mut FxHashMap<(i32, i32, i32), bool>,
+) -> bool {
+    contact_may_change_blocks(world, &contact_box(*area), sections)
 }
 
 fn contact_may_change_blocks(
@@ -1510,6 +1513,7 @@ impl Grid {
             return false;
         }
         self.wide_cells.clear();
+        self.wide_only = false;
         self.allow_refine = false;
         self.refined = false;
         self.cells.clear();

@@ -352,6 +352,7 @@ struct EntityTicks {
     entity_count: usize,
     active_chunks: TickingChunks,
     islands: Option<entity_islands::Islands>,
+    planned_high_visibility: bool,
     ordered_callbacks: bool,
     passive_writers: Vec<usize>,
     allow_islands: bool,
@@ -1077,6 +1078,9 @@ impl World {
             for (id, raid) in guard.raid_map.drain() {
                 raids.raid_map.insert(id, raid);
             }
+            if !raids.raid_map.is_empty() {
+                self.mark_raid_active();
+            }
             raids.next_id = raids.next_id.max(guard.next_id);
             *guard = raids;
         };
@@ -1136,6 +1140,7 @@ impl World {
             || !self.pending_poi_scans.is_empty()
     }
 
+    #[expect(clippy::too_many_lines)]
     async fn tick_players(
         self: &Arc<Self>,
         server: &Arc<Server>,
@@ -1143,7 +1148,10 @@ impl World {
     ) -> Result<(), super::region::RegionAccessError> {
         let ticking_server = server.clone();
         let push_entities = server.tick_rate_manager.runs_normally();
-        if server.advanced_config.world.region_tick_scheduler {
+        if server.advanced_config.world.region_tick_scheduler
+            || server.plugin_manager.has_loaded_plugins()
+            || !server.plugin_manager.handlers.load().is_empty()
+        {
             self.run_player_batches(players.to_vec(), move |_, player| {
                 player.tick(&ticking_server);
             })
@@ -1164,11 +1172,154 @@ impl World {
         } else {
             let players = players.to_vec();
             self.run_simulation(move |world| {
-                players.par_iter().for_each(|player| {
-                    if Arc::ptr_eq(&player.world(), &world) {
-                        player.tick(&ticking_server);
+                if players.len() <= 1 {
+                    for player in &players {
+                        if Arc::ptr_eq(&player.world(), &world) {
+                            player.tick(&ticking_server);
+                        }
                     }
-                });
+                } else {
+                    // Partition players into three safety tiers:
+                    // 1. `read_only_players`: no cross-chunk side effects, no boots (Frost Walker),
+                    //    not dead/dying, and no contact-sensitive blocks (pressure plates, tripwires,
+                    //    portals, etc.) in their section — safe to tick fully in parallel even in a
+                    //    crowded lobby.
+                    // 2. `local_write_players`: may trigger local block/drop writes — grouped by
+                    //    1-chunk neighborhood so nearby writers run sequentially in world order
+                    //    while disjoint writers run in parallel.
+                    // 3. `serial_players`: cross-chunk side effects (mining, delayed destroy,
+                    //    spectator camera, sleeping, raids, vehicles/passengers/leashes) — run
+                    //    sequentially afterwards.
+                    let unload_hold = world.level.hold_unloads();
+                    let chunk_cache = unload_hold.chunk_read_cache();
+                    let contact_cache = entity_islands::ContactSectionCacheGuard::new();
+                    let mut contact_sections = rustc_hash::FxHashMap::default();
+                    let mut read_only_players: Vec<&Arc<crate::entity::player::Player>> =
+                        Vec::with_capacity(players.len());
+                    let mut local_write_players: Vec<&Arc<crate::entity::player::Player>> =
+                        Vec::new();
+                    let mut serial_players: Vec<&Arc<crate::entity::player::Player>> = Vec::new();
+                    for player in &players {
+                        if !Arc::ptr_eq(&player.world(), &world) {
+                            continue;
+                        }
+                        let has_cross_chunk_side_effects =
+                            player.mining.load(std::sync::atomic::Ordering::Relaxed)
+                                || player
+                                    .has_delayed_destroy
+                                    .load(std::sync::atomic::Ordering::Relaxed)
+                                || player.camera_target_id.load().is_some()
+                                || player.is_sleeping()
+                                || player
+                                    .living_entity
+                                    .has_effect(&pumpkin_data::effect::StatusEffect::RAID_OMEN)
+                                || player
+                                    .living_entity
+                                    .has_effect(&pumpkin_data::effect::StatusEffect::BAD_OMEN)
+                                || !entity_islands::links_of(player.as_ref()).is_empty();
+                        if has_cross_chunk_side_effects {
+                            serial_players.push(player);
+                            continue;
+                        }
+                        let has_boots = !player
+                            .living_entity
+                            .entity_equipment
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .get(&pumpkin_data::data_component_impl::EquipmentSlot::FEET)
+                            .is_empty();
+                        let bbox = player.get_entity().bounding_box.load();
+                        let may_write_locally = player.living_entity.is_dead_or_dying()
+                            || has_boots
+                            || entity_islands::area_may_change_blocks_on_contact(
+                                &world,
+                                &bbox,
+                                &mut contact_sections,
+                            );
+                        if may_write_locally {
+                            local_write_players.push(player);
+                        } else {
+                            read_only_players.push(player);
+                        }
+                    }
+                    drop(contact_cache);
+                    drop(chunk_cache);
+                    if !read_only_players.is_empty() {
+                        read_only_players
+                            .par_iter()
+                            .map_init(
+                                || unload_hold.chunk_read_cache(),
+                                |_cache, player| {
+                                    if Arc::ptr_eq(&player.world(), &world) {
+                                        player.tick(&ticking_server);
+                                    }
+                                },
+                            )
+                            .for_each(|()| {});
+                    }
+                    if local_write_players.len() <= 1 {
+                        for player in local_write_players {
+                            if Arc::ptr_eq(&player.world(), &world) {
+                                player.tick(&ticking_server);
+                            }
+                        }
+                    } else {
+                        let n = local_write_players.len();
+                        let mut parent: Vec<usize> = (0..n).collect();
+                        let find = |parent: &mut [usize], mut x: usize| {
+                            while parent[x] != x {
+                                parent[x] = parent[parent[x]];
+                                x = parent[x];
+                            }
+                            x
+                        };
+                        let mut chunk_owner: rustc_hash::FxHashMap<(i32, i32), usize> =
+                            rustc_hash::FxHashMap::with_capacity_and_hasher(
+                                n,
+                                rustc_hash::FxBuildHasher,
+                            );
+                        for (idx, player) in local_write_players.iter().enumerate() {
+                            let chunk = player.get_entity().chunk_pos.load();
+                            for dx in -1..=1 {
+                                for dz in -1..=1 {
+                                    if let Some(&other) =
+                                        chunk_owner.get(&(chunk.x + dx, chunk.y + dz))
+                                    {
+                                        let ra = find(&mut parent, idx);
+                                        let rb = find(&mut parent, other);
+                                        if ra != rb {
+                                            parent[ra] = rb;
+                                        }
+                                    }
+                                }
+                            }
+                            chunk_owner.entry((chunk.x, chunk.y)).or_insert(idx);
+                        }
+                        let mut grouped: rustc_hash::FxHashMap<
+                            usize,
+                            Vec<&Arc<crate::entity::player::Player>>,
+                        > = rustc_hash::FxHashMap::default();
+                        for (idx, player) in local_write_players.into_iter().enumerate() {
+                            let root = find(&mut parent, idx);
+                            grouped.entry(root).or_default().push(player);
+                        }
+                        let groups: Vec<Vec<&Arc<crate::entity::player::Player>>> =
+                            grouped.into_values().collect();
+                        groups.par_iter().for_each(|group| {
+                            for player in group {
+                                if Arc::ptr_eq(&player.world(), &world) {
+                                    player.tick(&ticking_server);
+                                }
+                            }
+                        });
+                    }
+                    drop(unload_hold);
+                    for player in serial_players {
+                        if Arc::ptr_eq(&player.world(), &world) {
+                            player.tick(&ticking_server);
+                        }
+                    }
+                }
                 if push_entities {
                     for player in &players {
                         player.push_entities();
@@ -1376,6 +1527,8 @@ impl World {
             let ticking_server = server.clone();
             self.run_simulation(move |world| {
                 let unload_hold = world.level.hold_unloads();
+                let cap_visibility =
+                    executing.islands.is_some() && !executing.planned_high_visibility;
                 let batches = executing.islands.as_ref().map_or_else(
                     || vec![(0..executing.tickable.len()).collect()],
                     |islands| islands.islands.clone(),
@@ -1384,8 +1537,15 @@ impl World {
                     .par_iter()
                     .with_max_len(1)
                     .map_init(
-                        || world.level.chunk_read_cache(&unload_hold),
-                        |_cache, batch| {
+                        || {
+                            (
+                                unload_hold.chunk_read_cache(),
+                                cap_visibility.then(
+                                    crate::entity::ai::target_predicate::ParallelVisibilityCapGuard::enter,
+                                ),
+                            )
+                        },
+                        |_guards, batch| {
                             let _scope = EntityTickScope;
                             batch.iter().try_for_each(|&index| {
                                 world.tick_entity_turn(&executing, index, &ticking_server, None)
@@ -1512,7 +1672,7 @@ impl World {
         active_chunks: TickingChunks,
     ) -> EntityTicks {
         let entities_to_tick = self.entities.load_full();
-        self.refresh_island_world_caches(players, &entities_to_tick);
+        self.refresh_island_world_caches(&entities_to_tick);
         let entity_count = entities_to_tick.len();
         let tickable = self.tickable_entities(&entities_to_tick, &active_chunks);
 
@@ -1560,6 +1720,8 @@ impl World {
                         .is_some_and(|mob| mob.requires_serial_tick(&server.plugin_manager))
                 });
         let ordered = needs_ordered_entity_ticks || ordered_callbacks;
+        let planned_high_visibility =
+            pumpkin_inventory::entity_equipment::has_high_mob_visibility_equipped();
         let islands = if !regional && !ordered {
             self.plan_entity_islands(
                 &server.plugin_manager,
@@ -1583,6 +1745,7 @@ impl World {
             entity_count,
             active_chunks,
             islands,
+            planned_high_visibility,
             ordered_callbacks,
             allow_islands: regional && !ordered && passive_writers.is_empty(),
             passive_writers,
@@ -1633,7 +1796,7 @@ impl World {
                     .map_init(
                         || {
                             (
-                                self.level.chunk_read_cache(&unload_hold),
+                                unload_hold.chunk_read_cache(),
                                 entity_islands::ContactSectionCacheGuard::new(),
                             )
                         },

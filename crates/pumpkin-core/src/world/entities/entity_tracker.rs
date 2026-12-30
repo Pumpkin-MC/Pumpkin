@@ -2831,9 +2831,13 @@ impl EntityTracker {
         players: &[Arc<Player>],
     ) {
         let regional = RegionContext::current().is_some();
+        let build_all_index = players.len() > 8;
         let mut all_snapshots: Vec<PlayerViewSnapshot<'_>> = Vec::with_capacity(players.len());
-        let mut snapshot_by_uuid: FxHashMap<Uuid, usize> =
-            FxHashMap::with_capacity_and_hasher(players.len(), rustc_hash::FxBuildHasher);
+        let mut snapshot_by_uuid: FxHashMap<Uuid, usize> = if build_all_index {
+            FxHashMap::with_capacity_and_hasher(players.len(), rustc_hash::FxBuildHasher)
+        } else {
+            FxHashMap::default()
+        };
         let mut all_regions: FxHashMap<(i32, i32), Vec<usize>> = FxHashMap::default();
         let mut max_vd: i32 = 0;
 
@@ -2842,11 +2846,13 @@ impl EntityTracker {
             let watched = player.watched_section.load();
             let view_distance = get_view_distance(player).get() as i32;
             max_vd = max_vd.max(std::num::NonZeroI32::from(watched.view_distance).get());
-            snapshot_by_uuid.insert(player.gameprofile.id, idx);
-            all_regions
-                .entry((watched.center.x >> 4, watched.center.y >> 4))
-                .or_default()
-                .push(idx);
+            if build_all_index {
+                snapshot_by_uuid.insert(player.gameprofile.id, idx);
+                all_regions
+                    .entry((watched.center.x >> 4, watched.center.y >> 4))
+                    .or_default()
+                    .push(idx);
+            }
             all_snapshots.push(PlayerViewSnapshot {
                 player,
                 entity_id: entity.entity_id,
@@ -2898,8 +2904,17 @@ impl EntityTracker {
         };
 
         if !moved_player_ids.is_empty() {
-            let mut moved_snapshots: Vec<PlayerViewSnapshot<'_>> = Vec::new();
-            let mut moved_by_uuid: FxHashMap<Uuid, usize> = FxHashMap::default();
+            let build_moved_index = moved_player_ids.len() > 8;
+            let mut moved_snapshots: Vec<PlayerViewSnapshot<'_>> =
+                Vec::with_capacity(moved_player_ids.len());
+            let mut moved_by_uuid: FxHashMap<Uuid, usize> = if build_moved_index {
+                FxHashMap::with_capacity_and_hasher(
+                    moved_player_ids.len(),
+                    rustc_hash::FxBuildHasher,
+                )
+            } else {
+                FxHashMap::default()
+            };
             let mut moved_regions: FxHashMap<(i32, i32), Vec<usize>> = FxHashMap::default();
             let mut moved_max_vd: i32 = 0;
             for snap in &all_snapshots {
@@ -2907,11 +2922,13 @@ impl EntityTracker {
                     let idx = moved_snapshots.len();
                     moved_max_vd = moved_max_vd
                         .max(std::num::NonZeroI32::from(snap.watched.view_distance).get());
-                    moved_by_uuid.insert(snap.player.gameprofile.id, idx);
-                    moved_regions
-                        .entry((snap.watched.center.x >> 4, snap.watched.center.y >> 4))
-                        .or_default()
-                        .push(idx);
+                    if build_moved_index {
+                        moved_by_uuid.insert(snap.player.gameprofile.id, idx);
+                        moved_regions
+                            .entry((snap.watched.center.x >> 4, snap.watched.center.y >> 4))
+                            .or_default()
+                            .push(idx);
+                    }
                     moved_snapshots.push(*snap);
                 }
             }

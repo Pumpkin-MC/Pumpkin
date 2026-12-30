@@ -491,16 +491,17 @@ impl ZombieEntityBase {
             return false;
         }
         // `target_selector` runs before `goals_selector`: a zombie can acquire and kill a
-        // nearby villager on the same tick.
+        // nearby villager on the same tick. Include margin for pushes/knockback and villager motion.
         let (horiz, vert) = self.mob_entity.audited_motion_bounds(mob, 1.0);
-        let reach = (horiz + 3.0).max(5.0);
-        let melee_area = entity
-            .bounding_box
-            .load()
-            .expand(reach, (vert + 3.0).max(5.0), reach);
+        let reach = (horiz + 3.0).max(5.0) + 8.0;
+        let melee_area =
+            entity
+                .bounding_box
+                .load()
+                .expand(reach, (vert + 3.0).max(5.0) + 4.0, reach);
         !world
             .entity_index
-            .query_types(&world.entities, melee_area, |ty| {
+            .query_types_pure(&world.entities, melee_area, |ty| {
                 ty == &EntityType::VILLAGER
             })
             .any(|candidate| villager_blocks_audit(candidate.as_ref()))

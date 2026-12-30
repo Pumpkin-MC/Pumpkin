@@ -786,6 +786,8 @@ impl World {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .has_teams_flag();
+        let has_any_poi = portal_poi.has_any_poi();
+        let has_any_raid = !raids.raid_map.is_empty();
 
         Self {
             uuid: Uuid::new_v4(),
@@ -803,8 +805,8 @@ impl World {
             scoreboard,
             scoreboard_has_teams,
             max_navigation_path_reach: std::sync::atomic::AtomicU64::new(0),
-            has_any_poi_cached: std::sync::atomic::AtomicBool::new(false),
-            has_any_raid_cached: std::sync::atomic::AtomicBool::new(false),
+            has_any_poi_cached: std::sync::atomic::AtomicBool::new(has_any_poi),
+            has_any_raid_cached: std::sync::atomic::AtomicBool::new(has_any_raid),
             any_player_hero_of_village_cached: std::sync::atomic::AtomicBool::new(true),
             any_trading_or_sleeping_villager_cached: std::sync::atomic::AtomicBool::new(true),
             worldborder: std::sync::Mutex::new(Worldborder::new(
@@ -1497,9 +1499,17 @@ impl World {
         self.has_any_poi_cached.load(Ordering::Acquire)
     }
 
+    pub(crate) fn mark_poi_active(&self) {
+        self.has_any_poi_cached.store(true, Ordering::Release);
+    }
+
     #[must_use]
     pub(crate) fn has_any_raid_cached(&self) -> bool {
         self.has_any_raid_cached.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn mark_raid_active(&self) {
+        self.has_any_raid_cached.store(true, Ordering::Release);
     }
 
     #[must_use]
@@ -1524,11 +1534,7 @@ impl World {
             .store(true, Ordering::Release);
     }
 
-    fn refresh_island_world_caches(
-        &self,
-        players: &[Arc<Player>],
-        entities: &[Arc<dyn EntityBase>],
-    ) {
+    fn refresh_island_world_caches(&self, entities: &[Arc<dyn EntityBase>]) {
         let has_poi = self
             .portal_poi
             .lock()
@@ -1542,7 +1548,8 @@ impl World {
             .raid_map
             .is_empty();
         self.has_any_raid_cached.store(has_raid, Ordering::Release);
-        let any_hero = players.iter().any(|player| {
+        let all_players = self.players.load();
+        let any_hero = all_players.iter().any(|player| {
             player
                 .living_entity
                 .has_effect(&pumpkin_data::effect::StatusEffect::HERO_OF_THE_VILLAGE)
@@ -1600,6 +1607,9 @@ impl World {
             {
                 poi_scan::scan_chunk(&mut storage, &chunk);
             }
+        }
+        if storage.has_any_poi() {
+            self.mark_poi_active();
         }
     }
 
@@ -2966,6 +2976,7 @@ impl World {
         }
     }
 
+    #[expect(clippy::too_many_lines)]
     fn apply_weather_and_spawning(self: &Arc<Self>, ticks: WeatherAndSpawning) {
         let _scope = tick::ChunkTickScope::enter(self, FxHashSet::default());
 
@@ -2979,13 +2990,18 @@ impl World {
             special_spawns,
         } = ticks;
         let shared = matches!(precipitation, Precipitation::Shared);
-        let (is_raining, is_thundering) = {
+        let has_weather_callbacks = self.server.upgrade().is_some_and(|server| {
+            server.plugin_manager.has_loaded_plugins()
+                || !server.plugin_manager.handlers.load().is_empty()
+        });
+        let read_weather = || {
             let weather = self
                 .weather
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             (weather.raining, weather.thundering)
         };
+        let (is_raining, mut is_thundering) = read_weather();
         let loaded = active_chunks.loaded(&self.level);
         match precipitation {
             Precipitation::Samples(samples) => self.apply_precipitation(samples),
@@ -3001,9 +3017,22 @@ impl World {
             }
             Precipitation::Shared => {
                 for &chunk in loaded.iter() {
-                    self.tick_chunk_weather(chunk, random_tick_speed, is_raining, is_thundering);
+                    let (chunk_raining, chunk_thundering) = if has_weather_callbacks {
+                        read_weather()
+                    } else {
+                        (is_raining, is_thundering)
+                    };
+                    self.tick_chunk_weather(
+                        chunk,
+                        random_tick_speed,
+                        chunk_raining,
+                        chunk_thundering,
+                    );
                 }
             }
+        }
+        if has_weather_callbacks {
+            is_thundering = read_weather().1;
         }
 
         // Inhabited time follows simulation distance, even outside the spawn radius.
@@ -5009,6 +5038,12 @@ impl World {
                 player.get_entity().chunk_pos.load()
             });
         drop(registration);
+        if player
+            .living_entity
+            .has_effect(&pumpkin_data::effect::StatusEffect::HERO_OF_THE_VILLAGE)
+        {
+            self.mark_hero_of_village_active();
+        }
         self.update_sleeping_player_list();
     }
 
@@ -5423,6 +5458,12 @@ impl World {
             })
         };
         self.add_arriving_player(player);
+        if player
+            .living_entity
+            .has_effect(&pumpkin_data::effect::StatusEffect::HERO_OF_THE_VILLAGE)
+        {
+            self.mark_hero_of_village_active();
+        }
         // Leaving the level dropped every entity from its client.
         self.pair_new_player_with_tracked_entities(player);
         true
@@ -6251,6 +6292,7 @@ impl World {
         }
         if let Some(poi_type) = new {
             poi.add_poi(*position, poi_type);
+            self.mark_poi_active();
         }
     }
 
@@ -7879,6 +7921,7 @@ impl World {
         for pos in positions {
             poi.add_poi(pos, PoiType::TestInstance);
         }
+        self.mark_poi_active();
     }
 
     /// Makes the saved moving blocks of a loaded chunk live in any range, like vanilla

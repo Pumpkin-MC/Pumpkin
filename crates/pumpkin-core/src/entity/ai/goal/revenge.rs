@@ -152,8 +152,32 @@ impl Goal for RevengeGoal {
         } else {
             0.0
         };
+        let mut block_reads = if self.track_target_goal.check_visibility
+            || self.alert_in_sight
+            || self.target_predicate.respects_visibility
+        {
+            follow_range.max(0.0)
+        } else {
+            0.0
+        };
+        if let Some(attacker) = mob_entity.living_entity.get_last_hurt_by_mob() {
+            let dist = mob_entity
+                .living_entity
+                .entity
+                .pos
+                .load()
+                .squared_distance_to_vec(&attacker.get_entity().pos.load())
+                .sqrt();
+            if !dist.is_finite() {
+                return None;
+            }
+            // RevengeGoal can select a distant attacker for MeleeAttackGoal's 128-block sight check
+            // or raycast directly in `alert_others` when `alert_in_sight` is enabled.
+            block_reads = block_reads.max(dist.min(128.0));
+        }
         Some(GoalReach {
             entities,
+            block_reads,
             links,
             ..GoalReach::default()
         })

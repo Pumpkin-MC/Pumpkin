@@ -143,13 +143,28 @@ impl MeleeAttackGoal {
 impl Goal for MeleeAttackGoal {
     fn tick_reach(&self, mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
         let mob_entity = mob.get_mob_entity();
-        let links = mob_entity
-            .get_target()
-            .map(|target| target.get_entity().entity_id)
-            .into_iter()
-            .collect();
+        let mut links = Vec::new();
+        let block_reads = if let Some(target) = mob_entity.get_target() {
+            let target_entity = target.get_entity();
+            links.push(target_entity.entity_id);
+            let dist = mob_entity
+                .living_entity
+                .entity
+                .pos
+                .load()
+                .squared_distance_to_vec(&target_entity.pos.load())
+                .sqrt();
+            if !dist.is_finite() {
+                return None;
+            }
+            // `MeleeAttackGoal::tick` calls `has_line_of_sight` (capped at 128 blocks).
+            dist.min(128.0)
+        } else {
+            0.0
+        };
         Some(GoalReach {
             speed: self.speed,
+            block_reads,
             can_knock_back: true,
             links,
             ..GoalReach::default()

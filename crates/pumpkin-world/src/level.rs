@@ -334,21 +334,61 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Scoped thread-local cache for [`Level::read_chunk_sync`], valid only while chunk
-/// unloads are held by an [`UnloadHold`].
-pub struct ChunkReadCacheGuard {
+/// Scoped thread-local cache for [`Level::read_chunk_sync`], tied to an [`UnloadHold`].
+pub struct ChunkReadCacheGuard<'a> {
     previous: Option<ChunkReadCache>,
+    active: bool,
+    _not_send: std::marker::PhantomData<(&'a UnloadHold<'a>, *const ())>,
 }
 
-impl Drop for ChunkReadCacheGuard {
+impl Drop for ChunkReadCacheGuard<'_> {
     fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
         let previous = self.previous.take();
-        CHUNK_READ_CACHE.with_borrow_mut(|slot| *slot = previous);
+        let _ = CHUNK_READ_CACHE.try_with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                *slot = previous;
+            }
+        });
     }
 }
 
 /// Defers every chunk unload while scheduled ticks run. See [`Level::hold_unloads`].
 pub struct UnloadHold<'a>(&'a Level);
+
+impl UnloadHold<'_> {
+    /// Enables a thread-local 4x4 chunk cache for [`Level::read_chunk_sync`] on the current
+    /// thread while this hold prevents chunk unloads.
+    #[must_use]
+    pub fn chunk_read_cache(&self) -> ChunkReadCacheGuard<'_> {
+        let cache = ChunkReadCache {
+            level_ptr: std::ptr::from_ref(self.0) as usize,
+            entries: std::array::from_fn(|_| None),
+        };
+        let installed = CHUNK_READ_CACHE
+            .try_with(|cell| {
+                cell.try_borrow_mut()
+                    .ok()
+                    .map(|mut slot| slot.replace(cache))
+            })
+            .ok()
+            .flatten();
+        installed.map_or_else(
+            || ChunkReadCacheGuard {
+                previous: None,
+                active: false,
+                _not_send: std::marker::PhantomData,
+            },
+            |previous| ChunkReadCacheGuard {
+                previous,
+                active: true,
+                _not_send: std::marker::PhantomData,
+            },
+        )
+    }
+}
 
 impl Drop for UnloadHold<'_> {
     fn drop(&mut self) {
@@ -2399,18 +2439,6 @@ impl Level {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         }
-    }
-
-    /// Enables a thread-local 4x4 chunk cache for [`Self::read_chunk_sync`] on the current
-    /// thread while `hold` prevents chunk unloads.
-    #[must_use]
-    pub fn chunk_read_cache(&self, _hold: &UnloadHold<'_>) -> ChunkReadCacheGuard {
-        let cache = ChunkReadCache {
-            level_ptr: std::ptr::from_ref(self) as usize,
-            entries: std::array::from_fn(|_| None),
-        };
-        let previous = CHUNK_READ_CACHE.with_borrow_mut(|slot| slot.replace(cache));
-        ChunkReadCacheGuard { previous }
     }
 
     pub fn read_chunk_sync<R, F: FnOnce(&SyncChunk) -> R>(

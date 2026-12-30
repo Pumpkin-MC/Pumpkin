@@ -1946,14 +1946,7 @@ impl Mob for VillagerEntity {
             return None;
         }
 
-        let mut links = crate::world::entity_islands::links_of(self);
-        let (brain_blocks_audit, walk_speed) =
-            collect_villager_brain_audit(self, &world, &mut links)?;
-        if brain_blocks_audit {
-            return None;
-        }
-
-        let (route, path_length, speed_mod) = {
+        let (route, path_length, nav_speed) = {
             let navigator = self
                 .mob_entity
                 .navigator
@@ -1970,12 +1963,21 @@ impl Mob for VillagerEntity {
                             .expand(radius, radius, radius),
                     ),
                     path_length,
-                    navigator.get_speed_modifier().max(walk_speed).max(0.8),
+                    navigator.get_speed_modifier(),
                 )
             } else {
-                (None, path_length, walk_speed.max(0.8))
+                (None, path_length, 0.0)
             }
         };
+        let block_reads = (path_length + 1.0).max(32.0);
+
+        let mut links = crate::world::entity_islands::links_of(self);
+        let (brain_blocks_audit, walk_speed) =
+            collect_villager_brain_audit(self, &world, block_reads, &mut links)?;
+        if brain_blocks_audit {
+            return None;
+        }
+        let speed_mod = nav_speed.max(walk_speed).max(0.8);
 
         let (horizontal, vertical) = self.mob_entity.audited_motion_bounds(self, speed_mod);
         let moved = entity
@@ -2022,11 +2024,11 @@ impl Mob for VillagerEntity {
         let mut reach = crate::world::entity_islands::AuditedReach {
             bounding_box: entity.bounding_box.load(),
             motion: (horizontal, vertical),
-            // Covers NearestItems (32), NearestLivingEntities (16), GolemDetected (16), gossip/POI competitor (16).
+            // Covers NearestItems (32), NearestLivingEntities (follow_range), GolemDetected (16), gossip/POI competitor (16).
             entities: follow_range.max(32.0),
             players: follow_range,
             // NearestItemSensor runs line-of-sight up to 32 blocks horizontally.
-            block_reads: (path_length + 1.0).max(32.0),
+            block_reads,
             route,
             can_knock_back: false,
             changes_blocks: false,
@@ -2112,11 +2114,21 @@ impl Mob for VillagerEntity {
     }
 }
 
+#[expect(clippy::too_many_lines)]
 fn collect_villager_brain_audit(
     villager: &VillagerEntity,
     world: &World,
+    block_reads: f64,
     links: &mut Vec<i32>,
 ) -> Option<(bool, f64)> {
+    let self_entity = villager.get_entity();
+    let self_id = self_entity.entity_id;
+    let self_pos = self_entity.pos.load();
+    let max_sight_sq = block_reads * block_reads;
+    let out_of_sight = |pos: pumpkin_util::math::vector3::Vector3<f64>| {
+        let dist_sq = pos.squared_distance_to_vec(&self_pos);
+        !dist_sq.is_finite() || dist_sq > max_sight_sq
+    };
     villager.mob_entity.try_with_existing_brain(|brain| {
         use crate::entity::ai::brain::behavior::door::interact_with_door::is_mob_interactable_door;
         use crate::entity::ai::brain::memory::types;
@@ -2183,11 +2195,47 @@ fn collect_villager_brain_audit(
         }
         if let Some(visible) = brain.get(types::NEAREST_VISIBLE_LIVING_ENTITIES) {
             for entity_ref in visible.nearby() {
-                if entity_ref.get_entity().entity_type
-                    == &pumpkin_data::entity::EntityType::VILLAGER
-                {
-                    links.push(entity_ref.get_entity().entity_id);
+                let target = entity_ref.get_entity();
+                if target.entity_id == self_id {
+                    continue;
                 }
+                if out_of_sight(target.pos.load()) {
+                    return (true, 0.0);
+                }
+                links.push(target.entity_id);
+            }
+        }
+        if let Some(living) = brain.get(types::NEAREST_LIVING_ENTITIES) {
+            for entity_ref in living {
+                let target = entity_ref.get_entity();
+                if target.entity_id == self_id {
+                    continue;
+                }
+                if out_of_sight(target.pos.load()) {
+                    return (true, 0.0);
+                }
+                links.push(target.entity_id);
+            }
+        }
+        for players_mem in [
+            brain.get(types::NEAREST_PLAYERS),
+            brain.get(types::NEAREST_VISIBLE_ATTACKABLE_PLAYERS),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for player_ref in players_mem {
+                if world.any_player_hero_of_village_cached()
+                    && player_ref
+                        .living_entity
+                        .has_effect(&pumpkin_data::effect::StatusEffect::HERO_OF_THE_VILLAGE)
+                {
+                    return (true, 0.0);
+                }
+                if out_of_sight(player_ref.get_entity().pos.load()) {
+                    return (true, 0.0);
+                }
+                links.push(player_ref.entity_id());
             }
         }
         for player_ref in [
