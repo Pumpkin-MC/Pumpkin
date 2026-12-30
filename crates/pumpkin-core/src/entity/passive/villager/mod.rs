@@ -1263,6 +1263,10 @@ impl ScreenHandlerFactory for VillagerEntity {
         );
 
         self.is_trading.store(true, Ordering::Relaxed);
+        self.get_entity()
+            .world
+            .load()
+            .mark_trading_or_sleeping_villager_active();
         *self
             .trading_player
             .lock()
@@ -1917,6 +1921,141 @@ impl Mob for VillagerEntity {
         ai::make_brain(self, packed)
     }
 
+    #[expect(clippy::too_many_lines)]
+    fn custom_audited_reach(&self) -> Option<crate::world::entity_islands::AuditedReach> {
+        if self.is_trading.load(Ordering::Relaxed)
+            || self.is_sleeping()
+            || self.mob_entity.living_entity.is_baby()
+            || self
+                .increase_profession_level_on_update
+                .load(Ordering::Relaxed)
+        {
+            return None;
+        }
+        let profession = self
+            .villager_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .profession_enum();
+        if profession == VillagerProfession::Farmer {
+            return None;
+        }
+        // `ShowTradesToPlayer` equips offer outputs in the main hand mid-tick; reject custom
+        // offers with attribute modifiers that could raise `MOVEMENT_SPEED` after planning.
+        let has_custom_offer_modifiers = self
+            .offers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|offer| {
+                offer
+                    .output
+                    .0
+                    .get_data_component::<pumpkin_data::data_component_impl::AttributeModifiersImpl>()
+                    .is_some_and(|mods| !mods.attribute_modifiers.is_empty())
+            });
+        if has_custom_offer_modifiers {
+            return None;
+        }
+        let entity = self.get_entity();
+        let world = entity.world.load();
+        if world.has_any_poi_cached() || world.has_any_raid_cached() {
+            return None;
+        }
+
+        let (route, path_length, nav_speed) = {
+            let navigator = self
+                .mob_entity
+                .navigator
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let path_length = f64::from(navigator.max_path_length(&self.mob_entity.living_entity));
+            if let Some(path) = navigator.get_path().filter(|path| !path.is_done()) {
+                let end = path.get_end_node()?.pos.0.to_f64();
+                let middle = (end + entity.pos.load()) * 0.5;
+                let radius = (path.get_node_count() - path.get_next_node_index()) as f64 + 1.0;
+                (
+                    Some(
+                        pumpkin_util::math::boundingbox::BoundingBox::new(middle, middle)
+                            .expand(radius, radius, radius),
+                    ),
+                    path_length,
+                    navigator.get_speed_modifier(),
+                )
+            } else {
+                (None, path_length, 0.0)
+            }
+        };
+        let block_reads = (path_length + 1.0).max(32.0);
+
+        let mut links = crate::world::entity_islands::links_of(self);
+        let (brain_blocks_audit, walk_speed) =
+            collect_villager_brain_audit(self, &world, block_reads, &mut links)?;
+        if brain_blocks_audit {
+            return None;
+        }
+        let speed_mod = nav_speed.max(walk_speed).max(0.8);
+
+        let (horizontal, vertical) = self.mob_entity.audited_motion_bounds(self, speed_mod);
+        let moved = entity
+            .bounding_box
+            .load()
+            .expand(horizontal, vertical, horizontal);
+        let door_scan = moved.expand(2.0, 2.0, 2.0);
+        // Any mob-interactable door reachable this tick could be toggled by `InteractWithDoor`.
+        if crate::world::entity_islands::sections_have_interactable_door(&world, &door_scan)
+            || route.is_some_and(|r| {
+                crate::world::entity_islands::sections_have_interactable_door(&world, &r)
+            })
+        {
+            return None;
+        }
+        let follow_range = self
+            .mob_entity
+            .living_entity
+            .get_attribute_value(&Attributes::FOLLOW_RANGE);
+        // GiveGiftToHero can throw gift items when a nearby player has Hero of the Village.
+        // Without active raids (checked above), no entity tick can grant Hero of the Village,
+        // so only nearby players currently holding the effect need conservative planning.
+        if world.any_player_hero_of_village_cached() {
+            let players = world.players.load_full();
+            if !players.is_empty()
+                && world
+                    .entity_index
+                    .query_players(&players, moved.expand_all(follow_range))
+                    .any(|player| {
+                        player
+                            .living_entity
+                            .has_effect(&pumpkin_data::effect::StatusEffect::HERO_OF_THE_VILLAGE)
+                    })
+            {
+                return None;
+            }
+        }
+        crate::entity::mob::game_event_listener_links(
+            &world,
+            self.movement_emission().emits_events(),
+            &moved,
+            &mut links,
+        );
+        let mut reach = crate::world::entity_islands::AuditedReach {
+            bounding_box: entity.bounding_box.load(),
+            motion: (horizontal, vertical),
+            // Covers NearestItems (32), NearestLivingEntities (follow_range), GolemDetected (16), gossip/POI competitor (16).
+            entities: follow_range.max(32.0),
+            players: follow_range,
+            // NearestItemSensor runs line-of-sight up to 32 blocks horizontally.
+            block_reads,
+            route,
+            can_knock_back: false,
+            changes_blocks: false,
+            global: false,
+            links,
+        };
+        reach.scan_contact_blocks(&world);
+        Some(reach)
+    }
+
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
         self.mob_entity.tick_brain(self);
         self.villager_ai_step();
@@ -1990,6 +2129,155 @@ impl Mob for VillagerEntity {
 
         true
     }
+}
+
+#[expect(clippy::too_many_lines)]
+fn collect_villager_brain_audit(
+    villager: &VillagerEntity,
+    world: &World,
+    block_reads: f64,
+    links: &mut Vec<i32>,
+) -> Option<(bool, f64)> {
+    let self_entity = villager.get_entity();
+    let self_id = self_entity.entity_id;
+    let self_pos = self_entity.pos.load();
+    let max_sight_sq = block_reads * block_reads;
+    let out_of_sight = |pos: pumpkin_util::math::vector3::Vector3<f64>| {
+        let dist_sq = pos.squared_distance_to_vec(&self_pos);
+        !dist_sq.is_finite() || dist_sq > max_sight_sq
+    };
+    villager.mob_entity.try_with_existing_brain(|brain| {
+        use crate::entity::ai::brain::behavior::door::interact_with_door::is_mob_interactable_door;
+        use crate::entity::ai::brain::memory::types;
+        // Any stored POI/bed/door/breeding/golem memory can trigger POI mutations,
+        // door toggles, baby spawns, or iron golem spawns outside audited bounds.
+        if brain.has_memory_value(types::LAST_SLEPT.id())
+            || brain.has_memory_value(types::HOME.id())
+            || brain.has_memory_value(types::JOB_SITE.id())
+            || brain.has_memory_value(types::POTENTIAL_JOB_SITE.id())
+            || brain.has_memory_value(types::MEETING_POINT.id())
+            || brain.has_memory_value(types::BREED_TARGET.id())
+            || brain.has_memory_value(types::HIDING_PLACE.id())
+            || brain
+                .get(types::DOORS_TO_CLOSE)
+                .is_some_and(|doors| !doors.is_empty())
+            || brain
+                .get(types::SECONDARY_JOB_SITE)
+                .is_some_and(|sites| !sites.is_empty())
+        {
+            return (true, 0.0);
+        }
+        if let Some(player) = brain.get(types::NEAREST_VISIBLE_PLAYER) {
+            if world.any_player_hero_of_village_cached()
+                && player
+                    .living_entity
+                    .has_effect(&pumpkin_data::effect::StatusEffect::HERO_OF_THE_VILLAGE)
+            {
+                return (true, 0.0);
+            }
+            links.push(player.entity_id());
+        }
+        // `InteractWithDoor` reads `types::PATH` from Brain memory (priority 0, before MoveToTargetSink).
+        if let Some(path) = brain.get(types::PATH)
+            && !path.not_started()
+            && !path.is_done()
+        {
+            for pos in [
+                path.get_previous_node().map(|n| n.pos),
+                path.get_next_node().map(|n| n.pos),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if is_mob_interactable_door(world.get_block(&pos)) {
+                    return (true, 0.0);
+                }
+            }
+        }
+        for entity_ref in [
+            brain.get(types::HURT_BY_ENTITY),
+            brain.get(types::INTERACTION_TARGET),
+            brain.get(types::NEAREST_HOSTILE),
+            brain.get(types::NEAREST_VISIBLE_ADULT),
+            brain.get(types::ATTACK_TARGET),
+            brain.get(types::AVOID_TARGET),
+            brain.get(types::NEAREST_ATTACKABLE),
+            brain.get(types::NEAREST_VISIBLE_WANTED_ITEM),
+            brain.get(types::NEAREST_VISIBLE_NEMESIS),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            links.push(entity_ref.get_entity().entity_id);
+        }
+        if let Some(visible) = brain.get(types::NEAREST_VISIBLE_LIVING_ENTITIES) {
+            for entity_ref in visible.nearby() {
+                let target = entity_ref.get_entity();
+                if target.entity_id == self_id {
+                    continue;
+                }
+                if out_of_sight(target.pos.load()) {
+                    return (true, 0.0);
+                }
+                links.push(target.entity_id);
+            }
+        }
+        if let Some(living) = brain.get(types::NEAREST_LIVING_ENTITIES) {
+            for entity_ref in living {
+                let target = entity_ref.get_entity();
+                if target.entity_id == self_id {
+                    continue;
+                }
+                if out_of_sight(target.pos.load()) {
+                    return (true, 0.0);
+                }
+                links.push(target.entity_id);
+            }
+        }
+        for players_mem in [
+            brain.get(types::NEAREST_PLAYERS),
+            brain.get(types::NEAREST_VISIBLE_ATTACKABLE_PLAYERS),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for player_ref in players_mem {
+                if world.any_player_hero_of_village_cached()
+                    && player_ref
+                        .living_entity
+                        .has_effect(&pumpkin_data::effect::StatusEffect::HERO_OF_THE_VILLAGE)
+                {
+                    return (true, 0.0);
+                }
+                if out_of_sight(player_ref.get_entity().pos.load()) {
+                    return (true, 0.0);
+                }
+                links.push(player_ref.entity_id());
+            }
+        }
+        for player_ref in [
+            brain.get(types::NEAREST_VISIBLE_ATTACKABLE_PLAYER),
+            brain.get(types::TEMPTING_PLAYER),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            links.push(player_ref.entity_id());
+        }
+        if let Some(tracker) = brain.get(types::LOOK_TARGET)
+            && let Some(tracked) = tracker.tracked_entity()
+        {
+            links.push(tracked.get_entity().entity_id);
+        }
+        let mut walk_speed = 0.0f64;
+        if let Some(walk_target) = brain.get(types::WALK_TARGET) {
+            walk_speed = f64::from(walk_target.speed_modifier());
+            if let Some(tracked) = walk_target.target().tracked_entity() {
+                links.push(tracked.get_entity().entity_id);
+            }
+        }
+        (false, walk_speed)
+    })
 }
 
 #[cfg(test)]

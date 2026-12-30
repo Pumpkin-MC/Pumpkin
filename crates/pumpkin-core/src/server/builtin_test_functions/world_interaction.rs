@@ -284,7 +284,7 @@ pub(super) async fn test_sleeper_wakes_at_daytime(test: GameTestContext) -> Game
                 let (player, world) = (player.clone(), world.clone());
                 async move {
                     test.assert_true(player.is_sleeping(), "Player woke before daytime")?;
-                    world.set_time_of_day(6000);
+                    world.set_time_of_day(6000).map_err(|err| test.fail(err))?;
                     Ok(())
                 }
             }

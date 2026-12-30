@@ -7,7 +7,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::poi::Occupancy;
 
-use super::{Controls, Goal};
+use super::{Controls, Goal, GoalReach};
 use crate::block::blocks::doors::DoorBlock;
 use crate::entity::ai::pathfinder::path::Path;
 use crate::entity::ai::util::{default_random_pos, land_random_pos};
@@ -82,6 +82,16 @@ fn is_village_poi(poi_type: PoiType) -> bool {
 }
 
 impl Goal for MoveThroughVillageGoal {
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+        if !running {
+            let world = mob.get_entity().world.load();
+            if (self.only_at_night && world.is_bright_outside()) || !world.has_any_poi_cached() {
+                return Some(GoalReach::default());
+            }
+        }
+        None
+    }
+
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         if !mob
             .get_mob_entity()

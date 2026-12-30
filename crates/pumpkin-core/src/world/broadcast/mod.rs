@@ -60,16 +60,7 @@ impl World {
         recipients: impl Iterator<Item = &'a Arc<BedrockClient>>,
     ) {
         for recipient in recipients {
-            match recipient.serialize_packet(packet) {
-                Ok(packet_data) => recipient.try_enqueue_packet(packet_data),
-                Err(err) => {
-                    error!(
-                        "Failed to serialize bedrock packet {}: {}",
-                        std::any::type_name::<P>(),
-                        err
-                    );
-                }
-            }
+            recipient.try_enqueue_broadcast_packet(packet);
         }
     }
 
@@ -205,17 +196,32 @@ impl World {
         );
     }
 
+    pub(in crate::world) fn for_each_chunk_watcher(
+        &self,
+        chunk_pos: Vector2<i32>,
+        mut visit: impl FnMut(&Arc<Player>),
+    ) {
+        let players = self.players.load_full();
+        if players.len() <= 32 {
+            for p in players.iter() {
+                if p.watched_section
+                    .load()
+                    .is_within_distance(chunk_pos.x, chunk_pos.y)
+                {
+                    visit(p);
+                }
+            }
+            return;
+        }
+        self.entity_index
+            .for_each_chunk_watcher(&players, chunk_pos, visit);
+    }
+
     /// Broadcasts a packet to all players who currently have the target chunk loaded.
     pub fn broadcast_to_chunk<P: ClientPacket>(&self, chunk_pos: Vector2<i32>, packet: &P) {
-        let players = self.players.load();
-
-        let recipients = players.iter().filter(|p| {
-            p.watched_section
-                .load()
-                .is_within_distance(chunk_pos.x, chunk_pos.y)
-        });
-
-        Self::broadcast_java_players(packet, recipients);
+        let mut recipients = Vec::new();
+        self.for_each_chunk_watcher(chunk_pos, |p| recipients.push(p.clone()));
+        Self::broadcast_java_players(packet, recipients.iter());
     }
 
     pub fn broadcast_to_chunk_bedrock<P: BClientPacket>(
@@ -223,19 +229,16 @@ impl World {
         chunk_pos: Vector2<i32>,
         packet: &P,
     ) {
-        let players = self.players.load();
-        let recipients = players.iter().filter_map(|player| {
-            if player
-                .watched_section
-                .load()
-                .is_within_distance(chunk_pos.x, chunk_pos.y)
-                && let ClientPlatform::Bedrock(client) = player.client.as_ref()
-            {
-                return Some(client);
+        let mut recipients = Vec::new();
+        self.for_each_chunk_watcher(chunk_pos, |player| {
+            if player.client.bedrock().is_some() {
+                recipients.push(player.clone());
             }
-            None
         });
-        Self::broadcast_bedrock_grouped(packet, recipients);
+        Self::broadcast_bedrock_grouped(
+            packet,
+            recipients.iter().filter_map(|p| p.client.bedrock()),
+        );
     }
 
     pub fn broadcast_to_chunk_editioned<J: ClientPacket, B: BClientPacket>(
@@ -244,17 +247,12 @@ impl World {
         je_packet: &J,
         be_packet: &B,
     ) {
-        let players = self.players.load();
+        let mut watchers = Vec::new();
+        self.for_each_chunk_watcher(chunk_pos, |p| watchers.push(p.clone()));
         let mut java_recipients = Vec::new();
         let mut bedrock_recipients = Vec::new();
 
-        let recipients = players.iter().filter(|p| {
-            p.watched_section
-                .load()
-                .is_within_distance(chunk_pos.x, chunk_pos.y)
-        });
-
-        for p in recipients {
+        for p in &watchers {
             match p.client.as_ref() {
                 ClientPlatform::Java(java_client) => java_recipients.push(java_client),
                 ClientPlatform::Bedrock(be_client) => bedrock_recipients.push(be_client),
@@ -273,18 +271,13 @@ impl World {
         except: &[uuid::Uuid],
         packet: &P,
     ) {
-        let players = self.players.load();
-
-        let recipients = players.iter().filter(|p| {
-            if except.contains(&p.get_entity().entity_uuid) {
-                return false;
+        let mut recipients = Vec::new();
+        self.for_each_chunk_watcher(chunk_pos, |p| {
+            if !except.contains(&p.get_entity().entity_uuid) {
+                recipients.push(p.clone());
             }
-            p.watched_section
-                .load()
-                .is_within_distance(chunk_pos.x, chunk_pos.y)
         });
-
-        Self::broadcast_java_players(packet, recipients);
+        Self::broadcast_java_players(packet, recipients.iter());
     }
 
     pub fn broadcast_to_chunk_except_editioned<J: ClientPacket, B: BClientPacket>(
@@ -294,20 +287,17 @@ impl World {
         je_packet: &J,
         be_packet: &B,
     ) {
-        let players = self.players.load();
-        let recipients = players.iter().filter(|p| {
-            if except.contains(&p.get_entity().entity_uuid) {
-                return false;
+        let mut watchers = Vec::new();
+        self.for_each_chunk_watcher(chunk_pos, |p| {
+            if !except.contains(&p.get_entity().entity_uuid) {
+                watchers.push(p.clone());
             }
-            p.watched_section
-                .load()
-                .is_within_distance(chunk_pos.x, chunk_pos.y)
         });
 
         let mut java_recipients = Vec::new();
         let mut bedrock_recipients = Vec::new();
 
-        for p in recipients {
+        for p in &watchers {
             match p.client.as_ref() {
                 ClientPlatform::Java(java_client) => java_recipients.push(java_client),
                 ClientPlatform::Bedrock(be_client) => bedrock_recipients.push(be_client),
