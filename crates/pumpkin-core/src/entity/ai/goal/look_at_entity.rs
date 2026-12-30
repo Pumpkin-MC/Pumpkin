@@ -303,7 +303,7 @@ mod tests {
         let (player, _peer) = java_sound_recipient(&server, &world, "Viewer")?;
         player.get_entity().set_pos(Vector3::new(40.5, 64.0, 0.5));
         let cow = CowEntity::new(Entity::new(
-            world.clone(),
+            world,
             Vector3::new(0.5, 64.0, 0.5),
             &EntityType::COW,
         ));
@@ -317,18 +317,17 @@ mod tests {
             targeting_entity_types: IDSet::IDs(vec![&EntityType::COW].into()),
             visibility: 3.0,
         });
-        {
-            // While an island tick planned without high visibility is running, a mid-tick
-            // equip cannot escape that tick's planned player reach.
-            let _cap = crate::entity::ai::target_predicate::ParallelVisibilityCapGuard::enter();
-            player
-                .living_entity
-                .entity_equipment
-                .lock()
-                .map_err(|_| "equipment")?
-                .put(&EquipmentSlot::HEAD, helmet);
-            assert!(!goal.can_start(cow.as_ref()));
-        }
+        // While an island tick planned without high visibility is running, a mid-tick
+        // equip cannot escape that tick's planned player reach.
+        let cap = crate::entity::ai::target_predicate::ParallelVisibilityCapGuard::enter();
+        player
+            .living_entity
+            .entity_equipment
+            .lock()
+            .map_err(|_| "equipment")?
+            .put(&EquipmentSlot::HEAD, helmet);
+        assert!(!goal.can_start(cow.as_ref()));
+        drop(cap);
         // Subsequent planning expands reach to cover the amplified visibility, and targeting succeeds.
         let reach = goal.tick_reach(cow.as_ref(), false).ok_or("reach")?;
         assert!(reach.players >= 40.0 && reach.entities >= 16.0);
