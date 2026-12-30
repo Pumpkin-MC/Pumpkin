@@ -147,11 +147,7 @@ fn process_loaded_chunk(
         Chunk::Proto(Box::new(proto))
     }
 }
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "Chunk loading includes saved structure reference resolution"
-)]
+ 
 pub async fn io_read_work(
     recv: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Vec<ChunkPos>>>>,
     send: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
