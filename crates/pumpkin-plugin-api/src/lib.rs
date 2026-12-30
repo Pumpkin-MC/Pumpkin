@@ -36,6 +36,7 @@ pub mod mobs;
 pub mod permissions;
 pub mod persistent_data;
 pub mod recipe;
+pub mod region;
 pub mod team;
 
 pub mod ai;
@@ -117,6 +118,7 @@ pub use recipe::{
     CookingRecipeBuilder, Ingredient, RecipeCategory, RecipeError, RecipeManager,
     RegistrableRecipe, ShapedRecipeBuilder, ShapelessRecipeBuilder,
 };
+pub use region::RegionError;
 pub use screens_wit::Screen;
 pub use statistics_wit::{CustomStatistic, StatisticCategory};
 pub use team::{PlayerTeamExt, ScoreboardTeamExt, Team, TeamSettingsBuilder};
