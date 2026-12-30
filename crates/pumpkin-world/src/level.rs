@@ -1262,10 +1262,40 @@ impl Level {
         random_tick_speed: i64,
         deferred: &crate::region::DeferredRegions,
     ) -> Vec<RandomTickSample> {
-        let mut random_ticks = Vec::new();
-        if random_tick_speed > 0 {
-            random_ticks.reserve((active_chunks.len() * 3).next_power_of_two());
+        let speed = random_tick_speed.max(0);
+        if speed == 0 {
+            return Vec::new();
         }
+        let len = active_chunks.len();
+        if len >= 128 {
+            use rayon::prelude::*;
+            let work: Vec<(Vector2<i32>, usize)> = active_chunks
+                .filter(|(pos, _)| !deferred.contains_chunk(**pos))
+                .map(|(pos, limit)| (*pos, limit))
+                .collect();
+            return work
+                .par_chunks(64)
+                .map(|batch| {
+                    let mut local = Vec::with_capacity(batch.len() * 3);
+                    for &(pos, section_limit) in batch {
+                        if let Some(chunk) = self.loaded_chunks.get(&pos) {
+                            sample_sections(
+                                chunk.value(),
+                                speed,
+                                section_limit,
+                                rand::random,
+                                &mut local,
+                            );
+                        }
+                    }
+                    local
+                })
+                .reduce(Vec::new, |mut acc, mut part| {
+                    acc.append(&mut part);
+                    acc
+                });
+        }
+        let mut random_ticks = Vec::with_capacity((len * 3).next_power_of_two());
         for (pos, section_limit) in active_chunks {
             if deferred.contains_chunk(*pos) {
                 continue;
@@ -1273,7 +1303,7 @@ impl Level {
             if let Some(chunk) = self.loaded_chunks.get(pos) {
                 sample_sections(
                     chunk.value(),
-                    random_tick_speed.max(0),
+                    speed,
                     section_limit,
                     rand::random,
                     &mut random_ticks,

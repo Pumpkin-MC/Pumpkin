@@ -1957,6 +1957,9 @@ impl LivingEntity {
         let merged = self.merge_effect(effect);
 
         if merged.changed {
+            if effect_type == &StatusEffect::HERO_OF_THE_VILLAGE {
+                self.entity.world.load().mark_hero_of_village_active();
+            }
             // The client only blends in a newly added effect.
             self.refresh_effect(&merged.active, merged.added);
         }

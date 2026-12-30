@@ -350,7 +350,7 @@ struct ActiveChunkChanges {
     migrations: Vec<Vector2<i32>>,
     activated: usize,
     forced_chunks: FxHashSet<Vector2<i32>>,
-    spawnable_chunks: i32,
+    spawnable_chunks: Option<i32>,
 }
 
 enum Precipitation {
@@ -543,6 +543,7 @@ pub struct World {
     /// Cached per-tick flags for fast island planning without locking `portal_poi` / `raids`.
     has_any_poi_cached: std::sync::atomic::AtomicBool,
     has_any_raid_cached: std::sync::atomic::AtomicBool,
+    any_player_hero_of_village_cached: std::sync::atomic::AtomicBool,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
     pub worldborder: std::sync::Mutex<Worldborder>,
     /// The world's time, including counting ticks for weather, time cycles, and statistics.
@@ -803,6 +804,7 @@ impl World {
             max_navigation_path_reach: std::sync::atomic::AtomicU64::new(0),
             has_any_poi_cached: std::sync::atomic::AtomicBool::new(false),
             has_any_raid_cached: std::sync::atomic::AtomicBool::new(false),
+            any_player_hero_of_village_cached: std::sync::atomic::AtomicBool::new(true),
             worldborder: std::sync::Mutex::new(Worldborder::new(
                 0.0,
                 0.0,
@@ -1275,12 +1277,15 @@ impl World {
         self.collect_pending_block_entity_migrations(&active_chunks, &mut migrations);
         drop(active_chunks);
         drop(tracker);
-        let spawnable_chunks = self.count_natural_spawn_chunks(
-            players
-                .iter()
-                .filter(|player| spectators_generate_chunks || !player.is_spectator())
-                .map(|player| player.get_entity().chunk_pos.load()),
-        );
+        let spawn_mobs = self.level_info.load().game_rules.spawn_mobs;
+        let spawnable_chunks = spawn_mobs.then(|| {
+            self.count_natural_spawn_chunks(
+                players
+                    .iter()
+                    .filter(|player| spectators_generate_chunks || !player.is_spectator())
+                    .map(|player| player.get_entity().chunk_pos.load()),
+            )
+        });
         ActiveChunkChanges {
             pending_generation: self.pending_generation_chunks(loaded_for_poi.iter().copied()),
             loaded_for_poi,
@@ -1415,7 +1420,11 @@ impl World {
             }
         }
 
-        self.refresh_spawn_state(|| SpawnState::new(spawnable_chunks, &self.entities, self));
+        if let Some(spawnable_chunks) = spawnable_chunks {
+            self.refresh_spawn_state(|| SpawnState::new(spawnable_chunks, &self.entities, self));
+        } else {
+            self.spawn_state.store(Arc::new(SpawnState::empty()));
+        }
     }
 
     fn refresh_spawn_state(&self, count: impl Fn() -> SpawnState) {
@@ -1491,7 +1500,18 @@ impl World {
         self.has_any_raid_cached.load(Ordering::Acquire)
     }
 
-    fn refresh_island_world_caches(&self) {
+    #[must_use]
+    pub(crate) fn any_player_hero_of_village_cached(&self) -> bool {
+        self.any_player_hero_of_village_cached
+            .load(Ordering::Acquire)
+    }
+
+    pub(crate) fn mark_hero_of_village_active(&self) {
+        self.any_player_hero_of_village_cached
+            .store(true, Ordering::Release);
+    }
+
+    fn refresh_island_world_caches(&self, players: &[Arc<Player>]) {
         let has_poi = self
             .portal_poi
             .lock()
@@ -1505,6 +1525,13 @@ impl World {
             .raid_map
             .is_empty();
         self.has_any_raid_cached.store(has_raid, Ordering::Release);
+        let any_hero = players.iter().any(|player| {
+            player
+                .living_entity
+                .has_effect(&pumpkin_data::effect::StatusEffect::HERO_OF_THE_VILLAGE)
+        });
+        self.any_player_hero_of_village_cached
+            .store(any_hero, Ordering::Release);
     }
 
     fn take_poi_chunks(
@@ -2923,6 +2950,14 @@ impl World {
             special_spawns,
         } = ticks;
         let shared = matches!(precipitation, Precipitation::Shared);
+        let (is_raining, is_thundering) = {
+            let weather = self
+                .weather
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (weather.raining, weather.thundering)
+        };
+        let loaded = active_chunks.loaded(&self.level);
         match precipitation {
             Precipitation::Samples(samples) => self.apply_precipitation(samples),
             Precipitation::Chunks(chunks) => {
@@ -2936,28 +2971,49 @@ impl World {
                 }
             }
             Precipitation::Shared => {
-                for &chunk in active_chunks.loaded(&self.level).iter() {
-                    self.tick_chunk_weather(chunk, random_tick_speed);
+                for &chunk in loaded.iter() {
+                    self.tick_chunk_weather(chunk, random_tick_speed, is_raining, is_thundering);
                 }
             }
         }
 
-        let mut spawning_chunks = std::mem::take(
-            &mut *self
-                .spawning_chunks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
         // Inhabited time follows simulation distance, even outside the spawn radius.
-        let loaded = active_chunks.loaded(&self.level);
-        for pos in loaded.iter() {
-            self.level.read_chunk_sync(pos, |chunk| {
-                chunk.inhabited_time.fetch_add(1, Relaxed);
+        if loaded.len() >= 128 {
+            loaded.par_chunks(64).for_each(|batch| {
+                for pos in batch {
+                    self.level.read_chunk_sync(pos, |chunk| {
+                        chunk.inhabited_time.fetch_add(1, Relaxed);
+                    });
+                }
             });
+        } else {
+            for pos in loaded.iter() {
+                self.level.read_chunk_sync(pos, |chunk| {
+                    chunk.inhabited_time.fetch_add(1, Relaxed);
+                });
+            }
         }
         if !spawn_list.is_empty() {
+            // Keep collected chunks published until natural spawning finishes reading them.
+            let _spawn_unloads = self.level.hold_unloads();
+            let mut spawning_chunks = std::mem::take(
+                &mut *self
+                    .spawning_chunks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            let border = self
+                .worldborder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
             let positions = if shared { loaded.as_ref() } else { &origins };
             for pos in positions {
+                if !border.contains_chunk(pos.x, pos.y)
+                    || (shared && !spawn_state.has_nearby_player(*pos))
+                {
+                    continue;
+                }
                 if let Some(chunk) = self.level.read_chunk_sync(pos, std::clone::Clone::clone) {
                     spawning_chunks.push((*pos, chunk));
                 }
@@ -2965,14 +3021,14 @@ impl World {
             // Each spawn changes the mob caps for later attempts, including those in other regions.
             spawning_chunks.shuffle(&mut rng());
             for (pos, chunk) in &spawning_chunks {
-                self.tick_spawning_chunk(*pos, chunk, &spawn_list, &spawn_state);
+                spawn_for_chunk(self, *pos, chunk, &spawn_state, &spawn_list, is_thundering);
             }
+            spawning_chunks.clear();
+            *self
+                .spawning_chunks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = spawning_chunks;
         }
-        spawning_chunks.clear();
-        *self
-            .spawning_chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = spawning_chunks;
 
         if let Some(spawners) = special_spawns {
             self.tick_special_spawners(spawners);

@@ -1497,7 +1497,7 @@ impl World {
         players: &[Arc<crate::entity::player::Player>],
         active_chunks: TickingChunks,
     ) -> EntityTicks {
-        self.refresh_island_world_caches();
+        self.refresh_island_world_caches(players);
         let entities_to_tick = self.entities.load_full();
         let entity_count = entities_to_tick.len();
         let tickable = self.tickable_entities(&entities_to_tick, &active_chunks);
@@ -1643,13 +1643,23 @@ impl World {
                     .map(|(index, _)| entities_to_tick[*index].get_entity().entity_id)
                     .zip(reaches)
                     .collect();
-                let ticking: FxHashSet<i32> = nodes.iter().map(|(id, _)| *id).collect();
-                let idle_entities: Vec<_> = entities_to_tick
-                    .iter()
-                    .map(|entity| entity.get_entity())
-                    .filter(|entity| !ticking.contains(&entity.entity_id))
-                    .map(|entity| (entity.entity_id, entity.bounding_box.load()))
-                    .collect();
+                let idle_entities: Vec<_> = if tickable.len() == entities_to_tick.len() {
+                    Vec::new()
+                } else {
+                    let mut is_ticking = vec![false; entities_to_tick.len()];
+                    for &(index, _) in tickable {
+                        is_ticking[index] = true;
+                    }
+                    entities_to_tick
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, _)| !is_ticking[*index])
+                        .map(|(_, entity)| {
+                            let base = entity.get_entity();
+                            (base.entity_id, base.bounding_box.load())
+                        })
+                        .collect()
+                };
                 // Includes the vehicle, like the pickup area.
                 let player_bodies: Vec<_> = players
                     .iter()

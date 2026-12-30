@@ -112,7 +112,12 @@ impl Drop for ContactSectionCacheGuard {
 const PUSH_SPEED: f64 = PUSH_STRENGTH * std::f64::consts::SQRT_2;
 
 /// Extra motion covered by the contact block scan.
-const SCAN_SLACK: f64 = 0.5;
+/// Covers base unarmed melee knockback (`0.8` max across any hit chain) plus slack.
+const SCAN_SLACK: f64 = 0.85;
+
+/// Upper bound on extra velocity added by any number of base unarmed melee hits
+/// (`ATTACK_KNOCKBACK == 0`: geometric limit of `0.4 * 0.5^k` = `0.8` blocks/tick).
+const BASE_MELEE_KNOCKBACK_REACH: f64 = 0.8;
 
 /// Minimum probe margin for conservative neighbour effects.
 const PUSH_SLACK: f64 = 3.0 * PUSH_SPEED;
@@ -582,6 +587,7 @@ pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
 struct PlanningBuffers {
     primary: Grid,
     secondary: Grid,
+    tertiary: Grid,
     query: Query,
     sets: DisjointSets,
     slots: FxHashMap<i32, usize>,
@@ -622,6 +628,7 @@ impl PlanningBuffers {
             || self.query.stamps.capacity() > MAX_RETAINED_ENTRIES
             || !self.primary.clear()
             || !self.secondary.clear()
+            || !self.tertiary.clear()
         {
             return false;
         }
@@ -666,22 +673,32 @@ fn resolve_motion(
     let pushers = &mut buffers.primary;
     pushers.allow_refine = true;
     let threats = &mut buffers.secondary;
+    let melee_threats = &mut buffers.tertiary;
     let query = &mut buffers.query;
+    let mut has_conservative = false;
     for report in &reports {
-        match report {
-            EntityReach::Conservative(reach) => {
-                pushers.insert(pushers.boxes.len(), reach.body, &mut budget)?;
-                threats.insert(threats.boxes.len(), reach.entities, &mut budget)?;
-            }
-            EntityReach::Audited(audited) if audited.can_knock_back => {
-                // Melee knockback only affects targets within movement + melee reach,
-                // not the mob's full target-sight (`audited.entities`) radius.
-                let reach = grown_body(audited, config.knockback_reach).expand_all(3.0);
-                threats.insert(threats.boxes.len(), reach, &mut budget)?;
-            }
-            EntityReach::Audited(_) => {}
+        if let EntityReach::Conservative(reach) = report {
+            has_conservative = true;
+            pushers.insert(pushers.boxes.len(), reach.body, &mut budget)?;
+            threats.insert(threats.boxes.len(), reach.entities, &mut budget)?;
         }
     }
+    let melee_attacker_margin = if has_conservative {
+        config.knockback_reach
+    } else {
+        BASE_MELEE_KNOCKBACK_REACH
+    };
+    for report in &reports {
+        if let EntityReach::Audited(audited) = report
+            && audited.can_knock_back
+        {
+            // Melee knockback only affects targets within movement + melee reach,
+            // not the mob's full target-sight (`audited.entities`) radius.
+            let reach = grown_body(audited, melee_attacker_margin).expand_all(3.0);
+            melee_threats.insert(melee_threats.boxes.len(), reach, &mut budget)?;
+        }
+    }
+    let has_melee_threats = !melee_threats.boxes.is_empty();
     query.stamps.resize(reports.len(), 0);
     let mut reaches = Vec::with_capacity(reports.len());
     for report in reports {
@@ -693,14 +710,26 @@ fn resolve_motion(
                     count += 1;
                 })?;
                 let pushes = PUSH_SPEED * count as f64;
-                let probe = grown_body(&audited, pushes + config.knockback_reach.max(PUSH_SLACK));
-                let threatened = threats.any_overlapping(&probe, &mut budget)?;
-                let extra = pushes
-                    + if threatened {
-                        config.knockback_reach
-                    } else {
-                        0.0
-                    };
+                let knockback = if has_conservative
+                    && threats.any_overlapping(
+                        &grown_body(&audited, pushes + config.knockback_reach.max(PUSH_SLACK)),
+                        &mut budget,
+                    )? {
+                    config.knockback_reach
+                } else if has_melee_threats
+                    && melee_threats.any_overlapping(
+                        &grown_body(
+                            &audited,
+                            pushes + BASE_MELEE_KNOCKBACK_REACH.max(PUSH_SLACK),
+                        ),
+                        &mut budget,
+                    )?
+                {
+                    BASE_MELEE_KNOCKBACK_REACH
+                } else {
+                    0.0
+                };
+                let extra = pushes + knockback;
                 let reach = finish(audited, extra);
                 // Travel precedes pushing. Later audited turns can only change this body's
                 // velocity for the next tick, so they do not grow its current movement bound.
@@ -1152,7 +1181,7 @@ fn join_entities(
             }
         } else {
             player_grid.for_each_overlapping(query, &reach.players, budget, |offset| {
-                sets.union(slot, first_player + offset)
+                sets.union(slot, first_player + offset);
             })?;
         }
         budget.spend(reach.links.len())?;
@@ -1356,7 +1385,7 @@ struct Grid {
 }
 
 impl Grid {
-    fn cell_size(&self) -> f64 {
+    const fn cell_size(&self) -> f64 {
         if self.allow_refine {
             CELL_SIZE
         } else {

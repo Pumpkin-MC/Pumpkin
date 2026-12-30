@@ -1917,6 +1917,7 @@ impl Mob for VillagerEntity {
         ai::make_brain(self, packed)
     }
 
+    #[expect(clippy::too_many_lines)]
     fn custom_audited_reach(&self) -> Option<crate::world::entity_islands::AuditedReach> {
         if self.is_trading.load(Ordering::Relaxed)
             || self.is_sleeping()
@@ -1993,18 +1994,20 @@ impl Mob for VillagerEntity {
         // GiveGiftToHero can throw gift items when a nearby player has Hero of the Village.
         // Without active raids (checked above), no entity tick can grant Hero of the Village,
         // so only nearby players currently holding the effect need conservative planning.
-        let players = world.players.load_full();
-        if !players.is_empty()
-            && world
-                .entity_index
-                .query_players(&players, moved.expand_all(follow_range))
-                .any(|player| {
-                    player
-                        .living_entity
-                        .has_effect(&pumpkin_data::effect::StatusEffect::HERO_OF_THE_VILLAGE)
-                })
-        {
-            return None;
+        if world.any_player_hero_of_village_cached() {
+            let players = world.players.load_full();
+            if !players.is_empty()
+                && world
+                    .entity_index
+                    .query_players(&players, moved.expand_all(follow_range))
+                    .any(|player| {
+                        player
+                            .living_entity
+                            .has_effect(&pumpkin_data::effect::StatusEffect::HERO_OF_THE_VILLAGE)
+                    })
+            {
+                return None;
+            }
         }
         crate::entity::mob::game_event_listener_links(
             &world,
@@ -2132,9 +2135,10 @@ fn collect_villager_brain_audit(
             return (true, 0.0);
         }
         if let Some(player) = brain.get(types::NEAREST_VISIBLE_PLAYER) {
-            if player
-                .living_entity
-                .has_effect(&pumpkin_data::effect::StatusEffect::HERO_OF_THE_VILLAGE)
+            if world.any_player_hero_of_village_cached()
+                && player
+                    .living_entity
+                    .has_effect(&pumpkin_data::effect::StatusEffect::HERO_OF_THE_VILLAGE)
             {
                 return (true, 0.0);
             }

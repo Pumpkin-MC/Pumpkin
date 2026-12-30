@@ -2805,6 +2805,7 @@ impl EntityTracker {
         );
     }
 
+    #[expect(clippy::too_many_lines)]
     fn update_tracked(
         world: &World,
         tracked_entities: &[Arc<TrackedEntity>],
