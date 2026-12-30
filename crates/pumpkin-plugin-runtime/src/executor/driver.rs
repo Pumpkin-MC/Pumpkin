@@ -6,11 +6,15 @@ use std::{
     },
 };
 
-use futures::{StreamExt, stream::FuturesUnordered};
+use futures::{
+    FutureExt, StreamExt,
+    future::{Fuse, FusedFuture},
+    stream::FuturesUnordered,
+};
 use tokio::sync::{mpsc, oneshot};
 use wasmtime::{Store, component::Accessor};
 
-use super::jobs::{AccessorJob, GuestStoreJob, StoreJob};
+use super::jobs::{AccessorJob, GuestStoreJob, StoreFuture, StoreJob};
 use crate::lifecycle::{DriverError, DriverState, Lifecycle};
 
 pub(super) enum StoreMessage<T> {
@@ -100,9 +104,16 @@ pub(super) async fn run_concurrent_driver<T>(
             loop_lifecycle.transition(DriverState::Accepting);
             let _ = ready.send(());
             let mut active_calls = FuturesUnordered::new();
+            // A Store mutation can wait for a region. Leave later submissions in
+            // the bounded queue while active guests and their imports make progress.
+            let mut store_call: Fuse<StoreFuture<'_, ()>> = Fuse::terminated();
 
             loop {
                 let message = tokio::select! {
+                    result = &mut store_call, if !store_call.is_terminated() => {
+                        result?;
+                        continue;
+                    }
                     Some(()) = active_calls.next(), if !active_calls.is_empty() => {
                         continue;
                     }
@@ -111,6 +122,10 @@ pub(super) async fn run_concurrent_driver<T>(
                         receiver.close();
                         loop {
                             let message = tokio::select! {
+                                result = &mut store_call, if !store_call.is_terminated() => {
+                                    result?;
+                                    continue;
+                                }
                                 Some(()) = active_calls.next(), if !active_calls.is_empty() => {
                                     continue;
                                 }
@@ -120,14 +135,14 @@ pub(super) async fn run_concurrent_driver<T>(
                                     );
                                     continue;
                                 }
-                                message = receiver.recv() => message,
+                                message = receiver.recv(), if store_call.is_terminated() => message,
                             };
                             let Some(message) = message else {
                                 break;
                             };
                             match message {
                                 StoreMessage::Call(job) => {
-                                    job.run_concurrent(accessor).await?;
+                                    store_call = job.run_concurrent(accessor).fuse();
                                 }
                                 StoreMessage::GuestCall(job) => {
                                     active_calls.push(accessor.spawn(async move |accessor| job.run_concurrent(accessor).await)?);
@@ -152,7 +167,7 @@ pub(super) async fn run_concurrent_driver<T>(
                         );
                         continue;
                     }
-                    message = receiver.recv() => message,
+                    message = receiver.recv(), if store_call.is_terminated() => message,
                 };
                 let Some(message) = message else {
                     loop_lifecycle.transition(DriverState::Draining);
@@ -166,7 +181,7 @@ pub(super) async fn run_concurrent_driver<T>(
 
                 match message {
                     StoreMessage::Call(job) => {
-                        job.run_concurrent(accessor).await?;
+                        store_call = job.run_concurrent(accessor).fuse();
                     }
                     StoreMessage::GuestCall(job) => {
                         active_calls.push(accessor.spawn(async move |accessor| job.run_concurrent(accessor).await)?);

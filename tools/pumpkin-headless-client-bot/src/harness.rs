@@ -37,8 +37,12 @@ pub fn test_configs(temp_dir: &tempfile::TempDir) -> (BasicConfiguration, Advanc
     (basic_config, advanced_config)
 }
 
-pub async fn create_test_server(temp_dir: &tempfile::TempDir) -> Result<Arc<Server>, String> {
-    let (basic_config, advanced_config) = test_configs(temp_dir);
+pub async fn create_test_server(
+    temp_dir: &tempfile::TempDir,
+    regional: bool,
+) -> Result<Arc<Server>, String> {
+    let (basic_config, mut advanced_config) = test_configs(temp_dir);
+    advanced_config.world.region_tick_scheduler = regional;
     Server::new(
         basic_config,
         advanced_config,

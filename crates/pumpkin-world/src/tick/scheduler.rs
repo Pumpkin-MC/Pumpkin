@@ -107,7 +107,7 @@ use std::{
 use pumpkin_util::math::position::BlockPos;
 use rustc_hash::FxHashSet;
 
-use crate::tick::{MAX_SCHEDULED_TICKS_PER_TICK, OrderedTick, ScheduledTick, TickPriority};
+use crate::tick::{OrderedTick, ScheduledTick, TickPriority};
 
 /// Scheduled ticks of one chunk, like vanilla `LevelChunkTicks`. See the module docs for the
 /// whole flow. Buffers keep their capacity when they drain.
@@ -154,44 +154,53 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
 
     pub(crate) fn due_head(&self, now: i64) -> Option<(TickPriority, i64)> {
         let mut inner = self.lock();
-        inner.now = now;
+        // A late fluid phase uses its original cutoff, but newer ticks may already be queued.
+        inner.now = inner.now.max(now);
         inner.unpack(now - 1);
         let Reverse(head) = inner.queue.peek()?;
         (head.trigger_tick <= now).then_some((head.priority, head.sub_tick_order))
     }
 
     /// Vanilla `drainFromCurrentContainer` leaves unselected ticks scheduled for deduplication.
+    /// Returns the next head and whether removing ticks changed a saved queue.
     pub(crate) fn drain_due(
         &self,
         now: i64,
         next_best: Option<(TickPriority, i64)>,
         out: &mut Vec<OrderedTick<&'a T>>,
-    ) -> Option<(TickPriority, i64)> {
+        limit: usize,
+    ) -> (Option<(TickPriority, i64)>, bool) {
         let mut inner = self.lock();
-        while out.len() < MAX_SCHEDULED_TICKS_PER_TICK {
-            let Reverse(head) = inner.queue.peek()?;
-            if head.trigger_tick > now {
-                break;
-            }
+        // A save may have run since due_head advanced the clock.
+        let saved = inner.snapshotted;
+        let before = out.len();
+        let mut next = None;
+        while out.len() < limit
+            && let Some(Reverse(head)) = inner.queue.peek()
+            && head.trigger_tick <= now
+        {
             let key = (head.priority, head.sub_tick_order);
             if next_best.is_some_and(|best| key > best) {
-                return Some(key);
+                next = Some(key);
+                break;
             }
-            let Reverse(tick) = inner.queue.pop()?;
+            let Some(Reverse(tick)) = inner.queue.pop() else {
+                break;
+            };
             inner.queued_ticks.remove(&(tick.position, tick.value));
             out.push(tick);
-            if inner.queued_ticks.is_empty() {
-                inner.snapshotted = false;
-            }
         }
-        None
+        if inner.queued_ticks.is_empty() {
+            inner.snapshotted = false;
+        }
+        (next, saved && out.len() > before)
     }
 
     /// Vanilla `startTickingChunk` for a chunk that may not run its ticks yet: saved ticks
     /// start counting down, nothing runs. Returns whether ticks are left.
     pub fn start_ticking(&self, now: i64) -> bool {
         let mut inner = self.lock();
-        inner.now = now;
+        inner.now = inner.now.max(now);
         inner.unpack(now - 1);
         !inner.queued_ticks.is_empty()
     }
@@ -200,7 +209,7 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
     /// Returns whether ticks are left.
     pub fn advance_clock(&self, now: i64) -> bool {
         let mut inner = self.lock();
-        inner.now = now;
+        inner.now = inner.now.max(now);
         !inner.queued_ticks.is_empty()
     }
 
@@ -254,9 +263,11 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
 
     pub(crate) fn append_due(&self, out: &mut Vec<OrderedTick<&'a T>>) -> (bool, bool) {
         let now = self.next_tick();
-        let saved = self.saved_ticks_will_change(now, true);
+        let mut saved = self.saved_ticks_will_change(now, true);
         if self.due_head(now).is_some() {
-            self.drain_due(now, None, out);
+            saved |= self
+                .drain_due(now, None, out, crate::tick::MAX_SCHEDULED_TICKS_PER_TICK)
+                .1;
         }
         (self.has_ticks(), saved)
     }
@@ -366,7 +377,12 @@ mod tests {
     fn step(scheduler: &ChunkTickScheduler<&'static u8>, now: i64) -> Vec<i32> {
         let mut out = Vec::new();
         scheduler.due_head(now);
-        scheduler.drain_due(now, None, &mut out);
+        scheduler.drain_due(
+            now,
+            None,
+            &mut out,
+            crate::tick::MAX_SCHEDULED_TICKS_PER_TICK,
+        );
         out.iter().map(|t| t.position.0.x).collect()
     }
 
@@ -388,7 +404,12 @@ mod tests {
         let scheduler = ChunkTickScheduler::default();
         scheduler.schedule_tick(&tick(1, 2, &A), 10, 1);
         let mut due = Vec::new();
-        scheduler.drain_due(12, None, &mut due);
+        scheduler.drain_due(
+            12,
+            None,
+            &mut due,
+            crate::tick::MAX_SCHEDULED_TICKS_PER_TICK,
+        );
         scheduler.schedule_tick(&tick(1, 8, &A), 12, 2);
         scheduler.restore_due(&due[0]);
         assert_eq!(step(&scheduler, 13), [1]);
