@@ -696,6 +696,8 @@ impl Level {
                 .as_mut(),
         );
 
+        #[cfg(any(test, feature = "test-fixtures"))]
+        crate::test_support::track_setup_level(&level_ref);
         level_ref
     }
 
@@ -2646,6 +2648,7 @@ impl Level {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestLevel;
     use pumpkin_config::world::LevelConfig;
     use pumpkin_nbt::compound::NbtCompound;
     use tempfile::TempDir;
@@ -2659,14 +2662,7 @@ mod tests {
 
     #[tokio::test]
     async fn unload_hold_defers_every_unload_until_dropped() {
-        let folder = TempDir::new().unwrap();
-        let level = Level::from_root_folder(
-            &LevelConfig::default(),
-            folder.path().to_path_buf(),
-            0,
-            Dimension::OVERWORLD,
-        )
-        .unwrap();
+        let level = TestLevel::overworld(0);
         let pos = Vector2::new(3, -2);
         assert!(!level.unload_gate().defers(pos));
         let outer = level.hold_unloads();
@@ -2677,7 +2673,6 @@ mod tests {
         assert!(level.unload_gate().defers(pos));
         drop(outer);
         assert!(!level.unload_gate().defers(pos));
-        level.shutdown().await;
     }
 
     fn run_ticks(level: &Level, active: &FxHashSet<Vector2<i32>>, speed: i64) -> TickData {
@@ -2690,13 +2685,7 @@ mod tests {
     #[tokio::test]
     async fn loaded_positions_keep_tick_order_when_the_active_area_changes()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let level = Level::from_root_folder(
-            &LevelConfig::default(),
-            folder.path().to_path_buf(),
-            0,
-            Dimension::OVERWORLD,
-        )?;
+        let level = TestLevel::overworld(0);
         let mut active = Arc::new(
             (0..64)
                 .map(|x| Vector2::new(x, 0))
@@ -2719,24 +2708,12 @@ mod tests {
         Arc::make_mut(&mut active).index_tick_order();
         assert_eq!(&*level.loaded_active_chunks(&active), &expected[..1]);
         assert_eq!(&*all, expected.as_slice());
-        level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn region_tick_bridge_drains_due_work_once_through_region_owners() {
-        let folder = TempDir::new().unwrap();
-        let config = LevelConfig {
-            region_tick_scheduler: true,
-            ..LevelConfig::default()
-        };
-        let level = Level::from_root_folder(
-            &config,
-            folder.path().to_path_buf(),
-            0,
-            Dimension::OVERWORLD,
-        )
-        .unwrap();
+        let level = TestLevel::regional(true);
         let active: FxHashSet<_> = [Vector2::new(-33, 0), Vector2::new(32, 0)]
             .into_iter()
             .collect();
@@ -2769,15 +2746,13 @@ mod tests {
         let fallback = run_ticks(&level, &active, i64::MAX);
         assert_eq!(fallback.block_ticks.len(), 1);
         assert!(run_ticks(&level, &active, 0).block_ticks.is_empty());
-        level.shutdown().await;
     }
 
     #[tokio::test]
     async fn cancelled_ticks_do_not_overwrite_a_regenerated_chunks_queue() {
-        let folder = TempDir::new().unwrap();
         let block = BlockPos::new(1, 64, 1);
         let pos = block.chunk_position();
-        let level = tick_test_level(&folder, &[pos]);
+        let level = tick_test_level(&[pos]);
         let active = Arc::new(std::iter::once(pos).collect());
         level.schedule_block_tick(&Block::REPEATER, block, 0, TickPriority::High);
         let ticks =
@@ -2790,24 +2765,13 @@ mod tests {
         drop(ticks);
         assert_eq!(replacement.block_ticks.to_vec()[0].delay, 20);
         assert!(!level.unload_gate().defers(pos));
-        level.shutdown().await;
     }
 
     #[tokio::test]
     async fn only_unstarted_updates_return_to_the_queue_after_cancellation()
     -> Result<(), Box<dyn std::error::Error>> {
         for regional in [true, false] {
-            let folder = TempDir::new()?;
-            let config = LevelConfig {
-                region_tick_scheduler: regional,
-                ..LevelConfig::default()
-            };
-            let level = Level::from_root_folder(
-                &config,
-                folder.path().to_path_buf(),
-                0,
-                Dimension::OVERWORLD,
-            )?;
+            let level = TestLevel::regional(regional);
             let first = BlockPos::new(0, 64, 0);
             let next = BlockPos::new(1, 64, 0);
             let pos = first.chunk_position();
@@ -2845,7 +2809,6 @@ mod tests {
             assert_eq!(retry.fluid_ticks[0].priority, TickPriority::Low);
             let empty = run_ticks(&level, &active.iter().copied().collect(), 0);
             assert!(empty.block_ticks.is_empty() && empty.fluid_ticks.is_empty());
-            level.shutdown().await;
         }
         Ok(())
     }
@@ -2853,13 +2816,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn scheduled_updates_pin_the_chunk_until_delivery_and_survive_reload()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = TempDir::new()?;
-        let config = LevelConfig {
-            region_tick_scheduler: true,
-            ..LevelConfig::default()
-        };
-        let level =
-            Level::from_root_folder(&config, folder.path().into(), 0, Dimension::OVERWORLD)?;
+        let level = TestLevel::regional(true);
         let pos = BlockPos::new(8, 64, 8);
         let chunk = pos.chunk_position();
         let saved = ChunkData::empty_sync(chunk.x, chunk.y);
@@ -2920,7 +2877,6 @@ mod tests {
         let empty = run_ticks(&level, &active.iter().copied().collect(), 0);
         assert!(empty.block_ticks.is_empty() && empty.fluid_ticks.is_empty());
         drop(ticket);
-        level.shutdown().await;
         Ok(())
     }
 
@@ -2931,17 +2887,7 @@ mod tests {
             ChunkSections,
             palette::{BiomePalette, BlockPalette},
         };
-        let folder = TempDir::new()?;
-        let config = LevelConfig {
-            region_tick_scheduler: true,
-            ..LevelConfig::default()
-        };
-        let level = Level::from_root_folder(
-            &config,
-            folder.path().to_path_buf(),
-            0,
-            Dimension::OVERWORLD,
-        )?;
+        let level = TestLevel::regional(true);
         let active = (0..32768)
             .map(|x| Vector2::new(x, 0))
             .collect::<FxHashSet<_>>();
@@ -2976,7 +2922,6 @@ mod tests {
             RegionTickScheduler::serial_sample_speed(1, i64::MAX)
         );
         assert!(overflow.block_ticks.is_empty() && overflow.fluid_ticks.is_empty());
-        level.shutdown().await;
         Ok(())
     }
 
@@ -3011,13 +2956,7 @@ mod tests {
     #[tokio::test]
     async fn cached_entity_chunks_are_delivered_even_when_the_channel_fills()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = TempDir::new()?;
-        let level = Level::from_root_folder(
-            &LevelConfig::default(),
-            folder.path().to_path_buf(),
-            0,
-            Dimension::OVERWORLD,
-        )?;
+        let level = TestLevel::overworld(0);
         let chunks: Vec<_> = (0..=i32::try_from(ENTITY_CHUNK_CHANNEL_CAPACITY)?)
             .map(|x| Vector2::new(x, 0))
             .collect();
@@ -3031,7 +2970,6 @@ mod tests {
             assert_eq!((chunk.x, chunk.z), (pos.x, pos.y));
             assert!(!first_load);
         }
-        level.shutdown().await;
         Ok(())
     }
 
@@ -3084,8 +3022,7 @@ mod tests {
 
     #[tokio::test]
     async fn deleting_partial_terrain_releases_its_generator() {
-        let folder = TempDir::new().unwrap();
-        let level = tick_test_level(&folder, &[]);
+        let level = tick_test_level(&[]);
         let pos = Vector2::new(0, 0);
         save_partial_terrain(&level, pos).await;
         level.chunk_saver.flush_all().await;
@@ -3095,15 +3032,13 @@ mod tests {
         );
         assert!(level.delete_chunk(pos).await);
         assert!(!level.coordinator.has_saved_generators());
-        level.shutdown().await;
     }
 
     #[tokio::test]
     async fn failed_terrain_deletion_keeps_the_pending_generator() {
         use crate::chunk::{format::pump::PumpFile, io::RegionFile};
 
-        let folder = TempDir::new().unwrap();
-        let level = tick_test_level(&folder, &[]);
+        let level = tick_test_level(&[]);
         let pos = Vector2::new(0, 0);
         let path = level
             .level_folder
@@ -3121,7 +3056,6 @@ mod tests {
         std::fs::remove_dir(&path).unwrap();
         assert!(level.delete_chunk(pos).await);
         assert!(!level.coordinator.has_saved_generators());
-        level.shutdown().await;
     }
 
     #[tokio::test]
@@ -3129,14 +3063,7 @@ mod tests {
         use crate::chunk::format::anvil::SingleChunkDataSerializer;
         use crate::tick::{ScheduledTick, TickPriority};
 
-        let folder = TempDir::new().unwrap();
-        let level = Level::from_root_folder(
-            &LevelConfig::default(),
-            folder.path().to_path_buf(),
-            0,
-            Dimension::OVERWORLD,
-        )
-        .unwrap();
+        let level = TestLevel::overworld(0);
         let pos = Vector2::new(0, 0);
         let saved = ChunkData::empty_sync(0, 0);
         saved.block_ticks.schedule_tick(
@@ -3166,7 +3093,6 @@ mod tests {
         }
         // Loaded between ticks at 0, so the tick runs after its delay, at 2.
         assert_eq!(due, [0, 1, 0]);
-        level.shutdown().await;
     }
 
     /// One level tick as `World::tick_chunks` drives it.
@@ -3175,14 +3101,8 @@ mod tests {
         level.collect_fluid_ticks(ticks, active);
     }
 
-    fn tick_test_level(folder: &TempDir, chunks: &[Vector2<i32>]) -> Arc<Level> {
-        let level = Level::from_root_folder(
-            &LevelConfig::default(),
-            folder.path().to_path_buf(),
-            0,
-            Dimension::OVERWORLD,
-        )
-        .unwrap();
+    fn tick_test_level(chunks: &[Vector2<i32>]) -> TestLevel {
+        let level = TestLevel::overworld(0);
         for &pos in chunks {
             level
                 .loaded_chunks
@@ -3201,9 +3121,8 @@ mod tests {
     #[tokio::test]
     async fn tick_limit_keeps_overflow_scheduled_across_chunks() {
         use crate::tick::TickPriority;
-        let folder = TempDir::new().unwrap();
         let chunks = [Vector2::new(0, 0), Vector2::new(1, 0)];
-        let level = tick_test_level(&folder, &chunks);
+        let level = tick_test_level(&chunks);
         let active = chunks.into_iter().collect();
         let mut ticks = TickData::default();
         for i in 0..65_536 {
@@ -3223,16 +3142,14 @@ mod tests {
         tick_level(&level, &mut ticks, &active);
         assert_eq!(ticks.block_ticks.len(), 1);
         assert_eq!(ticks.block_ticks[0].position, last);
-        level.shutdown().await;
     }
 
     #[tokio::test]
     async fn ticks_wait_in_a_chunk_that_does_not_tick() {
         use crate::tick::TickPriority;
         // Vanilla `LevelTicks.tickCheck`: the tick stays queued and runs overdue later.
-        let folder = TempDir::new().unwrap();
         let pos = Vector2::new(0, 0);
-        let level = tick_test_level(&folder, &[pos]);
+        let level = tick_test_level(&[pos]);
         level.schedule_block_tick(
             &Block::OBSERVER,
             BlockPos::new(1, 64, 1),
@@ -3248,7 +3165,6 @@ mod tests {
         tick_level(&level, &mut ticks, &std::iter::once(pos).collect());
         assert_eq!(ticks.block_ticks.len(), 1);
         assert!(!level.lock_scheduled_chunks().contains(&pos));
-        level.shutdown().await;
     }
 
     /// A chunk holding one saved observer tick with delay 2, loaded between ticks.
@@ -3287,9 +3203,8 @@ mod tests {
 
     #[tokio::test]
     async fn only_counting_down_saved_ticks_dirty_an_out_of_range_chunk() {
-        let folder = TempDir::new().unwrap();
         let pos = Vector2::new(0, 0);
-        let level = tick_test_level(&folder, &[]);
+        let level = tick_test_level(&[]);
         load_chunk_with_saved_tick(&level, pos);
         let chunk = level.loaded_chunks.get(&pos).unwrap().value().clone();
         let mut ticks = TickData::default();
@@ -3306,15 +3221,13 @@ mod tests {
         tick_level(&level, &mut ticks, &FxHashSet::default());
         assert!(chunk.is_dirty());
         assert_eq!(chunk.block_ticks.to_vec()[0].delay, 0);
-        level.shutdown().await;
     }
 
     #[tokio::test]
     async fn ticks_run_one_chunk_beyond_the_entity_ticking_range() {
         // Vanilla `inBlockTickingRange`: block ticking reaches one chunk further than entities.
-        let folder = TempDir::new().unwrap();
         // (1, 1) is in the ring, (2, 0) beyond it.
-        let level = tick_test_level(&folder, &[]);
+        let level = tick_test_level(&[]);
         for pos in [Vector2::new(1, 1), Vector2::new(2, 0)] {
             load_chunk_with_saved_tick(&level, pos);
             set_entities_live(&level, pos, true);
@@ -3326,16 +3239,14 @@ mod tests {
             tick_level(&level, &mut ticks, &active);
             assert!(ticks.block_ticks.is_empty());
         }
-        level.shutdown().await;
     }
 
     #[tokio::test]
     async fn saved_ticks_count_down_while_entities_load() {
         // Vanilla unpacks saved ticks when the chunk starts block ticking, but `tickCheck` runs
         // them only once the chunk's entities are loaded: the wait counts as delay.
-        let folder = TempDir::new().unwrap();
         let pos = Vector2::new(0, 0);
-        let level = tick_test_level(&folder, &[]);
+        let level = tick_test_level(&[]);
         load_chunk_with_saved_tick(&level, pos);
         set_entities_live(&level, pos, false);
         let active: FxHashSet<_> = std::iter::once(pos).collect();
@@ -3346,15 +3257,13 @@ mod tests {
         }
         set_entities_live(&level, pos, true);
         assert_eq!(ticks_until_due(&level, &active), 1);
-        level.shutdown().await;
     }
 
     #[tokio::test]
     async fn late_batches_share_the_levels_block_tick_limit()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = TempDir::new()?;
         let chunks = [Vector2::new(0, 0), Vector2::new(64, 0)];
-        let level = tick_test_level(&folder, &chunks);
+        let level = tick_test_level(&chunks);
         level.maintain_regions_for(chunks).await?;
         let route = level
             .regions()
@@ -3382,17 +3291,15 @@ mod tests {
         assert_eq!(due.block_ticks[0].position.chunk_position(), chunks[1]);
         assert!(due.block_claim(0).ok_or("missing late block")?.start());
         drop(due);
-        level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn late_collections_do_not_advance_the_level_clock()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = TempDir::new()?;
         let chunk = Vector2::new(0, 0);
         let pos = BlockPos::new(1, 64, 1);
-        let level = tick_test_level(&folder, &[chunk]);
+        let level = tick_test_level(&[chunk]);
         level.maintain_regions_for([chunk]).await?;
         let route = level.regions().region_at(chunk).ok_or("missing route")?;
         let mut skipped = crate::region::DeferredRegions::default();
@@ -3413,23 +3320,13 @@ mod tests {
         assert_eq!(due.block_ticks.len(), 1);
         assert!(due.block_claim(0).ok_or("missing block claim")?.start());
         drop(due);
-        level.shutdown().await;
         Ok(())
     }
 
     async fn check_late_fluid_phase(
         entities_ready: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let folder = TempDir::new()?;
-        let level = Level::from_root_folder(
-            &LevelConfig {
-                region_tick_scheduler: true,
-                ..LevelConfig::default()
-            },
-            folder.path().to_path_buf(),
-            0,
-            Dimension::OVERWORLD,
-        )?;
+        let level = TestLevel::regional(true);
         let first = BlockPos::new(1, 64, 1);
         let next = BlockPos::new(17, 64, 1);
         let chunks = [first, next].map(|pos| pos.chunk_position());
@@ -3487,7 +3384,6 @@ mod tests {
         assert!(fluids.fluid_claim(0).unwrap().start());
         drop(fluids);
         drop(blocks);
-        level.shutdown().await;
         Ok(())
     }
 
@@ -3505,17 +3401,7 @@ mod tests {
     #[tokio::test]
     async fn regional_fluids_wait_for_their_blocks_and_share_the_budget()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = TempDir::new()?;
-        let config = LevelConfig {
-            region_tick_scheduler: true,
-            ..LevelConfig::default()
-        };
-        let level = Level::from_root_folder(
-            &config,
-            folder.path().to_path_buf(),
-            0,
-            Dimension::OVERWORLD,
-        )?;
+        let level = TestLevel::regional(true);
         let near = BlockPos::new(1, 64, 1);
         let fresh = BlockPos::new(17, 64, 1);
         let far = BlockPos::new(1024, 64, 1);
@@ -3561,7 +3447,6 @@ mod tests {
         assert!(level.is_fluid_tick_scheduled(&overflow, &Fluid::WATER));
         drop(regions);
         drop(blocks);
-        level.shutdown().await;
         Ok(())
     }
 
@@ -3569,9 +3454,8 @@ mod tests {
     async fn fluid_ticks_are_collected_after_the_block_ticks() {
         use crate::tick::TickPriority;
         // Vanilla `ServerLevel.tick` runs `fluidTicks.tick` after the block ticks ran.
-        let folder = TempDir::new().unwrap();
         let pos = Vector2::new(0, 0);
-        let level = tick_test_level(&folder, &[pos]);
+        let level = tick_test_level(&[pos]);
         let active: FxHashSet<_> = std::iter::once(pos).collect();
         let (due, fresh) = (BlockPos::new(1, 64, 1), BlockPos::new(2, 64, 1));
         level.schedule_fluid_tick(&Fluid::WATER, due, 1, TickPriority::Normal);
@@ -3590,16 +3474,14 @@ mod tests {
 
         tick_level(&level, &mut ticks, &active);
         assert!(ticks.fluid_ticks.is_empty());
-        level.shutdown().await;
     }
 
     #[tokio::test]
     async fn fluid_ticks_save_with_the_level_time_during_block_ticks() {
         use crate::tick::TickPriority;
         // Vanilla `getTicksForSerialization` packs both queues with the same level time.
-        let folder = TempDir::new().unwrap();
         let pos = Vector2::new(0, 0);
-        let level = tick_test_level(&folder, &[pos]);
+        let level = tick_test_level(&[pos]);
         let active: FxHashSet<_> = std::iter::once(pos).collect();
         level.schedule_fluid_tick(
             &Fluid::WATER,
@@ -3615,14 +3497,12 @@ mod tests {
             .read_chunk_sync(&pos, |chunk| chunk.fluid_ticks.to_vec())
             .unwrap();
         assert_eq!(saved[0].delay, 4);
-        level.shutdown().await;
     }
 
     #[tokio::test]
     async fn draining_a_fluid_tick_saved_during_block_ticks_dirties_the_chunk() {
-        let folder = TempDir::new().unwrap();
         let pos = Vector2::new(0, 0);
-        let level = tick_test_level(&folder, &[pos]);
+        let level = tick_test_level(&[pos]);
         let active = std::iter::once(pos).collect();
         level.schedule_fluid_tick(
             &Fluid::WATER,
@@ -3640,7 +3520,6 @@ mod tests {
         level.collect_fluid_ticks(&mut ticks, &active);
         assert_eq!(ticks.fluid_ticks.len(), 1);
         assert!(chunk.is_dirty());
-        level.shutdown().await;
     }
 
     #[tokio::test]
@@ -3648,9 +3527,8 @@ mod tests {
         use crate::tick::TickPriority;
         // Vanilla applies entity loads between ticks, so both phases of a tick agree and
         // the block tick still runs before the fluid tick.
-        let folder = TempDir::new().unwrap();
         let pos = Vector2::new(0, 0);
-        let level = tick_test_level(&folder, &[pos]);
+        let level = tick_test_level(&[pos]);
         set_entities_live(&level, pos, false);
         let active: FxHashSet<_> = std::iter::once(pos).collect();
         level.schedule_block_tick(
@@ -3676,7 +3554,6 @@ mod tests {
 
         tick_level(&level, &mut ticks, &active);
         assert_eq!((ticks.block_ticks.len(), ticks.fluid_ticks.len()), (1, 1));
-        level.shutdown().await;
     }
 
     #[tokio::test]
@@ -3685,9 +3562,8 @@ mod tests {
             format::{anvil::WORLD_DATA_VERSION, pump::PumpFile},
             io::RegionFile,
         };
-        let folder = TempDir::new().unwrap();
         let pos = Vector2::new(0, 0);
-        let level = tick_test_level(&folder, &[]);
+        let level = tick_test_level(&[]);
         let mut root = NbtCompound::new();
         root.put_int("DataVersion", WORLD_DATA_VERSION + 1);
         let bytes = pumpkin_nbt::Nbt::new(String::new(), root).write();
@@ -3714,15 +3590,13 @@ mod tests {
                 .is_empty()
         );
         assert!(level.get_entity_chunk_sync(&pos).is_none());
-        level.shutdown().await;
     }
 
     #[tokio::test]
     async fn evicted_entity_chunk_stays_ready_until_the_tick_ends() {
         use crate::tick::TickPriority;
-        let folder = TempDir::new().unwrap();
         let pos = Vector2::new(0, 0);
-        let level = tick_test_level(&folder, &[pos]);
+        let level = tick_test_level(&[pos]);
         let active: FxHashSet<_> = std::iter::once(pos).collect();
         let water = BlockPos::new(2, 64, 1);
         let mut ticks = TickData::default();
@@ -3738,7 +3612,6 @@ mod tests {
         tick_level(&level, &mut ticks, &active);
         assert!(ticks.fluid_ticks.is_empty());
         assert_eq!(ticks.chunks_waiting_for_entities, [pos]);
-        level.shutdown().await;
     }
 
     #[tokio::test]
@@ -3746,9 +3619,8 @@ mod tests {
         use crate::tick::TickPriority;
         // Vanilla `drainContainers`: chunks don't run one after another, their ticks merge by
         // (priority, schedule order).
-        let folder = TempDir::new().unwrap();
         let (west, east) = (Vector2::new(0, 0), Vector2::new(1, 0));
-        let level = tick_test_level(&folder, &[west, east]);
+        let level = tick_test_level(&[west, east]);
         for x in [17, 1, 18, 2] {
             level.schedule_block_tick(
                 &Block::OBSERVER,
@@ -3765,19 +3637,11 @@ mod tests {
         tick_level(&level, &mut ticks, &active);
         let order: Vec<_> = ticks.block_ticks.iter().map(|t| t.position.0.x).collect();
         assert_eq!(order, [17, 1, 18, 2]);
-        level.shutdown().await;
     }
 
     #[tokio::test]
     async fn generating_entity_chunk_twice_keeps_existing_records() {
-        let folder = TempDir::new().unwrap();
-        let level = Level::from_root_folder(
-            &LevelConfig::default(),
-            folder.path().to_path_buf(),
-            0,
-            Dimension::OVERWORLD,
-        )
-        .unwrap();
+        let level = TestLevel::overworld(0);
         let pos = Vector2::new(0, 0);
 
         level.spawn_entity_generation(pos);
@@ -3793,14 +3657,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_fetch_sees_earlier_publication_and_blocks_unload_until_the_last_ticket_drops() {
-        let folder = TempDir::new().unwrap();
-        let level = Level::from_root_folder(
-            &LevelConfig::default(),
-            folder.path().to_path_buf(),
-            0,
-            Dimension::OVERWORLD,
-        )
-        .unwrap();
+        let level = TestLevel::overworld(0);
         let pos = Vector2::new(314, 271);
         let published = crate::chunk::ChunkData::empty_sync(pos.x, pos.y);
         // Publication won the race between the caller's first lookup and registration.
@@ -3819,7 +3676,6 @@ mod tests {
         assert!(!reserved());
         assert!(!level.is_chunk_retained(&pos));
         level.loaded_chunks.remove(&pos);
-        level.shutdown().await;
     }
 
     #[tokio::test]
@@ -3846,13 +3702,7 @@ mod tests {
     #[tokio::test]
     async fn deletion_waits_for_a_decoded_entity_read_to_publish()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = TempDir::new()?;
-        let level = Level::from_root_folder(
-            &LevelConfig::default(),
-            folder.path().into(),
-            0,
-            Dimension::OVERWORLD,
-        )?;
+        let level = TestLevel::overworld(0);
         let pos = Vector2::new(32, 0);
         let entity = Arc::new(ChunkEntityData {
             x: pos.x,
@@ -3873,7 +3723,6 @@ mod tests {
         let fresh = level.get_entity_chunk(pos).await;
         assert!(fresh.data.lock().unwrap().is_empty());
         assert_eq!(fresh.applied_generation.load(Ordering::Acquire), 0);
-        level.shutdown().await;
         Ok(())
     }
 
@@ -3881,13 +3730,7 @@ mod tests {
     async fn failed_entity_reset_leaves_terrain_intact() -> Result<(), Box<dyn std::error::Error>> {
         use crate::chunk::{format::pump::PumpFile, io::RegionFile};
 
-        let folder = TempDir::new()?;
-        let level = Level::from_root_folder(
-            &LevelConfig::default(),
-            folder.path().into(),
-            0,
-            Dimension::OVERWORLD,
-        )?;
+        let level = TestLevel::overworld(0);
         let pos = Vector2::new(0, 0);
         let terrain = ChunkData::empty_sync(0, 0);
         terrain.mark_dirty(true);
@@ -3901,7 +3744,6 @@ mod tests {
         )?;
         assert!(!level.delete_chunk(pos).await);
         assert!(level.is_chunk_generated(pos).await);
-        level.shutdown().await;
         Ok(())
     }
 
@@ -4133,14 +3975,7 @@ mod tests {
         use crate::biome::custom;
         use crate::chunk::palette::BiomePalette;
 
-        let folder = TempDir::new().unwrap();
-        let level = Level::from_root_folder(
-            &LevelConfig::default(),
-            folder.path().to_path_buf(),
-            0,
-            Dimension::OVERWORLD,
-        )
-        .unwrap();
+        let level = TestLevel::overworld(0);
         let old_id = 243;
         let new_id = 244;
         let name = "pumpkin_test:late_pump_biome";
@@ -4177,17 +4012,14 @@ mod tests {
             loaded.section.get_rough_biome_absolute_y(0, -64, 0),
             Some(new_id)
         );
-        level.shutdown().await;
     }
 
     #[tokio::test]
     async fn dimension_paths_26_2() {
-        let temp_dir = TempDir::new().unwrap();
+        let temp_dir = Arc::new(TempDir::new().unwrap());
         let root = temp_dir.path().to_path_buf();
-        let config = LevelConfig::default();
 
-        let overworld_level =
-            Level::from_root_folder(&config, root.clone(), 0, Dimension::OVERWORLD).unwrap();
+        let overworld_level = TestLevel::in_dimension(temp_dir.clone(), 0, Dimension::OVERWORLD);
         assert_eq!(
             overworld_level.level_folder.dim_folder,
             root.join("dimensions").join("minecraft").join("overworld")
@@ -4200,15 +4032,13 @@ mod tests {
                 .join("region")
         );
 
-        let nether_level =
-            Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_NETHER).unwrap();
+        let nether_level = TestLevel::in_dimension(temp_dir.clone(), 0, Dimension::THE_NETHER);
         assert_eq!(
             nether_level.level_folder.dim_folder,
             root.join("dimensions").join("minecraft").join("the_nether")
         );
 
-        let end_level =
-            Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_END).unwrap();
+        let end_level = TestLevel::in_dimension(temp_dir, 0, Dimension::THE_END);
         assert_eq!(
             end_level.level_folder.dim_folder,
             root.join("dimensions").join("minecraft").join("the_end")
@@ -4217,25 +4047,21 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_dimension_fallback() {
-        let temp_dir = TempDir::new().unwrap();
+        let temp_dir = Arc::new(TempDir::new().unwrap());
         let root = temp_dir.path().to_path_buf();
-        let config = LevelConfig::default();
 
         // Create legacy directories
         std::fs::create_dir_all(root.join("region")).unwrap();
         std::fs::create_dir_all(root.join("DIM-1").join("region")).unwrap();
         std::fs::create_dir_all(root.join("DIM1").join("region")).unwrap();
 
-        let overworld_level =
-            Level::from_root_folder(&config, root.clone(), 0, Dimension::OVERWORLD).unwrap();
+        let overworld_level = TestLevel::in_dimension(temp_dir.clone(), 0, Dimension::OVERWORLD);
         assert_eq!(overworld_level.level_folder.dim_folder, root);
 
-        let nether_level =
-            Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_NETHER).unwrap();
+        let nether_level = TestLevel::in_dimension(temp_dir.clone(), 0, Dimension::THE_NETHER);
         assert_eq!(nether_level.level_folder.dim_folder, root.join("DIM-1"));
 
-        let end_level =
-            Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_END).unwrap();
+        let end_level = TestLevel::in_dimension(temp_dir, 0, Dimension::THE_END);
         assert_eq!(end_level.level_folder.dim_folder, root.join("DIM1"));
     }
 }

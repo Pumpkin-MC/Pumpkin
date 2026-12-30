@@ -410,8 +410,8 @@ mod tests {
     use pumpkin_util::math::vector3::Vector3;
 
     use super::*;
-    use crate::entity::{Entity, ai::test_support::world, mob::MobEntity};
-    use crate::world::World;
+    use crate::entity::{Entity, mob::MobEntity};
+    use crate::test_support::TestWorld;
 
     struct ProbeMob(MobEntity);
 
@@ -421,8 +421,8 @@ mod tests {
         }
     }
 
-    fn probe(folder: &tempfile::TempDir) -> (Arc<World>, ProbeMob) {
-        let world = world(folder);
+    fn probe() -> (TestWorld, ProbeMob) {
+        let world = TestWorld::new();
         let mob = ProbeMob(MobEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -544,8 +544,7 @@ mod tests {
     #[tokio::test]
     async fn clear_from_a_running_callback_stops_each_goal_once_without_restoring_them()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let (world, mob) = probe(&folder);
+        let (_world, mob) = probe();
         let events = Arc::new(Mutex::new(Vec::new()));
         let other = Arc::new(Counts::default());
         mob.0.add_goal(
@@ -559,7 +558,6 @@ mod tests {
 
         mob.0.server_ai_step(&mob, &mob);
         mob.0.server_ai_step(&mob, &mob);
-        world.level.shutdown().await;
 
         assert_eq!(
             *events
@@ -577,8 +575,7 @@ mod tests {
     #[tokio::test]
     async fn replacement_registered_by_a_callback_survives_and_starts_next_pass()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let (world, mob) = probe(&folder);
+        let (_world, mob) = probe();
         let events = Arc::new(Mutex::new(Vec::new()));
         let replacement = Arc::new(Counts::default());
         mob.0.add_goal(
@@ -592,7 +589,6 @@ mod tests {
         mob.0.server_ai_step(&mob, &mob);
         let first_starts = replacement.starts.load(Ordering::Relaxed);
         mob.0.server_ai_step(&mob, &mob);
-        world.level.shutdown().await;
 
         assert_eq!(first_starts, 0);
         assert_eq!(replacement.starts.load(Ordering::Relaxed), 1);
@@ -610,15 +606,13 @@ mod tests {
     #[tokio::test]
     async fn removal_during_can_start_never_starts_the_removed_goal()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let (world, mob) = probe(&folder);
+        let (_world, mob) = probe();
         let removed = Arc::new(Counts::default());
         let other = Arc::new(Counts::default());
         mob.0.add_goal(0, RemoveWhileChecking(removed.clone()));
         mob.0.add_goal(1, count_goal(other.clone()));
 
         mob.0.server_ai_step(&mob, &mob);
-        world.level.shutdown().await;
 
         assert_eq!(removed.starts.load(Ordering::Relaxed), 0);
         assert_eq!(removed.ticks.load(Ordering::Relaxed), 0);
@@ -630,8 +624,7 @@ mod tests {
     #[tokio::test]
     async fn displaced_stop_callback_cannot_restore_a_cleared_candidate()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let (world, mob) = probe(&folder);
+        let (_world, mob) = probe();
         let old = Arc::new(Counts::default());
         let candidate = Arc::new(Counts::default());
         let enabled = Arc::new(AtomicBool::new(false));
@@ -657,7 +650,6 @@ mod tests {
         mob.0.server_ai_step(&mob, &mob);
         enabled.store(true, Ordering::Relaxed);
         mob.0.server_ai_step(&mob, &mob);
-        world.level.shutdown().await;
 
         assert_eq!(old.stops.load(Ordering::Relaxed), 1);
         assert_eq!(candidate.starts.load(Ordering::Relaxed), 0);
@@ -669,13 +661,11 @@ mod tests {
     #[tokio::test]
     async fn controls_disabled_by_can_start_are_rechecked_before_start()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let (world, mob) = probe(&folder);
+        let (_world, mob) = probe();
         let candidate = Arc::new(Counts::default());
         mob.0.add_goal(0, DisableWhileChecking(candidate.clone()));
 
         mob.0.server_ai_step(&mob, &mob);
-        world.level.shutdown().await;
 
         assert_eq!(candidate.starts.load(Ordering::Relaxed), 0);
         assert_eq!(GoalSelector::lock(&mob.0.goals_selector).goals.len(), 1);
@@ -685,8 +675,7 @@ mod tests {
     #[tokio::test]
     async fn goal_displaced_this_pass_keeps_its_other_controls_locked()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let (world, mob) = probe(&folder);
+        let (_world, mob) = probe();
         let displaced = Arc::new(Counts::default());
         let mover = Arc::new(Counts::default());
         let looker = Arc::new(Counts::default());
@@ -711,7 +700,6 @@ mod tests {
         mob.0.server_ai_step(&mob, &mob);
         let looker_starts = looker.starts.load(Ordering::Relaxed);
         mob.0.server_ai_step(&mob, &mob);
-        world.level.shutdown().await;
 
         assert_eq!(displaced.stops.load(Ordering::Relaxed), 1);
         assert_eq!(mover.starts.load(Ordering::Relaxed), 1);
@@ -723,8 +711,7 @@ mod tests {
     #[tokio::test]
     async fn target_callback_clear_prevents_regular_goals_from_starting()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let (world, mob) = probe(&folder);
+        let (_world, mob) = probe();
         let regular = Arc::new(Counts::default());
         mob.0.add_target_goal(
             0,
@@ -736,7 +723,6 @@ mod tests {
         mob.0.add_goal(0, count_goal(regular.clone()));
 
         mob.0.server_ai_step(&mob, &mob);
-        world.level.shutdown().await;
 
         assert_eq!(regular.starts.load(Ordering::Relaxed), 0);
         assert_eq!(regular.ticks.load(Ordering::Relaxed), 0);
@@ -746,8 +732,7 @@ mod tests {
     #[tokio::test]
     async fn rejected_callback_finishes_retirement_once() -> Result<(), Box<dyn std::error::Error>>
     {
-        let folder = tempfile::tempdir()?;
-        let (world, mob) = probe(&folder);
+        let (_world, mob) = probe();
         for running in [None, Some(false), Some(true)] {
             let counts = Arc::new(Counts::default());
             mob.0.add_goal(0, count_goal(counts.clone()));
@@ -768,7 +753,6 @@ mod tests {
             assert!(!called);
             assert_eq!(counts.stops.load(Ordering::Relaxed), 1);
         }
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -810,8 +794,7 @@ mod tests {
     #[tokio::test]
     async fn registering_a_goal_during_a_reach_check_invalidates_the_report()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let (world, mob) = probe(&folder);
+        let (_world, mob) = probe();
         let selector = &mob.0.goals_selector;
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (resume_tx, resume_rx) = std::sync::mpsc::channel();
@@ -833,7 +816,6 @@ mod tests {
             assert!(matches!(report.join(), Ok(None)));
             Ok(())
         })?;
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -855,8 +837,7 @@ mod tests {
     #[tokio::test]
     async fn reach_checks_use_current_goal_links_and_fall_back_during_callbacks()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let (world, mob) = probe(&folder);
+        let (_world, mob) = probe();
         let selector = &mob.0.goals_selector;
         mob.0.add_goal(0, LinkedGoal(7));
         mob.0.add_goal(1, LinkedGoal(11));
@@ -876,15 +857,13 @@ mod tests {
         assert_eq!(report(), Some(vec![7, 11]));
         mob.0.clear_ai_goals(&mob);
         assert_eq!(report(), Some(Vec::new()));
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn clearing_a_reported_goal_stops_it_on_the_removing_thread()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let (world, mob) = probe(&folder);
+        let (_world, mob) = probe();
         let stopped_on = Arc::new(Mutex::new(Vec::new()));
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (resume_tx, resume_rx) = std::sync::mpsc::channel();
@@ -920,7 +899,6 @@ mod tests {
             );
             Ok(())
         })?;
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -946,8 +924,7 @@ mod tests {
     #[tokio::test]
     async fn concurrent_clear_stops_inflight_goal_on_return_and_keeps_replacement()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let (world, mob) = probe(&folder);
+        let (_world, mob) = probe();
         let counts = Arc::new(Counts::default());
         let replacement = Arc::new(Counts::default());
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
@@ -972,7 +949,6 @@ mod tests {
             Ok(())
         })?;
         mob.0.server_ai_step(&mob, &mob);
-        world.level.shutdown().await;
 
         assert_eq!(counts.stops.load(Ordering::Relaxed), 1);
         assert_eq!(replacement.starts.load(Ordering::Relaxed), 1);

@@ -530,15 +530,14 @@ impl EntityBase for ShulkerBulletEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
     use crate::entity::passive::cow::CowEntity;
+    use crate::test_support::TestWorld;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[tokio::test]
     async fn vanilla_bullet_nbt_preserves_the_target_and_flight_segment() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let bullet = ShulkerBulletEntity::orphan(Entity::new(
             world.clone(),
             Vector3::default(),
@@ -564,14 +563,12 @@ mod tests {
         nbt.put_string("Dir", "invalid".into());
         bullet.read_custom_nbt(&nbt);
         assert_eq!(bullet.current_dir.load(Ordering::Relaxed), DIR_NONE);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn steering_uses_target_height_and_reports_the_retained_target() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let position = Vector3::new(0.5, 64.0, 0.5);
         let owner = Entity::new(world.clone(), position, &EntityType::SHULKER);
         let target = CowEntity::new(Entity::new(world.clone(), position, &EntityType::COW));
@@ -597,7 +594,6 @@ mod tests {
             bullet.target().map(|entity| entity.get_entity().entity_id),
             Some(target.get_entity().entity_id),
         );
-        world.level.shutdown().await;
         Ok(())
     }
 }

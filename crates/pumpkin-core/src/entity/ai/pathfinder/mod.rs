@@ -2754,10 +2754,8 @@ mod tests {
     use pumpkin_util::math::boundingbox::EntityDimensions;
 
     use super::*;
-    use crate::entity::{
-        Entity,
-        ai::test_support::{world, world_in_dimension},
-    };
+    use crate::entity::Entity;
+    use crate::test_support::TestWorld;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -2771,8 +2769,7 @@ mod tests {
 
     #[tokio::test]
     async fn water_navigation_finishes_at_the_position_it_steers_toward() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let living = living(world.clone(), &EntityType::COD);
         living.entity.touching_water.store(true, Ordering::Relaxed);
         let target = BlockPos::new(0, 64, 0);
@@ -2780,7 +2777,6 @@ mod tests {
         let mut navigation = WaterBoundPathNavigation::new(false);
         navigation.move_to_path(Some(path), 1.0, &living);
         let steering_target = navigation.tick(&living);
-        world.level.shutdown().await;
         assert!(steering_target.is_none());
         assert!(navigation.is_done());
         Ok(())
@@ -2788,8 +2784,7 @@ mod tests {
 
     #[tokio::test]
     async fn fish_paths_cross_water_plants() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let chunk = pumpkin_world::chunk::ChunkData::empty_sync(0, 0);
         for z in 0..=4 {
             chunk.set_block_absolute_y(0, 64, z, pumpkin_data::Block::WATER.default_state.id);
@@ -2815,20 +2810,17 @@ mod tests {
                 plant.name
             );
         }
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn swim_search_starts_at_the_current_mob_footprint() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let living = living(world.clone(), &EntityType::IRON_GOLEM);
         let mut navigation =
             PathNavigation::new(EvaluatorKind::Swim(SwimNodeEvaluator::new(false)));
 
         let path = navigation.compute_path(&living, living.entity.pos.load(), 0);
-        world.level.shutdown().await;
 
         let start = path
             .as_ref()
@@ -2841,8 +2833,7 @@ mod tests {
     #[tokio::test]
     async fn floating_search_uses_water_contact_instead_of_falling_to_the_world_floor() -> TestResult
     {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let living = living(world.clone(), &EntityType::COW);
         living.entity.touching_water.store(true, Ordering::Relaxed);
         living.entity.on_ground.store(false, Ordering::Relaxed);
@@ -2856,7 +2847,6 @@ mod tests {
         let airborne = navigation
             .inner
             .compute_path(&living, living.entity.pos.load(), 0);
-        world.level.shutdown().await;
 
         assert_eq!(
             floating.and_then(|path| path.get_node(0).map(|node| node.pos.0.y)),
@@ -2871,8 +2861,7 @@ mod tests {
 
     #[tokio::test]
     async fn search_and_surface_scan_use_the_dimension_height_limits() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        let world = TestWorld::in_dimension(Dimension::THE_NETHER);
         let living = living(world.clone(), &EntityType::COW);
         living.entity.on_ground.store(false, Ordering::Relaxed);
         let mut navigation = GroundPathNavigation::new();
@@ -2881,7 +2870,6 @@ mod tests {
             .inner
             .compute_path(&living, living.entity.pos.load(), 0);
         let surface = PathNavigation::find_surface_position(&world, BlockPos::new(0, 64, 0));
-        world.level.shutdown().await;
 
         assert_eq!(
             path.and_then(|path| path.get_node(0).map(|node| node.pos.0.y)),
@@ -2893,8 +2881,7 @@ mod tests {
 
     #[tokio::test]
     async fn waypoint_reach_uses_current_dimensions_after_a_size_change() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let living = living(world.clone(), &EntityType::IRON_GOLEM);
         living.entity.pos.store(Vector3::new(-0.1, 64.0, 0.5));
         living.entity.on_ground.store(true, Ordering::Relaxed);
@@ -2927,7 +2914,6 @@ mod tests {
         living.entity.pos.store(Vector3::new(2.6, 64.0, 0.5));
         navigation.tick(&living);
         let second = navigation.get_path().map(Path::get_next_node_index);
-        world.level.shutdown().await;
 
         assert_eq!((first, second), (Some(1), Some(2)));
         Ok(())
@@ -2935,8 +2921,7 @@ mod tests {
 
     #[tokio::test]
     async fn waypoint_reach_advances_on_a_diagonal_inside_the_axis_box() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let living = living(world.clone(), &EntityType::CREEPER);
         // Width 0.6 → radius 0.45. 0.40 on both axes is inside vanilla's box and
         // outside a hypot circle of the same radius. Stay on the approach side so
@@ -2959,7 +2944,6 @@ mod tests {
 
         navigation.tick(&living);
         let next = navigation.get_path().map(Path::get_next_node_index);
-        world.level.shutdown().await;
 
         assert_eq!(next, Some(1));
         Ok(())
@@ -2968,8 +2952,7 @@ mod tests {
     #[tokio::test]
     async fn search_closes_nodes_before_evaluating_neighbors_and_resets_between_searches()
     -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let living = living(world.clone(), &EntityType::BAT);
         let data = MobData::from_entity(&living, &world);
         let mut evaluator = EvaluatorKind::Fly(FlyNodeEvaluator::new());
@@ -2990,7 +2973,6 @@ mod tests {
             assert!(!neighbors.iter().any(|node| node.pos == start.pos));
             evaluator.done();
         }
-        world.level.shutdown().await;
         assert!(
             paths[0]
                 .as_ref()
@@ -3003,8 +2985,7 @@ mod tests {
     async fn flying_navigation_advances_from_the_start_node_and_gains_height() -> TestResult {
         use crate::entity::{ai::control::MoveControlTrait, passive::allay::AllayEntity};
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let allay = AllayEntity::new(crate::entity::Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -3048,7 +3029,6 @@ mod tests {
             living.travel_flying(allay.as_ref());
         }
         let pos = living.entity.pos.load();
-        world.level.shutdown().await;
         assert!(pos.y > 65.0, "Allay failed to gain height: {pos:?}");
         assert!(
             pos.x > 1.0,
@@ -3061,8 +3041,7 @@ mod tests {
     async fn flying_navigation_cuts_a_corner_when_the_flight_line_is_clear() -> TestResult {
         use crate::entity::passive::allay::AllayEntity;
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let allay = AllayEntity::new(crate::entity::Entity::new(
             world.clone(),
             Vector3::new(1.0, 64.0, 0.5),
@@ -3086,20 +3065,17 @@ mod tests {
         );
         navigation.tick(living);
         let next_index = navigation.get_path().map(Path::get_next_node_index);
-        world.level.shutdown().await;
         assert_eq!(next_index, Some(1));
         Ok(())
     }
 
     #[tokio::test]
     async fn navigation_respects_a_zero_search_budget() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let living = living(world.clone(), &EntityType::BAT);
         let mut navigation = FlyingPathNavigation::new();
         navigation.set_max_visited_nodes_multiplier(0.0);
         let path = navigation.create_path(&living, Vector3::new(8.0, 64.0, 0.0), 0);
-        world.level.shutdown().await;
         assert_eq!(path.as_ref().map(Path::get_node_count), Some(1));
         assert!(path.is_some_and(|path| !path.can_reach()));
         Ok(())
@@ -3107,8 +3083,7 @@ mod tests {
 
     #[tokio::test]
     async fn repeated_target_preserves_progress_but_new_target_replaces_the_route() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let living = living(world.clone(), &EntityType::BAT);
         let mut navigation = FlyingPathNavigation::new();
         navigation.move_to_coords(8.0, 64.0, 0.0, 1.0, &living);
@@ -3121,7 +3096,6 @@ mod tests {
         navigation.move_to_coords(0.0, 64.0, 8.0, 1.0, &living);
         navigation.tick(&living);
         let target = navigation.get_path().map(Path::get_target);
-        world.level.shutdown().await;
         assert_eq!(reused_index, Some(3));
         assert_eq!(target, Some(BlockPos::new(0, 64, 8)));
         Ok(())
@@ -3129,8 +3103,7 @@ mod tests {
 
     #[tokio::test]
     async fn reachability_query_does_not_retarget_the_installed_route() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let living = living(world.clone(), &EntityType::BAT);
         let mut navigation = FlyingPathNavigation::new();
         let path = navigation.create_path(&living, Vector3::new(8.0, 64.0, 0.0), 0);
@@ -3143,15 +3116,13 @@ mod tests {
             .world_age = 21;
         navigation.recompute_path(&living);
         let target = navigation.get_path().map(Path::get_target);
-        world.level.shutdown().await;
         assert_eq!(target, Some(BlockPos::new(8, 64, 0)));
         Ok(())
     }
 
     #[tokio::test]
     async fn explicit_path_and_cancellation_supersede_pending_requests() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let living = living(world.clone(), &EntityType::COW);
         let mut navigation = GroundPathNavigation::new();
         let destination = BlockPos::new(8, 64, 0);
@@ -3167,7 +3138,6 @@ mod tests {
         navigation.move_to_path(None, 1.0, &living);
         navigation.tick(&living);
         let cancelled = navigation.get_path().is_none();
-        world.level.shutdown().await;
         assert_eq!(installed, Some(destination));
         assert!(cancelled);
         Ok(())
@@ -3176,8 +3146,7 @@ mod tests {
     #[tokio::test]
     async fn recomputation_waits_past_twenty_ticks_and_until_ground_navigation_is_eligible()
     -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let living = living(world.clone(), &EntityType::COW);
         living.entity.on_ground.store(true, Ordering::Relaxed);
         let mut navigation = GroundPathNavigation::new();
@@ -3223,15 +3192,13 @@ mod tests {
         living.entity.on_ground.store(true, Ordering::Relaxed);
         navigation.tick(&living);
         let recomputed = navigation.get_path().map(Path::get_next_node_index);
-        world.level.shutdown().await;
         assert_eq!(recomputed, Some(1));
         assert!(!navigation.inner.has_delayed_recomputation);
         Ok(())
     }
     #[tokio::test]
     async fn wall_climber_resolves_pending_search_before_using_its_fallback() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let living = living(world.clone(), &EntityType::SPIDER);
         living.entity.on_ground.store(true, Ordering::Relaxed);
         let mut navigation = WallClimberNavigation::new();
@@ -3239,14 +3206,12 @@ mod tests {
         navigation.move_to_coords(8.0, 64.0, 0.0, 1.0, &living);
         navigation.tick(&living);
         let target = navigation.get_path().map(Path::get_target);
-        world.level.shutdown().await;
         assert_eq!(target, Some(BlockPos::new(8, 64, 0)));
         Ok(())
     }
     #[tokio::test]
     async fn invalidation_uses_remaining_nodes_and_the_actual_path_end() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let living = living(world.clone(), &EntityType::BAT);
         living.entity.pos.store(Vector3::new(0.0, 65.0, 1.0));
         let mut navigation = FlyingPathNavigation::new();
@@ -3276,14 +3241,12 @@ mod tests {
         assert!(navigation.should_recompute_path(&living, BlockPos::new(4, 64, 0)));
         navigation.recompute_path(&living);
         assert!(!navigation.should_recompute_path(&living, BlockPos::new(3, 64, 0)));
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn move_to_path_preserves_progress_for_equivalent_node_coordinates() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let living = living(world.clone(), &EntityType::COW);
         let mut navigation = GroundPathNavigation::new();
         let target = BlockPos::new(2, 64, 0);
@@ -3333,7 +3296,6 @@ mod tests {
         );
         assert!(navigation.is_idle());
 
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -3343,8 +3305,7 @@ mod tests {
         use pumpkin_util::math::{boundingbox::BoundingBox, vector2::Vector2};
         use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         world
             .level
             .loaded_chunks
@@ -3364,14 +3325,12 @@ mod tests {
             "fence collision extending into y+1 must be detected"
         );
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn wall_climber_move_to_path_restores_fallback_after_stop() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let chunk = pumpkin_world::chunk::ChunkData::empty_sync(0, 0);
         for x in 0..=6 {
             for z in 0..=6 {
@@ -3435,7 +3394,6 @@ mod tests {
         assert_eq!(navigation.path_to_position, Some(destination));
         assert_eq!(navigation.get_speed_modifier(), 1.25);
 
-        world.level.shutdown().await;
         Ok(())
     }
 }

@@ -2182,15 +2182,18 @@ impl GameTestWorld for ServerGameTestWorld {
 mod tests {
     use super::*;
     use crate::entity::ai::test_support::world as create_world;
+    use crate::test_support::TestWorld;
     use pumpkin_util::math::vector3::Vector3;
     use pumpkin_world::chunk::ChunkData;
     use std::time::Duration;
 
     #[tokio::test]
-    async fn forced_chunk_waits_for_entities_then_becomes_ready()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = create_world(&folder);
+    async fn forced_chunk_waits_for_entities_then_becomes_ready() {
+        // The first readiness check must run before the entity task can make progress.
+        TestWorld::run_on_level(check_forced_chunk_readiness).await;
+    }
+
+    async fn check_forced_chunk_readiness(world: Arc<World>) {
         let chunk = Vector2::new(0, 0);
         world
             .level
@@ -2213,13 +2216,12 @@ mod tests {
                 tokio::task::yield_now().await;
             }
         })
-        .await?;
+        .await
+        .expect("forced chunk did not become ready");
         assert!(world.level.clean_memory().is_empty());
 
         drop(adapter);
         assert_eq!(world.level.clean_memory(), vec![chunk]);
-        world.level.shutdown().await;
-        Ok(())
     }
 
     #[tokio::test]
@@ -2291,8 +2293,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_structure_block_entity_does_not_fail_placement()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = create_world(&folder);
+        let world = TestWorld::new();
         let chunk = Vector2::new(0, 0);
         world
             .level
@@ -2313,7 +2314,6 @@ mod tests {
         assert_eq!(world.level.get_block_state(&position), block_state);
 
         drop(adapter);
-        world.level.shutdown().await;
         Ok(())
     }
 }

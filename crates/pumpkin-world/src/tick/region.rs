@@ -1579,18 +1579,11 @@ mod tests {
     #[tokio::test]
     async fn sparse_selection_preserves_seeded_samples_across_loads()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::level::{Level, LoadedChunkChange};
+        use crate::level::LoadedChunkChange;
+        use crate::test_support::TestLevel;
         use crate::tick::ActiveChunks;
-        use pumpkin_config::world::LevelConfig;
-        use pumpkin_data::dimension::Dimension;
 
-        let folder = tempfile::tempdir()?;
-        let level = Level::from_root_folder(
-            &LevelConfig::default(),
-            folder.path().to_path_buf(),
-            0,
-            Dimension::OVERWORLD,
-        )?;
+        let level = TestLevel::overworld(0);
         let (loaded, _, _) = fixture();
         let mut active = ActiveChunks::default();
         let mut original = FxHashSet::default();
@@ -1630,7 +1623,6 @@ mod tests {
             assert_eq!(actual.random_ticks.len(), 14 * positions.len());
         }
         scheduler.shutdown().await;
-        level.shutdown().await;
         Ok(())
     }
 

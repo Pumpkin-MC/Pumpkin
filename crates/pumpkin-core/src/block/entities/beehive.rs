@@ -679,6 +679,7 @@ impl BeehiveBlockEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{TestServer, TestWorld};
 
     #[test]
     fn failed_release_restores_over_capacity_nbt_in_order() {
@@ -722,8 +723,7 @@ mod tests {
             }
         }
 
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(104, 64, 104);
         let chunk = pos.chunk_position();
@@ -791,7 +791,6 @@ mod tests {
         assert!(
             BeeNestLikeProperties::from_state_id(world.get_block_state_id(&pos)).honey_level > 0
         );
-        server.shutdown().await;
         Ok(())
     }
 
@@ -800,8 +799,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::boss::wither::WitherEntity;
 
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let pos = BlockPos::new(8, 64, 8);
         world.level.loaded_chunks.insert(
             pos.chunk_position(),
@@ -843,14 +841,12 @@ mod tests {
                 .iter()
                 .any(|e| e.get_entity().entity_type == &EntityType::BEE)
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn nectar_occupant_waits_for_an_open_exit() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let pos = BlockPos::new(8, 64, 8);
         let flower = pos.up();
         world.level.loaded_chunks.insert(
@@ -915,7 +911,6 @@ mod tests {
             .ok_or("expected a bee")?;
         assert_eq!(released.saved_flower_pos(), Some(flower));
         assert!(!released.has_nectar());
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -943,8 +938,7 @@ mod tests {
             }
         }
 
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(4, 64, 4);
         let flower = pos.up();
@@ -1002,7 +996,6 @@ mod tests {
         assert!(pick_nbt.get_list("bees").is_none());
         assert!(pick_nbt.get_int_array("flower_pos").is_some());
 
-        server.shutdown().await;
         Ok(())
     }
 
@@ -1013,8 +1006,7 @@ mod tests {
         use pumpkin_util::random::{RandomGenerator, legacy_rand::LegacyRand};
         use pumpkin_world::generation::feature::features::tree::decorator::beehive::BeehiveTreeDecorator;
 
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let log = BlockPos::new(8, 64, 8);
         world.level.loaded_chunks.insert(
             log.chunk_position(),
@@ -1047,7 +1039,6 @@ mod tests {
                 Some("minecraft:bee")
             );
         }
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -1056,8 +1047,7 @@ mod tests {
     {
         use crate::block::{BlockBehaviour, GetStateForNeighborUpdateArgs};
 
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let pos = BlockPos::new(6, 64, 6);
         world.level.loaded_chunks.insert(
             pos.chunk_position(),
@@ -1104,7 +1094,6 @@ mod tests {
         reloaded.write_nbt(&mut after);
         assert_eq!(after.get_list("bees"), Some([].as_slice()));
 
-        world.level.shutdown().await;
         Ok(())
     }
 }

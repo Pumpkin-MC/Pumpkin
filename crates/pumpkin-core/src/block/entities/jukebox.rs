@@ -645,7 +645,8 @@ pub fn build_jukebox_actor(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::{Entity, ai::test_support::world, passive::allay::AllayEntity};
+    use crate::entity::{Entity, passive::allay::AllayEntity};
+    use crate::test_support::TestWorld;
     use pumpkin_data::{entity::EntityType, item::Item};
     use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 
@@ -663,8 +664,7 @@ mod tests {
     #[tokio::test]
     async fn removing_the_record_through_inventory_stops_allay_dancing()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         world.level.loaded_chunks.insert(
             Vector2::new(0, 0),
             pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
@@ -681,7 +681,6 @@ mod tests {
         assert!(allay.is_dancing());
         jukebox.remove_stack(0);
         assert!(!allay.is_dancing());
-        world.level.shutdown().await;
         Ok(())
     }
 

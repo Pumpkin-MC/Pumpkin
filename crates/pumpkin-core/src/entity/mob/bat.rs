@@ -322,14 +322,13 @@ impl CustomSound for BatEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
+    use crate::test_support::TestWorld;
     use pumpkin_data::entity::EntityType;
 
     #[tokio::test]
     async fn bat_flags_preserve_other_bits_when_resting_changes()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let bat = BatEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -347,7 +346,6 @@ mod tests {
         bat.set_roosting(true);
         bat.mob_write_nbt(&mut saved);
         assert_eq!(saved.get_byte("BatFlags"), Some(-127));
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -359,8 +357,7 @@ mod tests {
         };
         use pumpkin_data::Block;
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let pos = BlockPos::new(0, 64, 0);
         let bat = BatEntity::new(Entity::new(
             world.clone(),
@@ -387,7 +384,6 @@ mod tests {
             .living_entity
             .fall(bat.as_ref(), -10.0, false);
         let fall_distance = bat.mob_entity.living_entity.entity.fall_distance.load();
-        world.level.shutdown().await;
         assert_eq!(normal, 0);
         assert_eq!(weighted, 0);
         assert_eq!(fall_distance, 0.0);
@@ -397,8 +393,7 @@ mod tests {
     #[tokio::test]
     async fn damage_wakes_bat_before_hurt_cooldown_but_not_when_invulnerable()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let bat = BatEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -417,7 +412,6 @@ mod tests {
         bat.mob_entity.living_entity.last_damage_taken.store(2.0);
         let cooldown_damage = bat.damage(bat.as_ref(), 1.0, DamageType::GENERIC);
         let woke_up = !bat.is_roosting();
-        world.level.shutdown().await;
 
         assert!(!invulnerable_damage);
         assert!(stayed_roosting);

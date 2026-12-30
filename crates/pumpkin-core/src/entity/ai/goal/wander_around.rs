@@ -203,14 +203,14 @@ impl Goal for WanderAroundGoal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::{Entity, ai::test_support::world, passive::cow::CowEntity};
+    use crate::entity::{Entity, passive::cow::CowEntity};
+    use crate::test_support::TestWorld;
     use pumpkin_data::entity::EntityType;
     use std::sync::atomic::Ordering::Relaxed;
 
     #[tokio::test]
     async fn idle_mobs_only_stroll_when_forced() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let cow = CowEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -226,7 +226,6 @@ mod tests {
         goal.trigger();
         assert!(goal.can_start(cow.as_ref()));
         assert!(!goal.can_start(cow.as_ref()));
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -238,8 +237,7 @@ mod tests {
         };
         use crate::entity::passive::iron_golem::IronGolemEntity;
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let golem = IronGolemEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -260,7 +258,6 @@ mod tests {
             goal.set_interval(1);
             assert!(goal.can_start(golem.as_ref()));
         }
-        world.level.shutdown().await;
         Ok(())
     }
 }

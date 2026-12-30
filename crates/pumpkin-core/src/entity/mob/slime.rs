@@ -222,12 +222,12 @@ mod tests {
     use pumpkin_nbt::compound::NbtCompound;
 
     use super::*;
-    use crate::entity::ai::test_support::world;
     use crate::plugin::{
         BoxFuture, EventRwHandler,
         api::events::{EventPriority, entity::entity_dismount::EntityDismountEvent},
     };
     use crate::server::Server;
+    use crate::test_support::{TestServer, TestWorld};
 
     struct CancelDismount(AtomicUsize);
 
@@ -246,8 +246,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn split_attempts_dismount_once() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let listener = Arc::new(CancelDismount(AtomicUsize::new(0)));
         server
@@ -273,7 +272,6 @@ mod tests {
             .iter()
             .filter(|child| child.get_entity().entity_type == &EntityType::SLIME)
             .count();
-        server.shutdown().await;
         assert!((2..=4).contains(&children));
         assert_eq!(listener.0.load(Ordering::Relaxed), 1);
         Ok(())
@@ -282,8 +280,7 @@ mod tests {
     #[tokio::test]
     async fn zero_speed_requests_are_consumed_as_movement_operations()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let slime = SlimeEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -317,7 +314,6 @@ mod tests {
             control.tick(&*slime);
             living.get_speed()
         };
-        world.level.shutdown().await;
         assert_eq!((speed, delay, pending), (0.0, 9, false));
         assert_eq!(waiting_speed, 0.5);
         assert_eq!(living.movement_input.load().z, 0.0);
@@ -326,8 +322,7 @@ mod tests {
 
     #[tokio::test]
     async fn size_is_loaded_before_the_health() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let slime = SlimeEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -340,7 +335,6 @@ mod tests {
         let default_health = health.load();
         nbt.put_float("Health", 10.0);
         slime.read_nbt_non_mut(&nbt);
-        world.level.shutdown().await;
         assert_eq!(slime.get_size(), 4);
         assert_eq!((default_health, health.load()), (16.0, 10.0));
         Ok(())

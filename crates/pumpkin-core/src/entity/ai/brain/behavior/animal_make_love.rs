@@ -224,8 +224,8 @@ mod tests {
 
     use super::*;
     use crate::entity::Entity;
-    use crate::entity::ai::test_support::world;
     use crate::entity::passive::pig::PigEntity;
+    use crate::test_support::{TestServer, TestWorld};
 
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, mpsc};
@@ -234,7 +234,6 @@ mod tests {
     use pumpkin_data::{dimension::Dimension, environment_attribute::Activity};
 
     use crate::entity::ai::brain::{Brain, activity::ActivityData, behavior::OneShot};
-    use crate::entity::ai::test_support::server;
     use crate::entity::passive::frog::FrogEntity;
     use crate::plugin::{
         BoxFuture, EventRwHandler,
@@ -307,8 +306,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn frog_breeding_event_can_read_target_and_veto_pregnancy()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let frog = |x| {
             FrogEntity::new(Entity::new(
@@ -404,14 +402,12 @@ mod tests {
             });
             assert_eq!(partner_target, expected_target);
         }
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn a_hurt_animal_loses_its_love() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let pig = PigEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -421,7 +417,6 @@ mod tests {
 
         pig.actually_hurt(pig.as_ref(), DamageType::GENERIC, None, None, 1.0);
         let in_love = pig.mob_entity.is_in_love();
-        world.level.shutdown().await;
 
         assert!(!in_love);
         Ok(())
@@ -430,8 +425,7 @@ mod tests {
     #[tokio::test]
     async fn it_only_mates_with_another_animal_that_is_in_love()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let pig = || {
             PigEntity::new(Entity::new(
                 world.clone(),
@@ -446,7 +440,6 @@ mod tests {
         partner.mob_entity.set_love_ticks(600, None);
         let both_in_love = can_mate(first.as_ref(), partner.as_ref());
         let with_itself = can_mate(first.as_ref(), first.as_ref());
-        world.level.shutdown().await;
 
         assert_eq!(
             (partner_not_in_love, both_in_love, with_itself),

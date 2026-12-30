@@ -193,12 +193,11 @@ impl WanderingTraderSpawner {
 
 #[tokio::test]
 async fn traders_use_the_rule_after_precipitation() -> Result<(), Box<dyn std::error::Error>> {
-    use crate::entity::ai::test_support;
+    use crate::test_support::TestServer;
     use crate::world::{Precipitation, TickingChunks};
     use pumpkin_data::dimension::Dimension;
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::regional_server(&folder).await?;
+    let server = TestServer::regional();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let set_traders = |enabled| {
         world.level_info.rcu(|info| {
@@ -216,6 +215,5 @@ async fn traders_use_the_rule_after_precipitation() -> Result<(), Box<dyn std::e
     set_traders(true);
     world.apply_weather_and_spawning(plan);
     assert_eq!(delay.load(Relaxed), DEFAULT_TICK_DELAY);
-    server.shutdown().await;
     Ok(())
 }

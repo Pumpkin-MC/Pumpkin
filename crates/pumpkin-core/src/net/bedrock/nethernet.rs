@@ -59,6 +59,7 @@ mod scoreboard_tests {
         BoxFuture, EventPriority, EventRwHandler, server::packet::PacketSentEvent,
     };
     use crate::server::Server;
+    use crate::test_support::TestServer;
     use crate::world::scoreboard::{
         BedrockDisplaySlot, BedrockScoreboardBuilder, BedrockSortOrder, ScoreboardObjective,
     };
@@ -128,20 +129,24 @@ mod scoreboard_tests {
     #[tokio::test]
     async fn scoreboard_callback_kick_waits_for_its_disconnect_to_be_written()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = Server::new(
-            BasicConfiguration {
-                default_level_name: folder.path().to_string_lossy().into_owned(),
-                allow_nether: false,
-                allow_end: false,
-                ..Default::default()
-            },
-            AdvancedConfiguration::default(),
-            TelemetryConfig::default(),
-            VanillaData::default(),
-            Vec::new(),
-        )
-        .await?;
+        let server = TestServer::start(async |folder| {
+            let mut advanced = AdvancedConfiguration::default();
+            // The test client skips login, so there is no need to fetch authentication keys.
+            advanced.networking.bedrock.authentication.enabled = false;
+            Server::new(
+                BasicConfiguration {
+                    default_level_name: folder.path().to_string_lossy().into_owned(),
+                    allow_nether: false,
+                    allow_end: false,
+                    ..Default::default()
+                },
+                advanced,
+                TelemetryConfig::default(),
+                VanillaData::default(),
+                Vec::new(),
+            )
+            .await
+        })?;
         for reentrant in [false, true] {
             let client = test_client(&server).await?;
             let mut queue = client
@@ -199,9 +204,6 @@ mod scoreboard_tests {
             }
             tokio::time::timeout(Duration::from_secs(5), client.await_close_interrupt()).await?;
             client.await_tasks().await;
-        }
-        for world in server.worlds.load().iter() {
-            world.level.shutdown().await;
         }
         Ok(())
     }
@@ -337,14 +339,16 @@ mod scoreboard_tests {
         };
         let mut advanced = AdvancedConfiguration::default();
         advanced.networking.bedrock.online_mode = false;
-        let server = Server::new(
-            basic,
-            advanced,
-            TelemetryConfig::default(),
-            VanillaData::default(),
-            Vec::new(),
-        )
-        .await?;
+        let server = TestServer::configured(
+            folder,
+            Server::new(
+                basic,
+                advanced,
+                TelemetryConfig::default(),
+                VanillaData::default(),
+                Vec::new(),
+            ),
+        )?;
         let world = server
             .worlds
             .load()
@@ -416,7 +420,6 @@ mod scoreboard_tests {
         assert_callbacks_are_deferred(&server, &client, player, &mut queue).await?;
         assert_staged_display_replays(&server, &world).await?;
         client.session.close().await;
-        world.level.shutdown().await;
         Ok(())
     }
 

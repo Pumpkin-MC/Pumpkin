@@ -90,15 +90,15 @@ impl EntityBase for EnderDragonPart {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::{ai::test_support, projectile::owner::ProjectileOwner};
+    use crate::entity::projectile::owner::ProjectileOwner;
+    use crate::test_support::TestServer;
     use pumpkin_data::{dimension::Dimension, entity::EntityType};
     use pumpkin_util::math::boundingbox::BoundingBox;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dragon_tail_outside_parent_box_tracks_parent_lifetime()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let dragon = EnderDragonEntity::new(Entity::new(
             world.clone(),
@@ -137,7 +137,6 @@ mod tests {
         assert_eq!(player.get_camera_entity_id(), player.entity_id());
         assert!(world.get_entity_or_part(tail_id).is_none());
         assert!(world.get_entities_at_box(&tip).is_empty());
-        server.shutdown().await;
         Ok(())
     }
 }

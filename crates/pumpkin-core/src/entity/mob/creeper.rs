@@ -477,7 +477,7 @@ mod tests {
     use crate::entity::ai::{goal::Goal, test_support};
     use crate::entity::item::ItemEntity;
     use crate::entity::r#type::from_type;
-    use crate::test_support::TestWorld;
+    use crate::test_support::{TestServer, TestWorld};
     use pumpkin_data::{dimension::Dimension, effect::StatusEffect, potion::Effect};
     use pumpkin_util::math::vector3::Vector3;
     use uuid::Uuid;
@@ -487,8 +487,7 @@ mod tests {
 
     #[tokio::test]
     async fn dying_targets_stop_swelling_and_dead_creepers_never_finish_the_fuse() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let creeper = CreeperEntity::new(Entity::new(world.clone(), POS, &EntityType::CREEPER));
         let victim = from_type(&EntityType::ZOMBIE, POS, &world, Uuid::new_v4());
@@ -514,7 +513,6 @@ mod tests {
             creeper.mob_tick(&*creeper);
         }
         assert!(!creeper.get_entity().is_removed());
-        server.shutdown().await;
         Ok(())
     }
 
@@ -546,8 +544,7 @@ mod tests {
 
     #[tokio::test]
     async fn ignition_consumes_the_held_item_and_cloud_uses_a_quarter_duration() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Igniter")?;
         let creeper = CreeperEntity::new(Entity::new(world.clone(), POS, &EntityType::CREEPER));
@@ -617,7 +614,6 @@ mod tests {
                 .get_living_entity()
                 .is_some_and(|living| living.has_effect(&StatusEffect::SPEED))
         );
-        server.shutdown().await;
         Ok(())
     }
 }

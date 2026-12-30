@@ -242,7 +242,8 @@ fn throw_item(tick: &mut BrainTick<'_>, target_pos: Vector3<f64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::{Entity, ai::test_support::world};
+    use crate::entity::Entity;
+    use crate::test_support::TestWorld;
     use pumpkin_data::entity::EntityType;
     use pumpkin_world::chunk::{
         ChunkData,
@@ -250,10 +251,11 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn unloaded_noteblock_is_reloaded_without_forgetting_the_target()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+    async fn unloaded_noteblock_is_reloaded_without_forgetting_the_target() {
+        TestWorld::run_on_level(check_noteblock_reload).await;
+    }
+
+    async fn check_noteblock_reload(world: Arc<World>) {
         let pos = BlockPos::new(32, 64, 0);
         let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
         let chunk = ChunkData::empty_sync(chunk_pos.x, chunk_pos.y);
@@ -300,7 +302,8 @@ mod tests {
                 tokio::task::yield_now().await;
             }
         })
-        .await?;
+        .await
+        .expect("noteblock chunk should reload");
         let has_ticket = || {
             world
                 .level
@@ -330,7 +333,5 @@ mod tests {
                 .is_none()
         );
         assert!(!has_ticket());
-        world.level.shutdown().await;
-        Ok(())
     }
 }

@@ -27,6 +27,8 @@ pub mod lighting;
 pub mod poi;
 pub mod region;
 pub mod test_instance;
+#[cfg(any(test, feature = "test-fixtures"))]
+pub mod test_support;
 pub mod tick;
 pub mod world;
 pub mod world_info;

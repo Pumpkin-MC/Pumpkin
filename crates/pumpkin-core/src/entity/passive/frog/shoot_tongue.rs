@@ -301,13 +301,14 @@ mod tests {
     use crate::entity::{
         Entity,
         ai::brain::{Brain, activity::ActivityData, behavior::OneShot},
-        ai::test_support::{java_sound_recipient, server, wait_for_java_packets},
+        ai::test_support::{java_sound_recipient, wait_for_java_packets},
         passive::cow::CowEntity,
     };
     use crate::plugin::{
         BoxFuture, EventRwHandler, api::events::EventPriority, server::packet::PacketSentEvent,
     };
     use crate::server::Server;
+    use crate::test_support::{TestServer, TestWorld};
 
     #[derive(Default)]
     struct TongueSoundListener(Mutex<Vec<u16>>);
@@ -335,8 +336,7 @@ mod tests {
     #[tokio::test]
     async fn tongue_interrupt_preserves_a_redirected_target()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let origin = Vector3::new(0.0, 64.0, 0.0);
         let frog = FrogEntity::new(Entity::new(world.clone(), origin, &EntityType::FROG));
         let prey = CowEntity::new(Entity::new(
@@ -381,14 +381,12 @@ mod tests {
             Some(next_id)
         );
         assert_eq!(frog.get_entity().pose.load(), EntityPose::Standing);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn tongue_catch_and_eat_send_sounds() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, mut peer) = java_sound_recipient(&server, &world, "TongueTest")?;
         let origin = player.get_entity().pos.load();
@@ -467,7 +465,6 @@ mod tests {
             assert_eq!(*sounds, [sound as u16]);
             sounds.clear();
         }
-        server.shutdown().await;
         Ok(())
     }
 }

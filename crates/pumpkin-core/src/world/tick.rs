@@ -1848,6 +1848,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use crate::entity::{Entity, EntityBase, ai::test_support, passive::cow::CowEntity};
+    use crate::test_support::TestServer;
     use pumpkin_data::{dimension::Dimension, entity::EntityType};
     use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
     use pumpkin_world::chunk::ChunkData;
@@ -1860,8 +1861,7 @@ mod tests {
         use pumpkin_data::{Block, BlockDirection};
         use pumpkin_util::math::position::BlockPos;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let here = BlockPos::new(8, 64, 8);
         let far = BlockPos::new(4096, 64, 8);
@@ -1891,7 +1891,6 @@ mod tests {
             .tick_block_entities(&server, std::iter::once(here.chunk_position()).collect())
             .await?;
         assert!(tracked().is_empty());
-        server.shutdown().await;
         Ok(())
     }
 
@@ -1903,11 +1902,10 @@ mod tests {
         use pumpkin_util::math::position::BlockPos;
 
         for regional in [false, true] {
-            let folder = tempfile::tempdir()?;
             let server = if regional {
-                test_support::regional_server(&folder).await?
+                TestServer::regional()
             } else {
-                test_support::server(&folder).await?
+                TestServer::new()
             };
             let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
             let chunks = [Vector2::new(0, 0), Vector2::new(1, 0)];
@@ -1945,7 +1943,6 @@ mod tests {
                 assert_eq!(piston.current_progress.load(), 0.5);
             }
             assert_eq!(hopper.cooldown_time.load(Ordering::Relaxed), 8);
-            server.shutdown().await;
         }
         Ok(())
     }
@@ -1956,8 +1953,7 @@ mod tests {
         use pumpkin_data::Block;
         use pumpkin_util::math::position::BlockPos;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(1, 64, 1);
         let chunk = pos.chunk_position();
@@ -2010,7 +2006,6 @@ mod tests {
                 Ok(())
             })
             .await?;
-        server.shutdown().await;
         Ok(())
     }
 
@@ -2020,8 +2015,7 @@ mod tests {
         use pumpkin_data::Block;
         use pumpkin_util::math::position::BlockPos;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);
         let chunks = [pos.chunk_position(), Vector2::new(256, 0)];
@@ -2091,8 +2085,7 @@ mod tests {
             }
         }
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let chunks = [Vector2::new(0, 0), Vector2::new(256, 0)];
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Miner")?;
@@ -2128,7 +2121,6 @@ mod tests {
             .await?;
         assert_eq!(pushes.load(Ordering::Relaxed), 1);
         assert_eq!(pickups.load(Ordering::Relaxed), 1);
-        server.shutdown().await;
         Ok(())
     }
 
@@ -2140,8 +2132,7 @@ mod tests {
         use pumpkin_world::{region::RegionTickTime, tick::TickPriority};
         use std::time::{Duration, Instant};
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let chunks = [Vector2::new(0, 0), Vector2::new(256, 0)];
         world.level_info.rcu(|info| {
@@ -2209,7 +2200,6 @@ mod tests {
         assert_eq!(cows[1].get_entity().tick_count.load(Ordering::Relaxed), 4);
         assert_eq!(world.get_block(&positions[0]).id, Block::DIRT.id);
         assert!(!world.is_block_tick_scheduled(&positions[0], &Block::DIRT_PATH));
-        server.shutdown().await;
         Ok(())
     }
 
@@ -2219,8 +2209,7 @@ mod tests {
         use pumpkin_data::Block;
         use pumpkin_util::math::position::BlockPos;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         assert!(!world.has_pending_block_updates());
         let pos = BlockPos::new(1, 64, 1);
@@ -2246,7 +2235,6 @@ mod tests {
             .await?;
         assert!(world.synced_block_event_queue.lock().unwrap().is_empty());
         assert!(world.level.chunk_save_hook.load().is_some());
-        server.shutdown().await;
         Ok(())
     }
 
@@ -2258,8 +2246,7 @@ mod tests {
         use pumpkin_util::math::position::BlockPos;
         use pumpkin_world::generation::feature::features::sculk::vein::VeinRules;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 0);
         let owner = pos.chunk_position();
@@ -2307,7 +2294,6 @@ mod tests {
         let falling = WaterLikeProperties { level: 8 }.to_state_id(&Block::WATER);
         assert_eq!(world.get_block_state_id(&pos.down()), falling);
         assert!(world.generation_retries.is_empty());
-        server.shutdown().await;
         Ok(())
     }
 
@@ -2318,8 +2304,7 @@ mod tests {
         use pumpkin_util::math::position::BlockPos;
         use std::time::Duration;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let near = Vector2::new(0, 0);
         let far = Vector2::new(256, 0);
@@ -2400,15 +2385,13 @@ mod tests {
             0
         );
         drop(held);
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn high_tick_speed_does_not_wait_for_a_deferred_region()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let ready = Vector2::new(0, 0);
         let busy = Vector2::new(256, 0);
@@ -2458,7 +2441,6 @@ mod tests {
             );
         }
         drop(held);
-        server.shutdown().await;
         Ok(())
     }
 
@@ -2468,8 +2450,7 @@ mod tests {
         use crate::world::natural_spawner::SpawnState;
         use pumpkin_util::math::position::BlockPos;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let near = Vector2::new(0, 0);
         let loading = Vector2::new(1, 0);
@@ -2502,7 +2483,6 @@ mod tests {
         assert!(routes.contains(&route));
         assert!(routes.contains(&world.regions().region_at(far).unwrap()));
         assert_eq!(ticks.spawning_chunks, [near]);
-        server.shutdown().await;
         Ok(())
     }
 
@@ -2511,8 +2491,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_util::math::position::BlockPos;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let chunks = [Vector2::new(0, 0), Vector2::new(64, 0)];
         for pos in chunks {
@@ -2561,7 +2540,6 @@ mod tests {
                 1
             );
         }
-        server.shutdown().await;
         Ok(())
     }
 
@@ -2571,8 +2549,7 @@ mod tests {
         use pumpkin_util::math::position::BlockPos;
         use std::time::Duration;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let chunks = [Vector2::new(0, 0), Vector2::new(256, 0)];
         for chunk in chunks {
@@ -2624,7 +2601,6 @@ mod tests {
                 1
             );
         }
-        server.shutdown().await;
         Ok(())
     }
 
@@ -2638,8 +2614,7 @@ mod tests {
             tick::OrderedTick,
         };
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         // The two adjacent cells share a region. The distant cell has its own.
         let chunks = [
@@ -2680,7 +2655,6 @@ mod tests {
         for (before, owner) in owners {
             assert_eq!(owner.completed_operations(), before + 1);
         }
-        server.shutdown().await;
         Ok(())
     }
 
@@ -2689,8 +2663,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use std::time::Duration;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let chunks = [Vector2::new(0, 0), Vector2::new(256, 0)];
         for pos in chunks {
@@ -2736,7 +2709,6 @@ mod tests {
             .await?;
         assert!(far.completed_operations() > before);
         assert!(near.completed_operations() > 0);
-        server.shutdown().await;
         Ok(())
     }
 
@@ -2745,8 +2717,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::r#type::from_type;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let position = Vector3::new(0.5, 64., 0.5);
         let horse = from_type(
@@ -2806,15 +2777,13 @@ mod tests {
             })?
             .ok_or("horse region busy")??;
         assert_eq!(rider.get_entity().tick_count.load(Ordering::Relaxed), 1);
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn regional_entity_ticks_keep_riders_with_their_vehicle_and_skip_unrelated_regions()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let chunks = [Vector2::new(0, 0), Vector2::new(256, 0)];
         let empty = Vector2::new(512, 0);
@@ -2871,7 +2840,6 @@ mod tests {
                 .ok_or("Missing entity region")?;
             assert!(world.regions().owner(route)?.completed_operations() > 0);
         }
-        server.shutdown().await;
         Ok(())
     }
 
@@ -2881,8 +2849,7 @@ mod tests {
         use std::time::Duration;
         use tokio::time::timeout;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let chunks = [Vector2::new(0, 0), Vector2::new(256, 0)];
         let [waiting, ready] = chunks.map(|pos| {
@@ -2924,7 +2891,6 @@ mod tests {
         for cow in [waiting, ready] {
             assert_eq!(cow.get_entity().tick_count.load(Ordering::Relaxed), 1);
         }
-        server.shutdown().await;
         Ok(())
     }
 }
@@ -2932,6 +2898,7 @@ mod tests {
 #[cfg(test)]
 mod delivery_tests {
     use super::*;
+    use crate::test_support::TestServer;
     use pumpkin_data::{dimension::Dimension, fluid::Fluid};
     use pumpkin_world::{
         chunk::ChunkData,
@@ -2941,8 +2908,7 @@ mod delivery_tests {
     #[tokio::test]
     async fn cancelling_dispatch_while_the_chunk_is_busy_restores_its_updates()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);
         let chunk = pos.chunk_position();
@@ -2987,7 +2953,6 @@ mod delivery_tests {
         world.apply_chunk_ticks(collect(), &area).await?;
         let empty = collect();
         assert!(empty.block_ticks.is_empty() && empty.fluid_ticks.is_empty());
-        server.shutdown().await;
         Ok(())
     }
 }
@@ -2995,12 +2960,12 @@ mod delivery_tests {
 #[cfg(test)]
 mod batch_tests {
     use super::*;
+    use crate::test_support::TestWorld;
 
     #[tokio::test]
     async fn will_tick_this_tick_sees_only_ticks_not_run_yet()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let pos = |x| BlockPos::new(x, 0, 0);
         let pending = (1..=3).map(|x| (pos(x), Block::REPEATER.id)).collect();
         let scope = ChunkTickScope::enter(&world, pending);
@@ -3014,15 +2979,13 @@ mod batch_tests {
         assert!(world.will_block_tick_this_tick(&pos(3), &Block::REPEATER));
         drop(scope);
         assert!(!world.will_block_tick_this_tick(&pos(3), &Block::REPEATER));
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn pending_ticks_survive_nested_batches_and_region_callbacks()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let first = BlockPos::new(8, 64, 8);
         let second = BlockPos::new(9, 64, 8);
         let chunk = first.chunk_position();
@@ -3051,7 +3014,6 @@ mod batch_tests {
         assert!(!world.will_block_tick_this_tick(&first, &Block::REPEATER));
         drop(outer);
         assert!(!ChunkTickScope::is_active(&world));
-        world.level.shutdown().await;
         Ok(())
     }
 }

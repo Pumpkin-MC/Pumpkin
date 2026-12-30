@@ -538,14 +538,12 @@ mod tests {
     use pumpkin_data::environment_attribute::Activity;
 
     use super::*;
-    use crate::entity::ai::{
-        brain::{Brain, activity::ActivityData},
-        test_support,
-    };
+    use crate::entity::ai::brain::{Brain, activity::ActivityData};
     use crate::entity::{EntityBase, mob::Mob, r#type::from_type};
     use crate::plugin::api::events::entity::entity_pose_change::EntityPoseChangeEvent;
     use crate::plugin::{EventPriority, EventRwHandler};
     use crate::server::Server;
+    use crate::test_support::{TestServer, TestWorld};
 
     struct VetoPose {
         entity_id: i32,
@@ -605,8 +603,7 @@ mod tests {
     #[tokio::test]
     async fn a_breeze_reuses_its_second_gaussian_sample() -> Result<(), Box<dyn std::error::Error>>
     {
-        let folder = tempfile::tempdir()?;
-        let world = test_support::world(&folder);
+        let world = TestWorld::new();
         let position = Vector3::new(0.0, 64.0, 0.0);
         let breeze = BreezeEntity::new(Entity::new(world.clone(), position, &EntityType::BREEZE));
         let other = BreezeEntity::new(Entity::new(world.clone(), position, &EntityType::BREEZE));
@@ -632,15 +629,13 @@ mod tests {
                 "{point:?}"
             );
         }
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn slide_stop_arms_a_shot_even_when_standing_is_vetoed()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let position = Vector3::new(0.0, 64.0, 0.0);
         let breeze = BreezeEntity::new(Entity::new(world.clone(), position, &EntityType::BREEZE));
@@ -690,16 +685,13 @@ mod tests {
         assert_eq!(breeze.get_entity().pose.load(), EntityPose::Sliding);
         breeze.custom_server_ai_step(breeze.as_ref());
         assert_eq!(breeze.get_entity().pose.load(), EntityPose::Standing);
-        server.stop();
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn expired_long_jump_recovers_after_a_standing_veto()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let breeze = BreezeEntity::new(Entity::new(
             world.clone(),
@@ -754,16 +746,13 @@ mod tests {
         breeze.custom_server_ai_step(breeze.as_ref());
         assert!(body.brain_has_memory_value(types::WALK_TARGET.id()));
         assert_eq!(observer.attempts.load(Relaxed), 2);
-        server.stop();
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn vetoed_jump_charge_allows_sliding_or_shooting_in_water()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let breeze = BreezeEntity::new(Entity::new(
             world.clone(),
@@ -820,16 +809,13 @@ mod tests {
                 in_water
             );
         }
-        server.stop();
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_breeze_takes_off_even_when_its_jumping_pose_is_vetoed()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let breeze = BreezeEntity::new(Entity::new(
             world.clone(),
@@ -907,16 +893,13 @@ mod tests {
         assert_eq!(entity.pose.load(), EntityPose::Standing);
         assert!(!body.living_entity.discard_friction.load(Relaxed));
         assert!(body.brain_has_memory_value(types::BREEZE_SHOOT.id()));
-        server.stop();
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn death_or_teleport_during_the_jump_pose_invalidates_takeoff()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let position = Vector3::new(0.5, 300.0, 0.5);
         for teleport in [false, true] {
@@ -973,8 +956,6 @@ mod tests {
             );
             assert!(!body.living_entity.discard_friction.load(Relaxed));
         }
-        server.stop();
-        server.shutdown().await;
         Ok(())
     }
 }

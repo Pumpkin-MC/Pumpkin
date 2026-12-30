@@ -141,8 +141,8 @@ mod tests {
     use crate::entity::Entity;
     use crate::entity::ai::brain::Brain;
     use crate::entity::ai::brain::activity::ActivityData;
-    use crate::entity::ai::test_support::world;
     use crate::entity::passive::cow::CowEntity;
+    use crate::test_support::TestWorld;
     use crate::world::World;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -169,8 +169,7 @@ mod tests {
 
     #[tokio::test]
     async fn takes_the_found_target_only_when_it_may_be_attacked() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let body = cow(&world, 0.0);
         let prey = cow(&world, 2.0);
         let offered: Arc<std::sync::Mutex<Option<Arc<dyn EntityBase>>>> = Arc::default();
@@ -204,7 +203,6 @@ mod tests {
             .get(types::ATTACK_TARGET)
             .map(|target| target.get_entity().entity_id);
         let cleared_the_mark = !brain.has_memory_value(types::CANT_REACH_WALK_TARGET_SINCE.id());
-        world.level.shutdown().await;
 
         assert!(!nothing_offered);
         assert!(!refused);

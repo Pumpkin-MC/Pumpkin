@@ -188,6 +188,7 @@ pub fn try_changing_state(world: &Arc<World>, current_block: &Block, pos: &Block
 mod tests {
     use super::*;
     use crate::entity::{EntityBase, ai::test_support};
+    use crate::test_support::TestServer;
     use pumpkin_data::{
         dimension::Dimension,
         packet::{CURRENT_MC_VERSION, clientbound::play::LEVEL_PARTICLES},
@@ -201,8 +202,7 @@ mod tests {
     #[tokio::test]
     async fn eyeblossom_particle_includes_trail_options() -> Result<(), Box<dyn std::error::Error>>
     {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);
         world
@@ -246,7 +246,6 @@ mod tests {
         assert!((10..30).contains(&data.get_var_int()?.0));
         assert!(!data.get_bool()?);
         assert!(!data.get_bool()?);
-        world.level.shutdown().await;
         Ok(())
     }
 }

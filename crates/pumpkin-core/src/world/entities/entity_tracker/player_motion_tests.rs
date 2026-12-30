@@ -1,7 +1,6 @@
 use super::*;
-use crate::entity::ai::test_support::{
-    java_sound_recipient, read_java_packets_through_marker, server,
-};
+use crate::entity::ai::test_support::{java_sound_recipient, read_java_packets_through_marker};
+use crate::test_support::TestServer;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_protocol::{
     RawPacket,
@@ -38,8 +37,7 @@ fn track(world: &World, player: &Arc<Player>) -> Result<Arc<TrackedEntity>, Erro
 
 #[tokio::test]
 async fn slow_viewer_gets_the_final_position_before_relative_moves_resume() -> Result<(), Error> {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let (actor, _peer) = java_sound_recipient(&server, &world, "Moving")?;
     let (slow, slow_peer) = java_sound_recipient(&server, &world, "Slow")?;
@@ -105,14 +103,12 @@ async fn slow_viewer_gets_the_final_position_before_relative_moves_resume() -> R
     let resumed = packets(&slow, &mut slow_reader).await?;
     assert_eq!(resumed.len(), 1);
     assert_packet(&resumed[0], &relative)?;
-    server.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn rejoining_tracking_discards_the_previous_pairings_deferred_move() -> Result<(), Error> {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let (actor, _peer) = java_sound_recipient(&server, &world, "Moving")?;
     let (viewer, peer) = java_sound_recipient(&server, &world, "Returning")?;
@@ -145,7 +141,6 @@ async fn rejoining_tracking_discards_the_previous_pairings_deferred_move() -> Re
     let resumed = packets(&viewer, &mut reader).await?;
     assert_eq!(resumed.len(), 1);
     assert_packet(&resumed[0], &movement)?;
-    server.shutdown().await;
     Ok(())
 }
 
@@ -172,8 +167,7 @@ async fn a_cancelled_recovery_must_succeed_before_the_next_delta() -> Result<(),
         }
     }
 
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let (actor, _peer) = java_sound_recipient(&server, &world, "Moving")?;
     let (viewer, peer) = java_sound_recipient(&server, &world, "Observed")?;
@@ -231,6 +225,5 @@ async fn a_cancelled_recovery_must_succeed_before_the_next_delta() -> Result<(),
     assert_eq!(sent.len(), 1);
     assert_packet(&sent[0], &movement)?;
     pending.fetch_sub(64 * 1024, Relaxed);
-    server.shutdown().await;
     Ok(())
 }

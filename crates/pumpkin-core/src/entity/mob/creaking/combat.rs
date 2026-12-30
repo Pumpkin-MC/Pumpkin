@@ -287,11 +287,11 @@ mod tests {
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
     use super::*;
+    use crate::test_support::{TestServer, TestWorld};
     use crate::{
         block::entities::BlockEntity,
         entity::{
             Entity,
-            ai::test_support::world,
             passive::{cow::CowEntity, iron_golem::IronGolemEntity, wolf::WolfEntity},
             projectile::{ProjectileHit, arrow::ArrowEntity},
             vehicle::minecart::{AbstractMinecart, MinecartType},
@@ -326,8 +326,7 @@ mod tests {
     async fn creaking_rejects_a_stale_melee_target() -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_data::dimension::Dimension;
 
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let other_world =
             server.create_world("target-transfer".into(), Dimension::THE_NETHER.clone());
@@ -339,13 +338,12 @@ mod tests {
         ));
         let health = &cow.get_mob_entity().living_entity.health;
         let before = health.load();
-        cow.get_entity().set_world(other_world.clone());
+        cow.get_entity().set_world(other_world);
         assert!(!creaking.attack_target(cow.as_ref()));
         assert_eq!(health.load(), before);
-        cow.get_entity().set_world(world.clone());
+        cow.get_entity().set_world(world);
         assert!(creaking.attack_target(cow.as_ref()));
         assert!(health.load() < before);
-        server.shutdown().await;
         Ok(())
     }
 
@@ -365,8 +363,7 @@ mod tests {
     #[tokio::test]
     async fn creaking_accepts_wolf_melee_as_a_protected_hit()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let creaking = add_linked_creaking(&world);
         let wolf = WolfEntity::new(Entity::new(
             world.clone(),
@@ -374,15 +371,13 @@ mod tests {
             &EntityType::WOLF,
         ));
         assert_protected_melee(creaking.as_ref(), wolf.as_ref());
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn creaking_accepts_iron_golem_melee_as_a_protected_hit()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let creaking = add_linked_creaking(&world);
         let golem = IronGolemEntity::new(Entity::new(
             world.clone(),
@@ -390,7 +385,6 @@ mod tests {
             &EntityType::IRON_GOLEM,
         ));
         assert_protected_melee(creaking.as_ref(), golem.as_ref());
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -398,8 +392,7 @@ mod tests {
     async fn creaking_punch_arrow_preserves_the_protected_hit_but_respects_freeze()
     -> Result<(), Box<dyn std::error::Error>> {
         for can_move in [true, false] {
-            let folder = tempfile::tempdir()?;
-            let world = world(&folder);
+            let world = TestWorld::new();
             let creaking = add_linked_creaking(&world);
             creaking.set_can_move(can_move);
             let arrow = ArrowEntity::new(
@@ -451,7 +444,6 @@ mod tests {
             );
             let motion = creaking.get_entity().velocity.load();
             let dirty = creaking.get_entity().velocity_dirty.load(Relaxed);
-            world.level.shutdown().await;
             if can_move {
                 assert!(motion.x > 0.0 && motion.y > 0.0);
                 assert!(dirty);
@@ -468,8 +460,7 @@ mod tests {
         use crate::entity::mob::ravager::RavagerEntity;
 
         for can_move in [false, true] {
-            let folder = tempfile::tempdir()?;
-            let world = world(&folder);
+            let world = TestWorld::new();
             let creaking = add_linked_creaking(&world);
             creaking.set_can_move(can_move);
             world.add_entity_silent(creaking.clone());
@@ -483,7 +474,6 @@ mod tests {
             ravager.mob_read_nbt(&nbt);
             ravager.post_tick();
             let velocity = creaking.get_entity().velocity.load();
-            world.level.shutdown().await;
             if can_move {
                 assert!(velocity.x > 0.0 && velocity.y > 0.0);
             } else {
@@ -496,8 +486,7 @@ mod tests {
     #[tokio::test]
     async fn creaking_rejects_minecart_push_while_frozen() -> Result<(), Box<dyn std::error::Error>>
     {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let creaking = add_linked_creaking(&world);
         let cart = AbstractMinecart::new(
             world.clone(),
@@ -517,7 +506,6 @@ mod tests {
         cart.push(creaking.as_ref());
         let moving_motion = entity.velocity.load();
         let moving_dirty = entity.velocity_dirty.load(Relaxed);
-        world.level.shutdown().await;
 
         assert_eq!(frozen_motion, Vector3::default());
         assert!(!frozen_dirty);
@@ -528,8 +516,7 @@ mod tests {
 
     #[tokio::test]
     async fn creaking_mace_shockwave_respects_freeze() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let creaking = add_linked_creaking(&world);
         let make_cow = |x| {
             CowEntity::new(Entity::new(
@@ -549,7 +536,6 @@ mod tests {
         creaking.set_can_move(false);
         crate::entity::combat::mace_smash_knockback(&world, attacker.as_ref(), victim.as_ref());
         let frozen = entity.velocity.load();
-        world.level.shutdown().await;
         assert!(moving.x > 0.0 && moving.y > 0.0);
         assert_eq!(frozen, Vector3::default());
         Ok(())
@@ -558,8 +544,7 @@ mod tests {
     #[tokio::test]
     async fn creaking_protected_hit_resets_ambient_sound_time()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let creaking = add_linked_creaking(&world);
         let attacker = WolfEntity::new(Entity::new(
             world.clone(),
@@ -577,7 +562,6 @@ mod tests {
             Some(attacker.as_ref()),
         );
         let after = timer.load(Relaxed);
-        world.level.shutdown().await;
 
         assert!(accepted);
         assert_eq!(after, -creaking.get_ambient_sound_interval());

@@ -8071,6 +8071,7 @@ fn interact_with_shears(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestWorld;
 
     #[test]
     fn rotation_segment_rounds_before_wrapping_negative_yaw() {
@@ -8095,11 +8096,10 @@ mod tests {
     #[tokio::test]
     async fn concurrent_leash_shearing_drops_one_lead_per_connection()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::{ai::test_support::world, passive::snow_golem::SnowGolemEntity};
+        use crate::entity::passive::snow_golem::SnowGolemEntity;
         use std::sync::{Barrier, atomic::AtomicUsize};
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let golem = SnowGolemEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -8144,7 +8144,6 @@ mod tests {
             })
             .sum();
         assert_eq!(leads, 16);
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -8218,8 +8217,7 @@ mod tests {
 
     #[tokio::test]
     async fn drop_leash_drops_when_the_holder_is_gone() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let pos = Vector3::new(0.0, 64.0, 0.0);
         let cow = Entity::new(world.clone(), pos, &EntityType::COW);
         let knot: Arc<dyn EntityBase> = Arc::new(LeashKnotEntity::new(Entity::new(
@@ -8231,20 +8229,16 @@ mod tests {
         drop(knot);
         assert!(cow.drop_leash());
         assert!(!cow.has_leash_data());
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn save_keeps_expired_leash_holder_until_the_leashee_ticks()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::{
-            ai::test_support::world, mob::ghast::GhastEntity, passive::cow::CowEntity,
-        };
+        use crate::entity::{mob::ghast::GhastEntity, passive::cow::CowEntity};
         use pumpkin_data::item::Item;
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let pos = Vector3::new(0.5, 64.0, 0.5);
         let cow = CowEntity::new(Entity::new(world.clone(), pos, &EntityType::COW));
         let holder: Arc<dyn EntityBase> = GhastEntity::new(Entity::new(
@@ -8308,15 +8302,13 @@ mod tests {
         reloaded_entity.tick_leash(reloaded.as_ref());
         assert!(!save(&reloaded).has("leash"));
         assert_eq!(leads(), 2);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn unleash_held_by_keeps_a_leash_moved_to_another_holder()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let pos = Vector3::new(0.0, 64.0, 0.0);
         let knot = |world: &Arc<crate::world::World>| -> Arc<dyn EntityBase> {
             Arc::new(LeashKnotEntity::new(Entity::new(
@@ -8336,7 +8328,6 @@ mod tests {
                 .map(|holder| holder.get_entity().entity_id),
             Some(new_holder.get_entity().entity_id)
         );
-        world.level.shutdown().await;
         Ok(())
     }
 }
@@ -8347,11 +8338,11 @@ mod dimension_tests {
     use pumpkin_util::math::vector3::Vector3;
 
     use super::{Entity, EntityBase};
-    use crate::entity::ai::test_support::world;
     use crate::entity::decoration::armor_stand::ArmorStandEntity;
     use crate::entity::interaction::InteractionEntity;
     use crate::entity::mob::warden::WardenEntity;
     use crate::entity::passive::sniffer::{SnifferEntity, SnifferState};
+    use crate::test_support::{TestServer, TestWorld};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -8365,8 +8356,7 @@ mod dimension_tests {
         use pumpkin_util::math::position::BlockPos;
         use std::sync::atomic::Ordering::Relaxed;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Driver")?;
         let pos = Vector3::new(8.5, 64.0, 8.5);
@@ -8385,14 +8375,12 @@ mod dimension_tests {
         assert!(close(entity.pos.load().x, 9.0));
         assert!(entity.on_ground.load(Relaxed));
         assert_eq!(entity.supporting_block_pos.load(), Some(support));
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn horizontal_shell_displacement_preserves_client_ground_state() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let shulker = crate::entity::mob::shulker::ShulkerEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -8427,15 +8415,13 @@ mod dimension_tests {
             .store(false, std::sync::atomic::Ordering::Relaxed);
         player.move_by_shulker(&player, Vector3::new(0.1, 0.0, 0.0));
         assert!(!player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn vertical_shell_displacement_lands_on_entities_without_a_supporting_block() -> TestResult
     {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let shulker = crate::entity::mob::shulker::ShulkerEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -8451,14 +8437,12 @@ mod dimension_tests {
         assert_eq!(player.pos.load().y, 65.0);
         assert!(player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
         assert!(player.supporting_block_pos.load().is_none());
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn vertical_shell_displacement_updates_player_support() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         world.level.loaded_chunks.insert(
             pumpkin_util::math::vector2::Vector2::new(0, 0),
             pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
@@ -8494,14 +8478,12 @@ mod dimension_tests {
             player.supporting_block_pos.load(),
             Some(pumpkin_util::math::position::BlockPos::new(0, 63, 0))
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn special_sizes_match_vanilla() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let at =
             |entity_type| Entity::new(world.clone(), Vector3::new(0.0, 64.0, 0.0), entity_type);
 
@@ -8548,25 +8530,23 @@ mod dimension_tests {
         let charge = at(&EntityType::WIND_CHARGE);
         assert!(close(charge.bounding_box.load().min.y, 63.85));
 
-        world.level.shutdown().await;
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod velocity_sync_tests {
+    use crate::test_support::TestWorld;
     use pumpkin_data::entity::EntityType;
     use pumpkin_util::math::vector3::Vector3;
 
     use super::Entity;
-    use crate::entity::ai::test_support::world;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[tokio::test]
     async fn player_motion_cutoff_and_send_filter_match_vanilla() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let player = Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -8593,7 +8573,6 @@ mod velocity_sync_tests {
         player.velocity.store(Vector3::default());
         assert!(player.velocity_changed_since_sent());
 
-        world.level.shutdown().await;
         Ok(())
     }
 }
@@ -8609,16 +8588,16 @@ mod cross_dimension_teleport_tests {
     use uuid::Uuid;
 
     use super::{Entity, RemovalReason};
-    use crate::entity::ai::test_support::world_in_dimension;
     use crate::entity::r#type::from_type;
     use crate::plugin::api::events::player::player_teleport::TeleportCause;
+    use crate::test_support::{TestServer, TestWorld};
     use crate::world::portal::TeleportTransition;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn teleport_during_end_platform_construction_supersedes_the_crossing() -> TestResult {
-        use crate::entity::{EntityBase, ai::test_support};
+        use crate::entity::EntityBase;
         use crate::plugin::{
             BoxFuture, EventPriority, EventRwHandler, block::block_break::BlockBreakEvent,
         };
@@ -8648,8 +8627,7 @@ mod cross_dimension_teleport_tests {
             }
         }
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let end = server.create_world("end".into(), Dimension::THE_END);
         let spawn = BlockPos::new(100, 50, 0);
@@ -8687,16 +8665,13 @@ mod cross_dimension_teleport_tests {
         assert_eq!(cow.get_entity().pos.load(), target);
         assert!(source.get_entity_by_uuid(id).is_some());
         assert!(end.get_entity_by_uuid(id).is_none());
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn teleport_moves_non_player_entity_across_worlds() -> TestResult {
-        let overworld_dir = tempfile::tempdir()?;
-        let end_dir = tempfile::tempdir()?;
-        let overworld = world_in_dimension(&overworld_dir, Dimension::OVERWORLD.clone());
-        let end_world = world_in_dimension(&end_dir, Dimension::THE_END.clone());
+        let overworld = TestWorld::new();
+        let end_world = TestWorld::in_dimension(Dimension::THE_END);
 
         let start = Vector3::new(0.5, 64.0, 0.5);
         let dest = Vector3::new(100.5, 50.0, 0.5);
@@ -8766,8 +8741,6 @@ mod cross_dimension_teleport_tests {
             Some(start)
         );
 
-        overworld.level.shutdown().await;
-        end_world.level.shutdown().await;
         Ok(())
     }
 
@@ -8775,10 +8748,8 @@ mod cross_dimension_teleport_tests {
     /// and its rotation relative to it.
     #[tokio::test]
     async fn teleport_keeps_passenger_offset_and_relative_rotation() -> TestResult {
-        let overworld_dir = tempfile::tempdir()?;
-        let end_dir = tempfile::tempdir()?;
-        let overworld = world_in_dimension(&overworld_dir, Dimension::OVERWORLD.clone());
-        let end_world = world_in_dimension(&end_dir, Dimension::THE_END.clone());
+        let overworld = TestWorld::new();
+        let end_world = TestWorld::in_dimension(Dimension::THE_END);
 
         let start = Vector3::new(0.5, 64.0, 0.5);
         let offset = Vector3::new(0.0, 1.0, 0.25);
@@ -8811,16 +8782,13 @@ mod cross_dimension_teleport_tests {
         assert_eq!(new_passenger.pitch.load(), 25.0);
         assert!(new_passenger.has_vehicle());
 
-        overworld.level.shutdown().await;
-        end_world.level.shutdown().await;
         Ok(())
     }
 
     /// Vanilla `teleportSameDimension`: passengers move with the vehicle and stay mounted.
     #[tokio::test]
     async fn portal_within_a_world_moves_passengers_with_their_vehicle() -> TestResult {
-        let world_dir = tempfile::tempdir()?;
-        let world = world_in_dimension(&world_dir, Dimension::OVERWORLD.clone());
+        let world = TestWorld::new();
 
         let start = Vector3::new(0.5, 64.0, 0.5);
         let offset = Vector3::new(0.0, 1.0, 0.0);
@@ -8863,16 +8831,13 @@ mod cross_dimension_teleport_tests {
         assert_eq!(passenger.get_entity().yaw.load(), 130.0);
         assert!(passenger.get_entity().has_vehicle());
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn entering_the_nether_needs_the_gamerule_and_keeps_the_exit_loaded() -> TestResult {
-        let overworld_dir = tempfile::tempdir()?;
-        let nether_dir = tempfile::tempdir()?;
-        let overworld = world_in_dimension(&overworld_dir, Dimension::OVERWORLD.clone());
-        let nether = world_in_dimension(&nether_dir, Dimension::THE_NETHER.clone());
+        let overworld = TestWorld::new();
+        let nether = TestWorld::in_dimension(Dimension::THE_NETHER);
 
         let start = Vector3::new(0.5, 64.0, 0.5);
         let exit = BlockPos::new(200, 64, 0);
@@ -8909,17 +8874,13 @@ mod cross_dimension_teleport_tests {
         let movement = nether.entities.load()[0].get_entity().velocity.load();
         assert!((movement - Vector3::new(-0.5, 0.25, 0.0)).length() < 1.0e-6);
 
-        overworld.level.shutdown().await;
-        nether.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn teleport_moves_nested_passengers_and_dismounts_solo_rider() -> TestResult {
-        let overworld_dir = tempfile::tempdir()?;
-        let end_dir = tempfile::tempdir()?;
-        let overworld = world_in_dimension(&overworld_dir, Dimension::OVERWORLD.clone());
-        let end_world = world_in_dimension(&end_dir, Dimension::THE_END.clone());
+        let overworld = TestWorld::new();
+        let end_world = TestWorld::in_dimension(Dimension::THE_END);
 
         let start = Vector3::new(0.5, 64.0, 0.5);
         let dest = Vector3::new(100.5, 50.0, 0.5);
@@ -8980,8 +8941,6 @@ mod cross_dimension_teleport_tests {
         assert!(!returned_nested.get_entity().has_vehicle());
         assert!(!new_passenger.get_entity().has_passengers());
 
-        overworld.level.shutdown().await;
-        end_world.level.shutdown().await;
         Ok(())
     }
 }

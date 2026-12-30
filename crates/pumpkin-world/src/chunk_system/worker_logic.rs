@@ -484,6 +484,7 @@ pub fn run_generation(
 mod tests {
     use super::*;
     use crate::chunk::ChunkData;
+    use crate::test_support::TestLevel;
 
     #[tokio::test]
     async fn writer_exit_releases_queued_save_and_deletion_on_the_same_chunk() {
@@ -542,18 +543,6 @@ mod tests {
 
     const ROOF_Y: i32 = 100;
 
-    fn overworld_level() -> (Arc<Level>, tempfile::TempDir) {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let level = Level::from_root_folder(
-            &pumpkin_config::world::LevelConfig::default(),
-            dir.path().to_path_buf(),
-            42,
-            pumpkin_data::dimension::Dimension::OVERWORLD,
-        )
-        .expect("open test level");
-        (level, dir)
-    }
-
     /// A stone roof over empty air, saved with heightmaps that put every column top below
     /// the world, as an older build could leave them.
     fn roofed_chunk_with_stale_heightmaps() -> ChunkData {
@@ -580,7 +569,7 @@ mod tests {
         use crate::chunk_system::generation_cache::Cache;
         use crate::lighting::LightEngine;
 
-        let (level, _dir) = overworld_level();
+        let level = TestLevel::overworld(42);
         let chunk = roofed_chunk_with_stale_heightmaps();
         let count = chunk.section.count;
         // Saved fullbright, so the load path decides to relight it.
@@ -683,7 +672,7 @@ mod tests {
         use crate::chunk::ChunkHeightmapType;
         use crate::lighting::SkyLightHeightMigration;
 
-        let (level, _dir) = overworld_level();
+        let level = TestLevel::overworld(42);
         let chunk = roofed_chunk_with_stale_heightmaps();
         chunk.light_populated.store(true, Relaxed);
         chunk.mark_dirty(false);

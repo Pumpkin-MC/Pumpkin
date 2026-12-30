@@ -170,9 +170,9 @@ impl Goal for PathfindToRaidGoal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
     use crate::entity::mob::raider::Raider;
     use crate::entity::r#type::from_type;
+    use crate::test_support::TestWorld;
     use crate::world::raid::Raid;
     use pumpkin_data::entity::EntityType;
     use pumpkin_util::{Difficulty, math::position::BlockPos};
@@ -180,8 +180,7 @@ mod tests {
 
     #[tokio::test]
     async fn recruits_count_in_the_current_wave() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let [member, recruit] = [0.5, 3.5].map(|x| {
             let vindicator = from_type(
                 &EntityType::VINDICATOR,
@@ -220,7 +219,6 @@ mod tests {
         };
         let recruit = recruit.get_mob().and_then(Mob::as_raider);
         assert_eq!(recruit.map(Raider::get_wave), Some(2));
-        world.level.shutdown().await;
         Ok(())
     }
 }

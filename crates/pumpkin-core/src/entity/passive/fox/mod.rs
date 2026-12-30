@@ -995,7 +995,7 @@ mod tests {
     use crate::entity::ai::goal::Goal;
     use crate::entity::ai::goal::GoalReach;
     use crate::entity::ai::goal::goal_selector::GoalSelector;
-    use crate::entity::ai::test_support::world;
+    use crate::test_support::TestWorld;
     use pumpkin_data::Block;
     use pumpkin_util::math::boundingbox::BoundingBox;
     use pumpkin_util::math::position::BlockPos;
@@ -1041,8 +1041,7 @@ mod tests {
 
     #[tokio::test]
     async fn trusted_slots_sync_to_entity_data_nbt_and_components() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let fox = spawn_fox(&world, 0.5, 64.0, 0.5);
 
         let baseline = fox
@@ -1112,14 +1111,12 @@ mod tests {
         restored.mob_apply_implicit_component(DataComponent::FoxVariant, "minecraft:red");
         assert_eq!(restored.get_variant(), FoxVariant::Red);
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn mouth_item_pickup_splits_spits_and_drops_on_death() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         stone_floor(&world, 63);
         let fox = spawn_fox(&world, 0.5, 64.0, 0.5);
 
@@ -1205,14 +1202,12 @@ mod tests {
             .sum();
         assert_eq!(dropped_feathers, 1);
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn eating_timer_consumes_food_after_600_ticks_and_sleeping_zeroes_inputs() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         stone_floor(&world, 63);
         let fox = spawn_fox(&world, 0.5, 64.0, 0.5);
 
@@ -1247,14 +1242,12 @@ mod tests {
         let input = fox.mob_entity.living_entity.movement_input.load();
         assert_eq!(input, Vector3::new(0.0, 0.2, 0.0));
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn goals_is_path_clear_breed_state_clear_sleep_shelter_and_reach() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         stone_floor(&world, 63);
         let fox = spawn_fox(&world, 0.5, 64.0, 0.5);
         let partner = spawn_fox(&world, 0.5, 64.0, 0.5);
@@ -1315,14 +1308,12 @@ mod tests {
             "every goal in FoxEntity::target_selector must implement tick_reach"
         );
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn breeding_cooldown_persists_in_age_and_panic_is_observable() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         stone_floor(&world, 63);
         let parent_a = spawn_fox(&world, 0.5, 64.0, 0.5);
         let parent_b = spawn_fox(&world, 1.5, 64.0, 0.5);
@@ -1379,7 +1370,6 @@ mod tests {
             "defending fox must not panic"
         );
 
-        world.level.shutdown().await;
         Ok(())
     }
 }

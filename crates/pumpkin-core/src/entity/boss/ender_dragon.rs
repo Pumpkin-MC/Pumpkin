@@ -719,14 +719,13 @@ impl CustomSound for EnderDragonEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support;
+    use crate::test_support::TestServer;
     use pumpkin_data::dimension::Dimension;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn lethal_hits_only_start_the_final_flight_in_the_air()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         for phase in [EnderDragonPhase::Circling, EnderDragonPhase::SitScanning] {
             let dragon = EnderDragonEntity::new(Entity::new(
@@ -762,7 +761,6 @@ mod tests {
                 assert!((living.entity.pos.load().y - 120.0).abs() < 1e-5);
             }
         }
-        server.shutdown().await;
         Ok(())
     }
 }

@@ -4231,16 +4231,15 @@ mod tests {
     use pumpkin_util::math::vector3::Vector3;
 
     use super::Mob;
-    use crate::entity::ai::test_support::world;
     use crate::entity::mob::zombie::zombie::ZombieEntity;
     use crate::entity::{Entity, EntityBase};
+    use crate::test_support::{TestServer, TestWorld};
     use crate::world::World;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     use super::{Brain, MobEntity, TargetReason, types};
     use crate::entity::ai::brain::{activity::ActivityData, behavior::start_attacking};
-    use crate::entity::ai::test_support::server;
     use crate::plugin::{
         BoxFuture, EventRwHandler,
         api::events::{EventPriority, entity::entity_target::EntityTargetEvent},
@@ -4294,8 +4293,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn brain_target_events_can_veto_redirect_and_replace_the_brain() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let mut body = MobEntity::new(Entity::new(
             world.clone(),
@@ -4393,7 +4391,6 @@ mod tests {
         actor.0.set_target(None);
         assert_eq!(try_change(), None);
         assert_eq!(listener.calls.load(Ordering::Relaxed), 9);
-        server.shutdown().await;
         Ok(())
     }
 
@@ -4416,8 +4413,7 @@ mod tests {
 
     #[tokio::test]
     async fn zombie_reach_matches_vanilla() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let zombie = zombie(&world, 64.0);
         // Half widths 0.3 + 0.3 plus the reach: sqrt(2.04) between the centres
         assert!(reaches(&world, &zombie, 1.428, 0.0));
@@ -4427,14 +4423,12 @@ mod tests {
         assert!(!reaches(&world, &zombie, 1.0, 1.951));
         assert!(reaches(&world, &zombie, 1.0, -1.79));
         assert!(!reaches(&world, &zombie, 1.0, -1.801));
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn spear_reach_uses_mob_factor_and_min_range() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let zombie = zombie(&world, 64.0);
         zombie
             .get_mob_entity()
@@ -4451,14 +4445,12 @@ mod tests {
         assert!(reaches(&world, &zombie, 1.61, 0.0));
         assert!(reaches(&world, &zombie, 2.84, 0.0));
         assert!(!reaches(&world, &zombie, 2.86, 0.0));
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn mounted_reach_spans_the_vehicle_width() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let horse: Arc<dyn EntityBase> = Arc::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -4472,14 +4464,12 @@ mod tests {
         // Horse half width 0.6982422 + player 0.3 + reach
         assert!(reaches(&world, &zombie, 1.826, 0.0));
         assert!(!reaches(&world, &zombie, 1.827, 0.0));
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn riding_hitbox_clips_below_the_seat() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let pig: Arc<dyn EntityBase> = Arc::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -4496,7 +4486,6 @@ mod tests {
         assert!((bounding_box.min.y - 64.268_75).abs() < 1e-6);
         assert_eq!(hitbox.max, bounding_box.max);
         assert_eq!(hitbox.min.x, bounding_box.min.x);
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -4519,8 +4508,8 @@ mod navigation_update_tests {
     use crate::entity::ai::{
         goal::Goal,
         pathfinder::{node::Node, path::Path},
-        test_support::world,
     };
+    use crate::test_support::TestWorld;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -4561,8 +4550,7 @@ mod navigation_update_tests {
 
     #[tokio::test]
     async fn contended_notifications_survive_and_drain_for_no_ai_mobs() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mob = mob(world.clone());
         mob.set_no_ai(true);
         let before = {
@@ -4585,7 +4573,6 @@ mod navigation_update_tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get_path()
             .map(Path::get_next_node_index);
-        world.level.shutdown().await;
         assert_eq!(index, Some(0));
         assert!(mob.is_no_ai());
         Ok(())
@@ -4644,15 +4631,13 @@ mod navigation_update_tests {
 
     #[tokio::test]
     async fn later_goals_see_routes_recomputed_by_an_earlier_goal() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mob = Probe(mob(world.clone()));
         let seen = Arc::new(std::sync::Mutex::new(None));
         mob.0.add_goal(0, ChangeRouteBlock);
         mob.0.add_goal(1, ReadRoute(seen.clone()));
 
         mob.0.server_ai_step(&mob, &mob);
-        world.level.shutdown().await;
 
         assert_eq!(
             *seen
@@ -4665,8 +4650,7 @@ mod navigation_update_tests {
 
     #[tokio::test]
     async fn explicit_routes_supersede_older_notifications_including_equal_routes() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mob = mob(world.clone());
         for target in [8, 10] {
             let mut navigator = mob
@@ -4691,16 +4675,13 @@ mod navigation_update_tests {
                 Some(BlockPos::new(target, 64, 0))
             );
         }
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn notifications_from_an_old_world_do_not_touch_a_new_world_route() -> TestResult {
-        let first_folder = tempfile::tempdir()?;
-        let second_folder = tempfile::tempdir()?;
-        let first = world(&first_folder);
-        let second = world(&second_folder);
+        let first = TestWorld::new();
+        let second = TestWorld::new();
         let mob = mob(first.clone());
         second
             .level_time
@@ -4724,8 +4705,6 @@ mod navigation_update_tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get_path()
             .map(Path::get_next_node_index);
-        first.level.shutdown().await;
-        second.level.shutdown().await;
         assert_eq!(index, Some(1));
         Ok(())
     }
@@ -4734,19 +4713,15 @@ mod navigation_update_tests {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
-    use crate::entity::{
-        ai::{goal::Goal, test_support::world},
-        mob::slime::SlimeEntity,
-        passive::cow::CowEntity,
-    };
+    use crate::entity::{ai::goal::Goal, mob::slime::SlimeEntity, passive::cow::CowEntity};
+    use crate::test_support::TestWorld;
 
     struct ControlProbe(Controls, Arc<AtomicBool>);
 
     #[tokio::test]
     async fn audited_reach_covers_entity_collisions_at_an_increased_step_height()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let cow = CowEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -4772,7 +4747,6 @@ mod lifecycle_tests {
             .bounding_box
             .expand(reach.motion.0, reach.motion.1, reach.motion.0);
         assert!(body.intersects(&shulker.get_entity().bounding_box.load()));
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -4781,8 +4755,7 @@ mod lifecycle_tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::ai::pathfinder::{node::Node, path::Path};
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let cow = CowEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -4833,7 +4806,6 @@ mod lifecycle_tests {
             .audited_reach(cow.as_ref())
             .ok_or("missing done reach")?;
         assert_eq!(done.motion, standing.motion);
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -4870,8 +4842,7 @@ mod lifecycle_tests {
     #[tokio::test]
     async fn control_flags_use_the_controlling_passenger_and_boat_state()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let cow = CowEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -4886,7 +4857,7 @@ mod lifecycle_tests {
             .passengers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(rider.clone());
+            .push(rider);
         assert_eq!(run_controlled_goals(&*cow), [false, false, false]);
         let slime = SlimeEntity::new(Entity::new(
             world.clone(),
@@ -4922,7 +4893,6 @@ mod lifecycle_tests {
         cow.get_entity()
             .set_vehicle(Some(Arc::downgrade(&chest_boat)));
         let chest_boat_controls = run_controlled_goals(&*cow);
-        world.level.shutdown().await;
         assert_eq!(boat_controls, [true, true, false]);
         assert_eq!(chest_boat_controls, [true, true, false]);
         Ok(())
@@ -4930,8 +4900,7 @@ mod lifecycle_tests {
 
     #[tokio::test]
     async fn riders_steer_the_mob_they_control() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let cow = CowEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -4975,7 +4944,6 @@ mod lifecycle_tests {
             rider.get_mob_entity().steered().mob_entity(),
             rider.get_mob_entity(),
         );
-        world.level.shutdown().await;
         assert!(cow_navigating);
         assert!(!rider_navigating);
         assert!(steers_itself);
@@ -4988,8 +4956,7 @@ mod lifecycle_tests {
         use crate::entity::ageable::AgeableMob;
         use crate::entity::passive::armadillo::ArmadilloEntity;
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let armadillo = ArmadilloEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -5015,7 +4982,6 @@ mod lifecycle_tests {
             .server_ai_step(armadillo.as_ref(), armadillo.as_ref());
         let baby_in_love = armadillo.mob_entity.is_in_love();
 
-        world.level.shutdown().await;
         assert!(adult_in_love);
         assert!(!cooldown_in_love);
         assert!(!baby_in_love);

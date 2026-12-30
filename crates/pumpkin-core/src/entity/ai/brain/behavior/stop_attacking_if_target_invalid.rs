@@ -125,13 +125,13 @@ mod tests {
     use crate::entity::Entity;
     use crate::entity::ai::brain::Brain;
     use crate::entity::ai::brain::activity::ActivityData;
-    use crate::entity::ai::test_support::{server, world};
     use crate::entity::passive::cow::CowEntity;
     use crate::plugin::{
         BoxFuture, EventRwHandler,
         api::events::{EventPriority, entity::entity_target::EntityTargetEvent},
     };
     use crate::server::Server;
+    use crate::test_support::{TestServer, TestWorld};
     use crate::world::World;
     use pumpkin_data::dimension::Dimension;
 
@@ -183,8 +183,7 @@ mod tests {
 
     #[tokio::test]
     async fn keeps_a_valid_target_and_drops_a_dead_or_unattackable_one() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let body = cow(&world, 0.0);
         let prey = cow(&world, 2.0);
         let (mut brain, erased) = attacking(prey.clone(), false);
@@ -206,7 +205,6 @@ mod tests {
         prey.mob_entity.living_entity.health.store(0.0);
         brain.tick(&world, &*body, 3);
         let dropped_when_dead = !brain.has_memory_value(types::ATTACK_TARGET.id());
-        world.level.shutdown().await;
 
         assert!(kept);
         assert!(reported_while_valid.is_empty());
@@ -242,8 +240,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn forget_does_not_erase_target_installed_by_the_listener() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let body = cow(&world, 0.0);
         let prey = cow(&world, 2.0);
@@ -273,14 +270,12 @@ mod tests {
             }),
             Some(replacement.get_entity().entity_id),
         );
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn approved_forget_runs_callback_before_erasing_and_keeps_reach_timer() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let body = cow(&world, 0.0);
         let prey = cow(&world, 2.0);
         let (mut brain, erased) = attacking(prey.clone(), true);
@@ -294,7 +289,6 @@ mod tests {
         assert_eq!(erased_ids(&erased), vec![prey.get_entity().entity_id]);
         assert!(brain.get(types::ATTACK_TARGET).is_none());
         assert_eq!(brain.get(types::CANT_REACH_WALK_TARGET_SINCE), Some(&1));
-        world.level.shutdown().await;
         Ok(())
     }
 }

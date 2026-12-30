@@ -190,6 +190,7 @@ impl ChiseledBookshelfBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestServer;
     use crate::{
         entity::ai::test_support,
         plugin::{
@@ -221,8 +222,7 @@ mod tests {
             }
         }
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Reader")?;
         let pos = BlockPos::new(8, 64, 8);

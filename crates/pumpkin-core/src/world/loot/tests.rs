@@ -30,7 +30,6 @@ fn entity_predicates_do_not_match_a_missing_entity() {
 
 use crate::entity::{
     Entity,
-    ai::test_support::world,
     mob::{Mob, cube_mob::CubeMob, magma_cube::MagmaCubeEntity},
     passive::{
         chicken::ChickenEntity, frog::FrogEntity, mooshroom::MooshroomEntity, sheep::SheepEntity,
@@ -650,8 +649,7 @@ async fn double_plants_keep_their_adjacent_half_location_checks() {
     };
     use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
-    let folder = tempfile::tempdir().unwrap();
-    let world = world(&folder);
+    let world = TestWorld::new();
     world
         .level
         .loaded_chunks
@@ -716,7 +714,6 @@ async fn double_plants_keep_their_adjacent_half_location_checks() {
         };
         assert!(table.generate_loot_with_context(0, &params).is_empty());
     }
-    world.level.shutdown().await;
 }
 
 #[test]

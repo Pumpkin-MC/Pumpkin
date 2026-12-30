@@ -484,7 +484,7 @@ impl GatewayExit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::TestServer;
+    use crate::test_support::{TestServer, TestWorld};
     use pumpkin_nbt::tag::NbtTag;
 
     #[test]
@@ -521,11 +521,7 @@ mod tests {
         use pumpkin_data::dimension::Dimension;
         use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world_in_dimension(
-            &folder,
-            Dimension::THE_END.clone(),
-        );
+        let world = TestWorld::in_dimension(Dimension::THE_END);
         let entry = BlockPos::new(100, 80, 0);
         let load = |x, z| {
             world
@@ -579,7 +575,6 @@ mod tests {
             target.exit_portal.lock().ok().and_then(|pos| *pos),
             Some(entry)
         );
-        world.level.shutdown().await;
         Ok(())
     }
 

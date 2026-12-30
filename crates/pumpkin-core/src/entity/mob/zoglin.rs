@@ -405,9 +405,9 @@ mod tests {
     use super::*;
     use crate::entity::ageable::AgeableMob;
     use crate::entity::ai::brain::memory::NearestVisibleLivingEntities;
-    use crate::entity::ai::test_support::{server, world, world_in_dimension};
     use crate::entity::mob::hoglin::HoglinEntity;
     use crate::entity::passive::cow::CowEntity;
+    use crate::test_support::{TestServer, TestWorld};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -417,8 +417,7 @@ mod tests {
 
     #[tokio::test]
     async fn baby_flag_keeps_lowered_attack_damage_after_growing_up() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let zoglin = zoglin_at(&world, Vector3::new(0.5, 64.0, 0.5));
         let living = &zoglin.mob_entity.living_entity;
 
@@ -431,14 +430,12 @@ mod tests {
         assert!(!zoglin.is_baby());
         assert!((living.get_attribute_value(&Attributes::ATTACK_DAMAGE) - 0.5).abs() < 1.0e-6);
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn nbt_round_trip_preserves_baby_state_and_low_attack_damage() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
 
         let baby = zoglin_at(&world, Vector3::new(0.5, 64.0, 0.5));
         baby.set_baby(true);
@@ -470,14 +467,12 @@ mod tests {
         defaulted.mob_read_nbt(&NbtCompound::new());
         assert!(!defaulted.is_baby());
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn brain_excludes_zoglins_and_creepers_and_prioritizes_fight_activity() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let zoglin = zoglin_at(&world, Vector3::new(0.0, 64.0, 0.0));
         assert!(world.spawn_entity(zoglin.clone()));
 
@@ -527,14 +522,12 @@ mod tests {
         assert!(zoglin.mob_entity.is_attacking());
         assert_eq!(zoglin.get_ambient_sound(), Some(Sound::EntityZoglinAngry));
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn adult_and_baby_melee_cooldowns_and_attack_animation_parity() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
 
         let adult = zoglin_at(&world, Vector3::new(0.0, 64.0, 0.0));
@@ -597,14 +590,12 @@ mod tests {
         assert_eq!(baby_cooldown, Some(15));
         assert_eq!(baby.get_attack_animation_remaining_ticks(), 10);
 
-        srv.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn hurt_server_retaliates_within_four_block_threshold_with_expiry() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
 
         let zoglin = zoglin_at(&world, Vector3::new(0.0, 64.0, 0.0));
         let current: Arc<dyn EntityBase> = CowEntity::new(Entity::new(
@@ -691,14 +682,12 @@ mod tests {
         assert_eq!(expiry, Some(200));
         assert!(!has_cant_reach);
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn adult_and_baby_combat_damage_throw_and_shield_block_parity() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
 
         let adult = zoglin_at(&world, Vector3::new(0.0, 64.0, 0.0));
@@ -808,14 +797,12 @@ mod tests {
                 .is_some()
         );
 
-        srv.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn hoglin_overworld_conversion_spawns_zoglin_with_nausea_and_baby_state() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let overworld = world_in_dimension(&folder, Dimension::OVERWORLD.clone());
+        let overworld = TestWorld::new();
         let hoglin = HoglinEntity::new(Entity::new(
             overworld.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -865,7 +852,6 @@ mod tests {
         assert_eq!(nausea_duration, 200);
         assert_eq!(nausea_amplifier, 0);
 
-        overworld.level.shutdown().await;
         Ok(())
     }
 }

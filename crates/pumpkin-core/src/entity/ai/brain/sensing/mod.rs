@@ -298,8 +298,8 @@ mod tests {
     use super::*;
     use crate::entity::Entity;
     use crate::entity::ai::brain::BrainState;
-    use crate::entity::ai::test_support::world;
     use crate::entity::passive::cow::CowEntity;
+    use crate::test_support::TestWorld;
     use crate::world::World;
     use std::sync::Arc;
 
@@ -336,8 +336,7 @@ mod tests {
 
     #[tokio::test]
     async fn nearest_living_entities_are_alive_in_range_and_nearest_first() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let body = cow(&world, 0.0);
         let far = cow(&world, 6.0);
         let near = cow(&world, 2.0);
@@ -353,7 +352,6 @@ mod tests {
         ]));
 
         let state = sense(&mut NearestLivingEntitySensor, &world, &body);
-        world.level.shutdown().await;
 
         let nearby = state
             .get(types::NEAREST_LIVING_ENTITIES)
@@ -371,8 +369,7 @@ mod tests {
 
     #[tokio::test]
     async fn hurt_by_remembers_the_attacker_until_it_is_gone() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let body = cow(&world, 0.0);
         let attacker = cow(&world, 1.0);
         world
@@ -400,7 +397,6 @@ mod tests {
             mob: &*body,
             time: 1,
         });
-        world.level.shutdown().await;
 
         assert!(state.has_memory_value(types::HURT_BY.id()));
         assert_eq!(remembered, Some(attacker.get_entity().entity_id));

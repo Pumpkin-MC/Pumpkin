@@ -65,14 +65,13 @@ impl EnderDragonEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support;
+    use crate::test_support::TestServer;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_nbt::compound::NbtCompound;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn perched_flames_warm_up_and_end_on_takeoff() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = Vector3::new(0.0, 80.0, 0.0);
         let dragon =
@@ -134,7 +133,6 @@ mod tests {
                 }
             );
         }
-        server.shutdown().await;
         Ok(())
     }
 }

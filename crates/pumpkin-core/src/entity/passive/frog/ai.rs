@@ -347,16 +347,15 @@ fn is_acceptable_landing_spot(mob: &dyn Mob, target_pos: BlockPos) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
     use crate::entity::passive::cow::CowEntity;
     use crate::entity::{Entity, EntityBase};
+    use crate::test_support::TestWorld;
     use pumpkin_util::math::vector3::Vector3;
 
     #[tokio::test]
     async fn frog_target_reads_and_writes_the_brain_memory()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let frog = FrogEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -385,7 +384,6 @@ mod tests {
         let cleared = body.with_brain(frog.as_ref(), |brain| {
             !brain.has_memory_value(types::ATTACK_TARGET.id())
         });
-        world.level.shutdown().await;
 
         assert_eq!(installed_before_tick, Some(id));
         assert_eq!(observed, Some(id));

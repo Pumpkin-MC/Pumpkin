@@ -5,6 +5,7 @@ use super::{
     add_or_append_stack,
 };
 use crate::block::entities::creaking_heart::CreakingHeartBlockEntity;
+use crate::test_support::{TestServer, TestWorld};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{Block, fluid::Fluid, particle::Particle, sound::Sound, tag};
@@ -72,8 +73,7 @@ impl EventRwHandler<BlockDropItemEvent> for ReplantHeart {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn destructive_explosion_preserves_creaking_hearts_replanted_by_listeners()
 -> Result<(), Box<dyn std::error::Error>> {
-    let folder = tempfile::tempdir()?;
-    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let position = BlockPos::new(8, 64, 8);
     let chunk_pos = position.chunk_position();
@@ -132,7 +132,6 @@ async fn destructive_explosion_preserves_creaking_hearts_replanted_by_listeners(
         .get_block_entity(&position)
         .ok_or("missing loot replacement")?;
     assert!(!Arc::ptr_eq(&next, &last));
-    world.level.shutdown().await;
     Ok(())
 }
 
@@ -288,8 +287,7 @@ async fn cached_ray_march_matches_the_stepwise_march() -> Result<(), Box<dyn std
     use crate::world::BlockFlags;
     use pumpkin_util::math::vector2::Vector2;
 
-    let folder = tempfile::tempdir()?;
-    let world = crate::entity::ai::test_support::world(&folder);
+    let world = TestWorld::new();
     for cx in -2..=1 {
         for cz in -2..=1 {
             world.level.loaded_chunks.insert(
@@ -367,7 +365,6 @@ async fn cached_ray_march_matches_the_stepwise_march() -> Result<(), Box<dyn std
             );
         }
     }
-    world.level.shutdown().await;
     Ok(())
 }
 
@@ -378,8 +375,7 @@ async fn only_a_destructive_explosion_releases_a_silverfish()
     use pumpkin_data::entity::EntityType;
     use pumpkin_world::chunk::ChunkData;
 
-    let folder = tempfile::tempdir()?;
-    let world = crate::entity::ai::test_support::world(&folder);
+    let world = TestWorld::new();
     let pos = BlockPos::new(8, 64, 8);
     world
         .level
@@ -408,15 +404,13 @@ async fn only_a_destructive_explosion_releases_a_silverfish()
             .is_some_and(|mob| mob.get_mob_entity().living_entity.is_alive())
     );
 
-    world.level.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn wind_burst_explosion_uses_large_gust_particle_and_immune_block_resistance()
 -> Result<(), Box<dyn std::error::Error>> {
-    let folder = tempfile::tempdir()?;
-    let world = crate::entity::ai::test_support::world(&folder);
+    let world = TestWorld::new();
     let explosion = Explosion::new(
         3.5,
         Vector3::new(0.0, 64.0, 0.0),
@@ -449,6 +443,5 @@ async fn wind_burst_explosion_uses_large_gust_particle_and_immune_block_resistan
     );
     assert!(calc.should_block_explode(&explosion, &world, &pos, &Block::LEVER, 1.0));
 
-    world.level.shutdown().await;
     Ok(())
 }

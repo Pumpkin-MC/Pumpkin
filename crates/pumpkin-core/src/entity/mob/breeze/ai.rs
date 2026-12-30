@@ -124,10 +124,11 @@ mod tests {
     use pumpkin_util::math::vector3::Vector3;
 
     use super::*;
-    use crate::entity::{Entity, ai::test_support, r#type::from_type};
+    use crate::entity::{Entity, r#type::from_type};
     use crate::plugin::api::events::entity::entity_target::EntityTargetEvent;
     use crate::plugin::{EventPriority, EventRwHandler};
     use crate::server::Server;
+    use crate::test_support::TestServer;
 
     struct TargetListener {
         breeze: Arc<BreezeEntity>,
@@ -191,8 +192,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn automatic_target_changes_allow_plugin_veto_and_redirection()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let breeze = BreezeEntity::new(Entity::new(
             world.clone(),
@@ -293,8 +293,6 @@ mod tests {
 
         check_jump_range_loss(&listener, &iron_golem(256.5));
 
-        server.stop();
-        server.shutdown().await;
         Ok(())
     }
 

@@ -746,9 +746,9 @@ mod tests {
 
     use super::*;
     use crate::entity::Entity;
-    use crate::entity::ai::test_support::world_in_dimension;
     use crate::entity::mob::piglin::PiglinEntity;
     use crate::entity::passive::cow::CowEntity;
+    use crate::test_support::{TestServer, TestWorld};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -762,8 +762,7 @@ mod tests {
 
     #[tokio::test]
     async fn mob_crossbow_attack_damages_slot_per_projectile_and_aborts_on_break() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        let world = TestWorld::in_dimension(Dimension::THE_NETHER);
         world
             .level
             .loaded_chunks
@@ -851,7 +850,6 @@ mod tests {
         CrossbowItem::perform_mob_crossbow_attack(shooter.as_ref(), target.as_ref(), 1.6);
         assert!(shooter.main_hand_item().is_empty());
 
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -902,11 +900,9 @@ mod tests {
     -> TestResult {
         use std::sync::atomic::{AtomicU8, Ordering};
 
-        use crate::entity::ai::test_support::server;
         use crate::plugin::api::events::EventPriority;
 
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
         world
             .level
@@ -963,7 +959,6 @@ mod tests {
         assert_eq!(shooter.main_hand_item().get_damage(), 0);
         assert_eq!(arrow_count(&world), 1);
 
-        srv.shutdown().await;
         Ok(())
     }
 
@@ -974,11 +969,9 @@ mod tests {
         use pumpkin_data::Enchantment;
         use pumpkin_data::data_component_impl::EnchantmentsImpl;
 
-        use crate::entity::ai::test_support::server;
         use crate::entity::mob::pillager::PillagerEntity;
 
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
         world
             .level
@@ -1030,7 +1023,6 @@ mod tests {
             .ok_or("Expected Pillager crossbow to charge through shared on_use_tick")?;
         assert_eq!(charged.projectiles.len(), 3);
 
-        srv.shutdown().await;
         Ok(())
     }
 }

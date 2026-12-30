@@ -12,6 +12,7 @@ use rsa::{Pkcs1v15Encrypt, RsaPublicKey, pkcs8::DecodePublicKey};
 use tokio::io::DuplexStream;
 
 use super::*;
+use crate::test_support::TestServer;
 use crate::{data::VanillaData, net::PacketRateLimiter};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -19,27 +20,27 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const SECRET: [u8; 16] = [7; 16];
 
 /// An offline server that still encrypts, so no session server is involved.
-async fn encrypting_server(
-    folder: &tempfile::TempDir,
-) -> Result<Arc<Server>, Box<dyn std::error::Error>> {
-    let basic = BasicConfiguration {
-        default_level_name: folder.path().to_string_lossy().into_owned(),
-        allow_nether: false,
-        allow_end: false,
-        ..Default::default()
-    };
-    let mut advanced = AdvancedConfiguration::default();
-    advanced.networking.java.online_mode = false;
-    advanced.networking.java.encryption = true;
-    advanced.networking.bedrock.online_mode = false;
-    Ok(Server::new(
-        basic,
-        advanced,
-        TelemetryConfig::default(),
-        VanillaData::default(),
-        Vec::new(),
-    )
-    .await?)
+fn encrypting_server() -> Result<TestServer, pumpkin_world::world_info::WorldInfoError> {
+    TestServer::start(async |folder| {
+        let basic = BasicConfiguration {
+            default_level_name: folder.path().to_string_lossy().into_owned(),
+            allow_nether: false,
+            allow_end: false,
+            ..Default::default()
+        };
+        let mut advanced = AdvancedConfiguration::default();
+        advanced.networking.java.online_mode = false;
+        advanced.networking.java.encryption = true;
+        advanced.networking.bedrock.online_mode = false;
+        Server::new(
+            basic,
+            advanced,
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            Vec::new(),
+        )
+        .await
+    })
 }
 
 /// A connection of a `version` client in the login state, and what its client receives.
@@ -84,8 +85,7 @@ fn serverbound<P: ClientPacket + MultiVersionJavaPacket>(
 /// Clients before 26.4 log in with RSA and a verify token, in the 26.3 layout.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn clients_before_26_4_log_in_with_rsa() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = encrypting_server(&folder).await?;
+    let server = encrypting_server()?;
     let (mut connection, mut client) = login_connection(&server, JavaMinecraftVersion::V_26_3);
 
     let start = SLoginStart {
@@ -125,17 +125,13 @@ async fn clients_before_26_4_log_in_with_rsa() -> TestResult {
         CSetCompression::to_id(CURRENT_MC_VERSION)
     );
 
-    for world in server.worlds.load().iter() {
-        world.level.shutdown().await;
-    }
     Ok(())
 }
 
 /// The client must not learn from the rejection how its data decrypted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rsa_rejections_look_the_same() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = encrypting_server(&folder).await?;
+    let server = encrypting_server()?;
 
     let mut rejections = Vec::new();
     for case in ["token size", "token value", "secret size", "secret length"] {
@@ -181,17 +177,13 @@ async fn rsa_rejections_look_the_same() -> TestResult {
         );
     }
 
-    for world in server.worlds.load().iter() {
-        world.level.shutdown().await;
-    }
     Ok(())
 }
 
 /// Current clients keep the key exchange and its layout.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn current_clients_get_the_key_exchange() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = encrypting_server(&folder).await?;
+    let server = encrypting_server()?;
     let (mut connection, mut client) = login_connection(&server, CURRENT_MC_VERSION);
 
     let start = SLoginStart {
@@ -208,8 +200,5 @@ async fn current_clients_get_the_key_exchange() -> TestResult {
     assert!(request.verify_token.is_empty());
     assert!(connection.session_key_exchange.is_some());
 
-    for world in server.worlds.load().iter() {
-        world.level.shutdown().await;
-    }
     Ok(())
 }

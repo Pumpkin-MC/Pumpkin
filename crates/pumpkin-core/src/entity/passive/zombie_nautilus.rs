@@ -403,7 +403,7 @@ impl Mob for ZombieNautilusEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
+    use crate::test_support::TestWorld;
     use pumpkin_data::entity::EntityType;
     use pumpkin_util::math::vector3::Vector3;
 
@@ -411,8 +411,7 @@ mod tests {
 
     #[tokio::test]
     async fn zombie_nautilus_variant_and_adult_invariants() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let nautilus = ZombieNautilusEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 60.0, 0.0),
@@ -435,7 +434,6 @@ mod tests {
         assert_eq!(written.get_string("variant"), Some("minecraft:warm"));
         assert!(written.get("Age").is_none());
 
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -445,8 +443,7 @@ mod tests {
         use crate::entity::passive::cow::CowEntity;
         use pumpkin_data::environment_attribute::Activity;
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let nautilus = ZombieNautilusEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 60.0, 0.0),
@@ -468,7 +465,6 @@ mod tests {
         });
         assert_eq!(active, Some(Activity::Fight));
 
-        world.level.shutdown().await;
         Ok(())
     }
 }

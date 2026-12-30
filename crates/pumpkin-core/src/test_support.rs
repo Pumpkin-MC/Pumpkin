@@ -1,31 +1,15 @@
-use std::any::Any;
-use std::collections::HashMap;
-use std::marker::PhantomData;
-use std::ops::Deref;
-use std::panic::{AssertUnwindSafe, resume_unwind};
-use std::process::Command;
-use std::rc::Rc;
-use std::sync::{Arc, mpsc};
-use std::thread;
-use std::time::{Duration, Instant};
-
-use futures::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
+use crate::{entity::ai::test_support, server::Server, world::World};
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::loaded_tags::{self, ResolvedTag};
 use pumpkin_data::tag::{self, RegistryKey, Tag};
-use pumpkin_world::world_info::WorldInfoError;
+use pumpkin_world::{
+    level::Level,
+    test_support::{Cleanup, Fixture},
+    world_info::WorldInfoError,
+};
+use std::{collections::HashMap, ops::Deref, process::Command, sync::Arc, thread};
 use tempfile::TempDir;
 use tokio::runtime::Builder;
-use tokio::sync::oneshot;
-
-use crate::{entity::ai::test_support, server::Server, world::World};
-
-type Panic = Box<dyn Any + Send>;
-const SHUTDOWN_LIMIT: Duration = Duration::from_secs(30);
-const GENERATION_GRACE: Duration = Duration::from_secs(10);
-
-pub type TestWorld = Fixture<World>;
-pub type TestServer = Fixture<Server>;
 
 pub fn worker_count() -> usize {
     thread::available_parallelism().map_or(12, std::num::NonZero::get)
@@ -106,178 +90,25 @@ impl Drop for ChangedTags {
     }
 }
 
-/// Keep the owner in the test. Give entities and spawned tasks ordinary Arc clones.
-/// Except for plugin tests, fixtures use a current-thread runtime and cannot use
-/// `block_in_place`, including via `fire_blocking` with registered handlers.
-/// Drop waits for shutdown, so tracked level tasks must not wait on the test itself.
 #[must_use]
-pub struct Fixture<T> {
-    handle: Option<Arc<T>>,
-    stop: Option<oneshot::Sender<()>>,
-    worker: FixtureWorker,
-    local: PhantomData<Rc<()>>,
-}
+pub struct TestWorld(Fixture<World>);
 
-impl<T> Deref for Fixture<T> {
-    type Target = Arc<T>;
+impl Deref for TestWorld {
+    type Target = Arc<World>;
 
     fn deref(&self) -> &Self::Target {
-        self.handle.as_ref().expect("live fixture")
+        &self.0
     }
 }
 
-impl<T> Drop for Fixture<T> {
-    fn drop(&mut self) {
-        // The worker still owns the resource until it receives the stop signal.
-        // Its final destructor must run inside the shutdown budget.
-        drop(self.handle.take());
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        self.worker.wait(None);
-    }
-}
+#[must_use]
+pub struct TestServer(Fixture<Server>);
 
-enum Notice {
-    Panic(Panic),
-    GenerationTimeout,
-    Finished,
-}
+impl Deref for TestServer {
+    type Target = Arc<Server>;
 
-fn report(events: &mpsc::Sender<Notice>, result: thread::Result<()>) {
-    if let Err(payload) = result
-        && events.send(Notice::Panic(payload)).is_err()
-    {
-        tracing::error!("Fixture panicked after the owner stopped waiting");
-    }
-}
-
-struct FixtureWorker {
-    notices: mpsc::Receiver<Notice>,
-}
-
-impl FixtureWorker {
-    // The private runtime may be stalled, so use the owner's wall clock.
-    fn wait(&self, setup_error: Option<&WorldInfoError>) {
-        let start = Instant::now();
-        let mut failure = None;
-        let problem = loop {
-            let remaining = SHUTDOWN_LIMIT.saturating_sub(start.elapsed());
-            match self.notices.recv_timeout(remaining) {
-                Ok(Notice::Panic(payload)) => {
-                    failure.get_or_insert(payload);
-                }
-                Ok(Notice::GenerationTimeout) => {
-                    break Some(format!(
-                        "chunk generation did not stop within {GENERATION_GRACE:?}"
-                    ));
-                }
-                Ok(Notice::Finished) => break None,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    break Some("fixture worker exited unexpectedly".to_owned());
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let mut reason = format!("fixture shutdown exceeded {SHUTDOWN_LIMIT:?}");
-                    if let Some(error) = setup_error {
-                        use std::fmt::Write;
-                        write!(reason, " after setup failed: {error}").unwrap();
-                    }
-                    break Some(reason);
-                }
-            }
-        };
-        if let Some(message) = &problem {
-            tracing::error!("{message}");
-        }
-        if !thread::panicking() {
-            if let Some(payload) = failure {
-                resume_unwind(payload);
-            }
-            if let Some(message) = problem {
-                panic!("{message}");
-            }
-        }
-    }
-}
-
-impl<T: Send + Sync + 'static> Fixture<T> {
-    fn open(
-        mut runtime: Builder,
-        directory: TempDir,
-        create: impl AsyncFnOnce(&TempDir) -> Result<Arc<T>, WorldInfoError> + Send + 'static,
-        close: impl AsyncFnOnce(&T, &mpsc::Sender<Notice>) -> Shutdown + Send + 'static,
-    ) -> Result<Self, WorldInfoError> {
-        let (publish, handle) = mpsc::sync_channel(1);
-        let (events, notices) = mpsc::channel();
-        let (stop, stopped) = oneshot::channel();
-        // Level captures the runtime at construction. Its I/O must keep running even
-        // while Drop waits on the only thread of a current-thread Tokio test.
-        thread::Builder::new()
-            .name("TestFixture".into())
-            .spawn(move || {
-                let run = || {
-                    let root = directory;
-                    let runtime = runtime.enable_all().build().expect("test runtime");
-                    let result = runtime.block_on(
-                        AssertUnwindSafe(async {
-                            let ready = publish;
-                            let resource = match create(&root).await {
-                                Ok(resource) => resource,
-                                Err(error) => {
-                                    let _ = ready.send(Err(error));
-                                    return None;
-                                }
-                            };
-                            let _ = ready.send(Ok(resource.clone()));
-                            let _ = stopped.await;
-                            let mut shutdown = close(&resource, &events).await;
-                            let expired =
-                                tokio::time::timeout(GENERATION_GRACE, shutdown.drain(&events))
-                                    .await
-                                    .is_err();
-                            // A panicking resource destructor must not discard pending generation.
-                            report(
-                                &events,
-                                std::panic::catch_unwind(AssertUnwindSafe(|| drop(resource))),
-                            );
-                            expired.then_some(shutdown)
-                        })
-                        .catch_unwind(),
-                    );
-                    match result {
-                        Err(payload) => report(&events, Err(payload)),
-                        Ok(Some(mut pending)) => {
-                            let handle = runtime.handle().clone();
-                            drop(runtime);
-                            let _ = events.send(Notice::GenerationTimeout);
-                            // These worker signals need neither Tokio I/O nor timers.
-                            // Keep this directory alive independently of other fixtures.
-                            handle.block_on(pending.drain(&events));
-                        }
-                        Ok(None) => {}
-                    }
-                };
-                report(&events, std::panic::catch_unwind(AssertUnwindSafe(run)));
-                let _ = events.send(Notice::Finished);
-            })
-            .expect("start fixture worker");
-        let worker = FixtureWorker { notices };
-        match handle.recv() {
-            Ok(Ok(handle)) => Ok(Self {
-                handle: Some(handle),
-                stop: Some(stop),
-                worker,
-                local: PhantomData,
-            }),
-            Ok(Err(error)) => {
-                worker.wait(Some(&error));
-                Err(error)
-            }
-            Err(_) => {
-                worker.wait(None);
-                panic!("fixture exited before setup");
-            }
-        }
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }
 
@@ -286,54 +117,28 @@ impl TestWorld {
         Self::in_dimension(Dimension::OVERWORLD)
     }
 
-    pub fn in_dimension(dimension: Dimension) -> Self {
-        Self::open(
-            Builder::new_current_thread(),
-            tempfile::tempdir().expect("test world directory"),
-            async move |directory| Ok(test_support::world_in_dimension(directory, dimension)),
-            async |world, events| close_worlds(std::iter::once(world), events).await,
-        )
-        .expect("test world")
-    }
-}
-
-#[derive(Default)]
-struct Shutdown {
-    pending: FuturesUnordered<BoxFuture<'static, thread::Result<()>>>,
-}
-
-impl Shutdown {
-    async fn drain(&mut self, events: &mpsc::Sender<Notice>) {
-        while let Some(result) = self.pending.next().await {
-            report(events, result);
+    // Keep synchronous ticket and chunk changes on the same thread as chunk I/O.
+    pub async fn run_on_level<F>(test: impl FnOnce(Arc<World>) -> F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let world = Self::new();
+        let task = world.level.spawn_task(test(world.clone())).unwrap();
+        if let Err(error) = task.await {
+            std::panic::resume_unwind(error.into_panic());
         }
     }
-}
 
-// Request shutdown in every dimension before waiting for generation.
-async fn close_worlds<'a>(
-    worlds: impl Iterator<Item = &'a World>,
-    events: &mpsc::Sender<Notice>,
-) -> Shutdown {
-    let shutdown = Shutdown::default();
-    let mut stops = FuturesUnordered::new();
-    for world in worlds {
-        let level = world.level.clone();
-        shutdown.pending.push(
-            AssertUnwindSafe(async move {
-                level.wait_for_generation_shutdown().await;
-                level.world_portal.store(Arc::new(None));
-            })
-            .catch_unwind()
-            .boxed(),
-        );
-        stops.push(AssertUnwindSafe(world.level.shutdown()).catch_unwind());
+    pub fn in_dimension(dimension: Dimension) -> Self {
+        Fixture::open(
+            Builder::new_current_thread(),
+            tempfile::tempdir().expect("test world directory").into(),
+            async move |directory| Ok(test_support::world_in_dimension(directory, dimension)),
+            async |world, _| vec![world.level.clone()],
+        )
+        .map(Self)
+        .expect("test world")
     }
-    // A task tracked by one level may await cancellation of another.
-    while let Some(result) = stops.next().await {
-        report(events, result);
-    }
-    shutdown
 }
 
 impl TestServer {
@@ -341,27 +146,39 @@ impl TestServer {
         Self::start(test_support::server).expect("test server")
     }
 
+    pub fn regional() -> Self {
+        Self::start(test_support::regional_server).expect("regional test server")
+    }
+
+    pub fn create_world(&self, name: String, dimension: Dimension) -> Arc<World> {
+        // Keep chunk I/O alive while the test thread waits for fixture cleanup.
+        let _runtime = self.runtime.enter();
+        self.0.create_world(name, dimension)
+    }
+
     pub fn start(
         create: impl AsyncFnOnce(&TempDir) -> Result<Arc<Server>, WorldInfoError> + Send + 'static,
     ) -> Result<Self, WorldInfoError> {
-        Self::open(
+        Fixture::open(
             Builder::new_current_thread(),
-            tempfile::tempdir().expect("test server directory"),
+            tempfile::tempdir().expect("test server directory").into(),
             create,
             Self::close,
         )
+        .map(Self)
     }
 
     pub fn configured(
         directory: TempDir,
         server: impl Future<Output = Result<Arc<Server>, WorldInfoError>> + Send + 'static,
     ) -> Result<Self, WorldInfoError> {
-        Self::open(
+        Fixture::open(
             Builder::new_current_thread(),
-            directory,
+            directory.into(),
             async move |_| server.await,
             Self::close,
         )
+        .map(Self)
     }
 
     pub fn for_plugins(
@@ -372,27 +189,117 @@ impl TestServer {
         // outstanding plugin tasks before the temporary directory is removed.
         let mut runtime = Builder::new_multi_thread();
         runtime.worker_threads(worker_count().max(2));
-        Self::open(runtime, directory, async move |_| server.await, Self::close)
+        Fixture::open(
+            runtime,
+            directory.into(),
+            async move |_| server.await,
+            Self::close,
+        )
+        .map(Self)
     }
 
-    async fn close(server: &Server, events: &mpsc::Sender<Notice>) -> Shutdown {
+    async fn close(server: &Arc<Server>, cleanup: &Cleanup<'_>) -> Vec<Arc<Level>> {
+        cleanup.run(|| server.plugin_manager.release_test_plugins());
+        cleanup.run(|| server.stop());
+        // FixtureWorker bounds the owner's wait. Keep the levels and directory alive
+        // on this worker until even slow server tasks finish publishing worlds.
+        server.await_tasks().await;
+        server.close_world_creation();
+        // Unload records pending generation before removing the world. Read in
+        // reverse order so a concurrent unload cannot escape both collections.
         let worlds = server.worlds.load_full();
-        report(
-            events,
-            std::panic::catch_unwind(AssertUnwindSafe(|| {
-                server.plugin_manager.release_test_plugins();
-            })),
-        );
-        report(
-            events,
-            std::panic::catch_unwind(AssertUnwindSafe(|| server.stop())),
-        );
-        close_worlds(worlds.iter().map(Arc::as_ref), events).await
+        cleanup.include_unloaded(&server.unloaded_levels);
+        worlds.iter().map(|world| world.level.clone()).collect()
     }
 }
 
 #[tokio::test]
+async fn server_drains_tasks_before_closing_levels() {
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let stopped = server.stop_token.clone();
+    let creating = server.clone();
+    let task = server.spawn_task(async move {
+        stopped.cancelled().await;
+        // Cross the former drain timeout on the fixture's private runtime.
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(6)).await;
+        tokio::time::resume();
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        assert!(!world.level.cancel_token.is_cancelled());
+        assert!(world.level.level_folder.root_folder.exists());
+        let late = creating
+            .try_create_world_with_seed("late".into(), Dimension::OVERWORLD, None)
+            .unwrap();
+        assert_ne!(
+            late.level.level_folder.root_folder,
+            world.level.level_folder.root_folder
+        );
+        assert!(late.level.world_portal.load().is_some());
+        late
+    });
+    drop(server);
+    let late = task.await.unwrap();
+    assert!(late.level.cancel_token.is_cancelled());
+    assert!(late.level.world_portal.load().is_none());
+}
+
+#[tokio::test]
+async fn failed_setup_closes_prepared_levels_before_removing_the_directory() {
+    use futures::FutureExt;
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let result = TestServer::start(async move |folder| {
+        let server = test_support::server(folder).await?;
+        let level = server
+            .get_world_from_dimension(&Dimension::OVERWORLD)
+            .level
+            .clone();
+        assert!(level.world_portal.load().is_some());
+        let root = folder.path().to_owned();
+        let cancelled = level.cancel_token.clone();
+        let task = level
+            .spawn_task(async move {
+                cancelled.cancelled().await;
+                root.is_dir()
+            })
+            .unwrap();
+        assert!(send.send((level, task)).is_ok());
+
+        // A file in place of the second dimension prevents opening its region folder.
+        std::fs::write(
+            Level::dimension_folder(folder.path(), &Dimension::THE_NETHER),
+            b"",
+        )
+        .unwrap();
+        Level::from_root_folder(
+            &server.advanced_config.world,
+            folder.path().to_owned(),
+            0,
+            Dimension::THE_NETHER,
+        )?;
+        Ok(server)
+    });
+    assert!(matches!(result, Err(WorldInfoError::IoError(_))));
+    let (level, task) = receive.await.unwrap();
+    assert!(level.cancel_token.is_cancelled());
+    assert!(task.await.unwrap());
+    assert!(
+        level
+            .wait_for_generation_shutdown()
+            .now_or_never()
+            .is_some()
+    );
+    assert!(level.world_portal.load().is_none());
+    assert!(!level.level_folder.root_folder.exists());
+}
+
+#[tokio::test]
 async fn server_drains_queued_generation_before_removing_the_world() {
+    check_generation_drain(false).await;
+    check_generation_drain(true).await;
+}
+
+async fn check_generation_drain(unload: bool) {
     use crossbeam::channel;
     use pumpkin_util::math::vector2::Vector2;
     use pumpkin_world::{
@@ -442,14 +349,19 @@ async fn server_drains_queued_generation_before_removing_the_world() {
     let mut teardown = tokio::task::spawn_blocking(move || {
         let mut runtime = Builder::new_multi_thread();
         runtime.worker_threads(2);
-        let owner = TestServer::open(
+        let owner = Fixture::open(
             runtime,
-            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap().into(),
             test_support::server,
             TestServer::close,
         )
         .unwrap();
-        let world = owner.get_loaded_world(&Dimension::OVERWORLD).unwrap();
+        let owner = TestServer(owner);
+        let world = if unload {
+            owner.create_world("arena".into(), Dimension::OVERWORLD)
+        } else {
+            owner.get_loaded_world(&Dimension::OVERWORLD).unwrap()
+        };
         let level = &world.level;
         let directory = level.level_folder.root_folder.clone();
         let generator = Arc::new(WorldGenerator::Custom(Arc::new(GatedGenerator {
@@ -469,6 +381,10 @@ async fn server_drains_queued_generation_before_removing_the_world() {
             .recv_timeout(Duration::from_secs(10))
             .expect("generation job queued");
 
+        if unload {
+            owner.runtime.block_on(owner.unload_world("arena")).unwrap();
+            assert!(owner.get_world_by_name("arena").is_none());
+        }
         started
             .send((directory, level.chunk_system_tasks.clone()))
             .unwrap();

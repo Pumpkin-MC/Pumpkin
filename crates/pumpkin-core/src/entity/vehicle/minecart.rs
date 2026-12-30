@@ -839,15 +839,14 @@ impl EntityBase for AbstractMinecart {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
+    use crate::test_support::TestWorld;
     use pumpkin_util::text::TextComponent;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[tokio::test]
     async fn command_block_minecart_nbt_and_activation_cooldown() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let cart = AbstractMinecart::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -897,14 +896,12 @@ mod tests {
         cart.write_nbt(&mut saved_no_track);
         assert!(saved_no_track.get("LastOutput").is_none());
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn spawner_minecart_nbt_roundtrip() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let cart = AbstractMinecart::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -943,7 +940,6 @@ mod tests {
             nbt.get_compound("SpawnData")
         );
 
-        world.level.shutdown().await;
         Ok(())
     }
 }

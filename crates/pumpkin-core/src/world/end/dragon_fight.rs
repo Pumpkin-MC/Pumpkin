@@ -1584,13 +1584,13 @@ impl DragonFight {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{TestServer, TestWorld};
     use pumpkin_world::world_info::data_files::write_saved_data;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dragon_fight_veto_restores_portal_without_consuming_crystals()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::{
-            entity::ai::test_support,
             plugin::{
                 BoxFuture, EventRwHandler, Payload,
                 api::events::{
@@ -1610,8 +1610,7 @@ mod tests {
             }
         }
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let portal = BlockPos::new(8, 64, 8);
         world
@@ -1655,18 +1654,15 @@ mod tests {
         assert!(!crystal.get_entity().is_removed());
         assert_eq!(world.get_block(&portal.east()), &Block::END_PORTAL);
         assert_eq!(world.get_block(&portal), &Block::STONE);
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn dragon_fight_replays_only_its_own_pillar() -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::world_in_dimension;
         use pumpkin_data::dimension::Dimension;
         use pumpkin_world::chunk::ChunkData;
 
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::THE_END);
+        let world = TestWorld::in_dimension(Dimension::THE_END);
         let mut fight = DragonFight::new();
         let spike = fight.spikes[0];
         let cap = BlockPos::new(spike.center_x, spike.height, spike.center_z);
@@ -1702,13 +1698,11 @@ mod tests {
             DragonFight::spike_crystals(&world, &spike).len(),
             crystals.len()
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn dragon_fight_first_beam_and_abort() -> Result<(), Box<dyn std::error::Error>> {
-        use crate::test_support::TestWorld;
         use pumpkin_data::dimension::Dimension;
         use pumpkin_world::chunk::ChunkData;
         let world = TestWorld::in_dimension(Dimension::THE_END.clone());
@@ -1756,12 +1750,10 @@ mod tests {
     #[tokio::test]
     async fn dragon_fight_recovers_interrupted_podium_saves()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::world_in_dimension;
         use pumpkin_data::dimension::Dimension;
         use pumpkin_world::chunk::ChunkData;
 
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::THE_END);
+        let world = TestWorld::in_dimension(Dimension::THE_END);
         let portal = BlockPos::new(0, 64, 0);
         for x in -1..=0 {
             for z in -1..=0 {
@@ -1809,19 +1801,16 @@ mod tests {
         DragonFight::reconcile_saved_arena(mutex, &world);
         assert!(!fight().is_respawning());
         assert_eq!(world.get_block(&portal.east()), &Block::END_PORTAL);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn dragon_fight_requires_a_reopened_portal_to_retire_a_dragon_without_a_gateway()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::world_in_dimension;
         use pumpkin_data::dimension::Dimension;
         use pumpkin_world::chunk::ChunkData;
 
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::THE_END);
+        let world = TestWorld::in_dimension(Dimension::THE_END);
         let portal = BlockPos::new(8, 64, 8);
         world
             .level
@@ -1852,8 +1841,12 @@ mod tests {
             BlockFlags::empty(),
         );
         DragonFight::reconcile_saved_arena(mutex, &world);
-        write_saved_data(folder.path(), SAVE_FILE, fight().save())?;
-        *fight() = DragonFight::load(folder.path(), 42)?;
+        write_saved_data(
+            &world.level.level_folder.root_folder,
+            SAVE_FILE,
+            fight().save(),
+        )?;
+        *fight() = DragonFight::load(&world.level.level_folder.root_folder, 42)?;
         // A saved dragon may already be partway through its XP animation.
         let mut saved = NbtCompound::new();
         saved.put_int("DragonDeathTime", 199);
@@ -1873,18 +1866,15 @@ mod tests {
         DragonFight::reconcile_saved_arena(mutex, &world);
         assert!(dragon.get_entity().is_removed());
         assert!(fight().dragon_killed);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn dragon_fight_recovers_dying_summon_before_last_death_tick()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::world_in_dimension;
         use pumpkin_data::dimension::Dimension;
 
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::THE_END);
+        let world = TestWorld::in_dimension(Dimension::THE_END);
         let crystal = Uuid::new_v4();
         let mut checkpoint = NbtCompound::new();
         checkpoint.put_bool("needs_state_scanning", false);
@@ -1892,14 +1882,14 @@ mod tests {
         checkpoint.put_bool("previously_killed", true);
         checkpoint.put_string("respawn_stage", "summoning_dragon".into());
         checkpoint.put_list("respawn_crystals", vec![NbtTag::uuid(crystal)]);
-        write_saved_data(folder.path(), SAVE_FILE, checkpoint)?;
+        write_saved_data(&world.level.level_folder.root_folder, SAVE_FILE, checkpoint)?;
         let mutex = world.dragon_fight.as_ref().ok_or("missing fight")?;
         let fight = || {
             mutex
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
-        *fight() = DragonFight::load(folder.path(), 42)?;
+        *fight() = DragonFight::load(&world.level.level_folder.root_folder, 42)?;
 
         let dragon = DragonFight::create_new_dragon(&world, BlockPos::new(0, 0, 0), None);
         let mob = dragon.get_mob().ok_or("missing dragon mob")?;
@@ -1921,14 +1911,12 @@ mod tests {
         mob.base_tick();
         assert!(fight().dragon_killed);
         assert!(dragon.get_entity().is_removed());
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dragon_fight_busy_unload_keeps_world_open() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world =
             server.create_world("arena".into(), pumpkin_data::dimension::Dimension::THE_END);
         let mutex = world.dragon_fight.as_ref().ok_or("missing fight")?;
@@ -1945,25 +1933,28 @@ mod tests {
         world.tick(&server).await?;
         assert_eq!(world.get_world_age(), age + 1);
         server.unload_world("arena").await?;
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn dragon_fight_keeps_failed_save_intact() -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::server;
         use pumpkin_data::dimension::Dimension;
         use pumpkin_world::{level::Level, world_info::data_files::minecraft_data_dir};
 
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
-        let end = Level::dimension_folder(&folder.path().join("arena"), &Dimension::THE_END);
+        let server = TestServer::new();
+        let end = Level::dimension_folder(
+            &server.basic_config.get_world_path().join("arena"),
+            &Dimension::THE_END,
+        );
         let mut data = NbtCompound::new();
         data.put_string("respawn_stage", "unknown".into());
         write_saved_data(&end, SAVE_FILE, data)?;
         let path = minecraft_data_dir(&end).join(SAVE_FILE);
         let original = std::fs::read(&path)?;
-        let world = server.try_create_world_with_seed("arena".into(), Dimension::THE_END, None)?;
+        let world = {
+            let _runtime = server.runtime.enter();
+            server.try_create_world_with_seed("arena".into(), Dimension::THE_END, None)?
+        };
         assert!(world.dragon_fight.is_none());
         assert!(world.save_dimension_data(false).await.is_err());
         server.unload_world("arena").await?;
@@ -1972,7 +1963,6 @@ mod tests {
 
         std::fs::write(&path, b"corrupt")?;
         assert!(DragonFight::load(&end, 42).is_err());
-        server.shutdown().await;
         Ok(())
     }
 

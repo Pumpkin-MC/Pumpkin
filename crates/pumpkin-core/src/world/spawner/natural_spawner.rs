@@ -1391,7 +1391,7 @@ fn is_burning_block(block: &Block, state: &BlockState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{ChangedTags, runs_alone};
+    use crate::test_support::{ChangedTags, TestWorld, runs_alone};
     use pumpkin_data::block_properties::CampfireLikeProperties;
     use pumpkin_data::tag::{self, RegistryKey};
 
@@ -1504,11 +1504,10 @@ mod tests {
     #[tokio::test]
     async fn wolf_pack_uses_first_spawn_biome_before_chunk_load()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::{ai::test_support::world, mob::spawn::SpawnGroupData};
+        use crate::entity::mob::spawn::SpawnGroupData;
         use pumpkin_data::wolf_variant::WolfVariant;
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mut group = None;
         for (x, biome) in [(4.0, &Biome::GROVE), (8.0, &Biome::FOREST)] {
             let wolf = from_type(
@@ -1528,17 +1527,15 @@ mod tests {
                 Some(SpawnGroupData::WolfPack(WolfVariant::Snowy))
             ));
         }
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn spawn_state_counts_entities_outside_active_chunks()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::{ai::test_support::world, r#type::from_type};
+        use crate::entity::r#type::from_type;
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         // Nothing has been marked active, so the entity's chunk is outside the
         // simulation-distance set. Vanilla still counts it through `getFullChunk`.
         assert!(
@@ -1562,15 +1559,13 @@ mod tests {
             state.mob_category_counts.0[MobCategory::MONSTER.id].load(Relaxed),
             1
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn pack_crossing_into_a_neighbor_requires_the_whole_chunk_inside_the_border()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let pos = BlockPos::new(96, 64, 0);
         *world.active_chunks.write().map_err(|_| "active chunks")? =
             Arc::new(std::iter::once(pos.chunk_position()).collect());
@@ -1582,18 +1577,15 @@ mod tests {
         assert!(!allowed());
         world.worldborder.lock().map_err(|_| "border")?.new_diameter = 224.0;
         assert!(allowed());
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn spawn_distance_uses_the_configured_respawn_dimension()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::world_in_dimension;
         use pumpkin_data::dimension::Dimension;
 
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        let world = TestWorld::in_dimension(Dimension::THE_NETHER);
         let mut info = (**world.level_info.load()).clone();
         let pos = BlockPos::new(info.spawn_x, info.spawn_y, info.spawn_z);
         let allowed = || {
@@ -1603,18 +1595,16 @@ mod tests {
         info.spawn_dimension = world.dimension.minecraft_name.to_owned();
         world.level_info.store(Arc::new(info));
         assert!(!allowed());
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn stationary_mob_uses_spawn_cost_from_newly_loaded_neighbor()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::{ai::test_support::world, r#type::from_type};
+        use crate::entity::r#type::from_type;
         use pumpkin_world::chunk::ChunkData;
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         world
             .level
             .loaded_chunks
@@ -1638,7 +1628,6 @@ mod tests {
         world.level.loaded_chunks.insert(Vector2::new(-1, 0), chunk);
         let state = SpawnState::new(289, &entities, &world);
         assert!(!state.can_spawn(&EntityType::ENDERMAN, &pos, &world));
-        world.level.shutdown().await;
         Ok(())
     }
 

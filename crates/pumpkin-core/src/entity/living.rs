@@ -6313,14 +6313,13 @@ pub fn source_weapon_item(source: Option<&dyn EntityBase>) -> Option<ItemStack> 
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::{TestServer, TestWorld};
     #[tokio::test]
     async fn mounted_shulker_scale_relocates_until_rider_position_is_restored()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::world;
         use crate::entity::mob::shulker::ShulkerEntity;
         use crate::entity::passive::cow::CowEntity;
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let seat = Vector3::new(0.5, 64.25, 0.5);
         let shulker = ShulkerEntity::new(Entity::new(world.clone(), seat, &EntityType::SHULKER));
         world.spawn_entity(shulker.clone());
@@ -6368,7 +6367,6 @@ mod tests {
         });
         living.update_scale();
         assert!(living.entity.pos.load().y < 64.0);
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -6380,8 +6378,7 @@ mod tests {
         use crate::entity::{ai::test_support, r#type::from_type};
         use pumpkin_data::{Advancement, dimension::Dimension};
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Blowback")?;
         player
@@ -6389,9 +6386,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .set_player(&player);
-        let remote_folder = tempfile::tempdir()?;
-        let remote =
-            test_support::world_in_dimension(&remote_folder, Dimension::THE_NETHER.clone());
+        let remote = TestWorld::in_dimension(Dimension::THE_NETHER);
         let spawn = |kind| {
             from_type(
                 kind,
@@ -6422,9 +6417,6 @@ mod tests {
                 blowback.reward.experience + 3
             )
         );
-        remote.level.shutdown().await;
-        server.stop();
-        server.shutdown().await;
         Ok(())
     }
 
@@ -6519,9 +6511,9 @@ mod ai_step_tests {
     use crate::entity::ai::pathfinder::node::Node;
     use crate::entity::ai::pathfinder::path::Path;
     use crate::entity::ai::pathfinder::{NavigationTarget, Navigator, NavigatorGoal};
-    use crate::entity::ai::test_support::world;
     use crate::entity::mob::{Mob, MobEntity};
     use crate::entity::{Entity, EntityBase};
+    use crate::test_support::{TestServer, TestWorld};
     use crate::world::World;
     use pumpkin_data::{attributes::Attributes, entity::EntityType};
     use pumpkin_util::math::position::BlockPos;
@@ -6548,8 +6540,7 @@ mod ai_step_tests {
     async fn last_damage_source_expires_after_forty_ticks() -> TestResult {
         use pumpkin_data::damage::DamageType;
 
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let hit_time = 100;
         world.set_world_age(hit_time)?;
@@ -6571,7 +6562,6 @@ mod ai_step_tests {
         );
         world.set_world_age(hit_time + 41)?;
         assert!(living.get_last_damage_source().is_none());
-        server.shutdown().await;
         Ok(())
     }
 
@@ -6586,8 +6576,7 @@ mod ai_step_tests {
                 true
             }
         }
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         world.level.loaded_chunks.insert(
             pumpkin_util::math::vector2::Vector2::new(0, 0),
             pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
@@ -6613,7 +6602,6 @@ mod ai_step_tests {
             living.get_last_damage_source().map(|(kind, _)| kind),
             Some(pumpkin_data::damage::DamageType::DROWN)
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -6706,8 +6694,7 @@ mod ai_step_tests {
     async fn bat_does_not_push_overlapping_mobs() -> TestResult {
         use crate::entity::mob::bat::BatEntity;
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let bat = BatEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -6722,7 +6709,6 @@ mod ai_step_tests {
         let other_velocity = other.get_entity().velocity.load();
         other.mob.living_entity.push_entities(other.as_ref());
         let bat_velocity = bat.get_entity().velocity.load();
-        world.level.shutdown().await;
 
         assert!(!bat.is_pushable());
         assert_eq!(other_velocity, Vector3::new(0.0, 0.0, 0.0));
@@ -6732,8 +6718,7 @@ mod ai_step_tests {
 
     #[tokio::test]
     async fn follow_range_updates_resize_the_search_budget_even_when_reverted() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
         *mob.mob
@@ -6754,7 +6739,6 @@ mod ai_step_tests {
         living.set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0);
         living.refresh_dirty_attributes(&mob);
         let updated = reaches_target();
-        world.level.shutdown().await;
         assert!(!initial);
         assert!(updated);
         Ok(())
@@ -6762,8 +6746,7 @@ mod ai_step_tests {
 
     #[tokio::test]
     async fn ai_step_preserves_controller_motion_after_input_preparation() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let calls = Arc::new(AtomicUsize::new(0));
         let mob = probe(world.clone(), calls.clone());
         let observation = Arc::new(Mutex::new(Observation::default()));
@@ -6775,7 +6758,6 @@ mod ai_step_tests {
         living.movement_input.store(Vector3::new(0.0, 0.25, 0.5));
 
         living.tick_movement(&mob);
-        world.level.shutdown().await;
 
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         let observed = observation
@@ -6791,8 +6773,7 @@ mod ai_step_tests {
 
     #[tokio::test]
     async fn no_ai_skips_controller_and_travel() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let calls = Arc::new(AtomicUsize::new(0));
         let mob = probe(world.clone(), calls.clone());
         mob.mob.set_no_ai(true);
@@ -6801,7 +6782,6 @@ mod ai_step_tests {
         living.entity.velocity.store(Vector3::new(0.1, 0.0, 0.0));
 
         living.tick_movement(&mob);
-        world.level.shutdown().await;
 
         assert_eq!(calls.load(Ordering::Relaxed), 0);
         assert_eq!(living.entity.pos.load(), position);
@@ -6810,8 +6790,7 @@ mod ai_step_tests {
 
     #[tokio::test]
     async fn goal_jump_survives_navigation_finish_and_expires_next_step() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         mob.mob
             .goals_selector
@@ -6829,7 +6808,6 @@ mod ai_step_tests {
         let first_jumping = living.jumping.load(Ordering::Relaxed);
         let first_position = living.entity.pos.load();
         living.tick_movement(&mob);
-        world.level.shutdown().await;
 
         assert!(first_jumping);
         assert!(first_position.y > position.y);
@@ -6840,8 +6818,7 @@ mod ai_step_tests {
 
     #[tokio::test]
     async fn move_control_jump_is_applied_in_the_same_step() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
         let position = living.entity.pos.load();
@@ -6857,7 +6834,6 @@ mod ai_step_tests {
         let first_jumping = living.jumping.load(Ordering::Relaxed);
         let first_position = living.entity.pos.load();
         living.tick_movement(&mob);
-        world.level.shutdown().await;
 
         assert!(first_jumping);
         assert!(first_position.y > position.y);
@@ -6867,8 +6843,7 @@ mod ai_step_tests {
 
     #[tokio::test]
     async fn navigation_hands_the_next_waypoint_to_the_installed_control() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let target = Arc::new(Mutex::new(None));
         *mob.mob
@@ -6907,7 +6882,6 @@ mod ai_step_tests {
         };
 
         living.tick_movement(&mob);
-        world.level.shutdown().await;
 
         assert_eq!(
             target
@@ -6924,8 +6898,7 @@ mod ai_step_tests {
 
     #[tokio::test]
     async fn finishing_navigation_stops_the_default_controller() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         *mob.mob
             .move_control
@@ -6965,7 +6938,6 @@ mod ai_step_tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .stop();
         living.tick_movement(&mob);
-        world.level.shutdown().await;
 
         assert!(moving_input > 0.0);
         assert_eq!(living.movement_input.load().z, 0.0);
@@ -6974,8 +6946,7 @@ mod ai_step_tests {
 
     #[tokio::test]
     async fn dead_ai_step_clears_input_without_discarding_knockback() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mut results = Vec::new();
         for dead_flag in [false, true] {
             let calls = Arc::new(AtomicUsize::new(0));
@@ -6998,7 +6969,6 @@ mod ai_step_tests {
                 living.entity.pos.load().x,
             ));
         }
-        world.level.shutdown().await;
 
         for (calls, input, jumping, position_x) in results {
             assert_eq!(calls, 0);
@@ -7011,8 +6981,7 @@ mod ai_step_tests {
 
     #[tokio::test]
     async fn flying_applies_air_physics_before_bat_vertical_damping() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         world.level.loaded_chunks.insert(
             pumpkin_util::math::vector2::Vector2::new(0, 0),
             pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
@@ -7029,7 +6998,6 @@ mod ai_step_tests {
         let moved_y = entity.pos.load().y;
         bat.post_tick();
         let velocity_y = entity.velocity.load().y;
-        world.level.shutdown().await;
 
         assert!((moved_y - 64.5).abs() < 1.0e-7);
         assert!((velocity_y - 0.24696).abs() < 1.0e-7);
@@ -7038,8 +7006,7 @@ mod ai_step_tests {
 
     #[tokio::test]
     async fn ground_control_speed_reaches_travel_without_losing_its_modifier() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
         living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 0.4);
@@ -7056,7 +7023,6 @@ mod ai_step_tests {
             .store(Vector3::new(0.0, 0.0, living.movement_input.load().z));
         living.travel_in_air(&mob);
         let moved = living.entity.pos.load().z;
-        world.level.shutdown().await;
         assert!((moved - 0.04).abs() < 1.0e-8);
         Ok(())
     }
@@ -7066,8 +7032,7 @@ mod ai_step_tests {
         use pumpkin_data::Block;
         use pumpkin_util::math::vector2::Vector2;
         use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         world
             .level
             .loaded_chunks
@@ -7095,7 +7060,6 @@ mod ai_step_tests {
         control.strafe(0.5, 0.5);
         control.tick(&mob);
         let input = living.movement_input.load();
-        world.level.shutdown().await;
         assert_eq!(input, Vector3::new(0.0, 0.25, 1.0));
         Ok(())
     }
@@ -7103,8 +7067,7 @@ mod ai_step_tests {
     #[tokio::test]
     async fn flying_control_preserves_strafe_and_clears_only_its_owned_axes() -> TestResult {
         use crate::entity::ai::control::flying_move_control::FlyingMoveControl;
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
         living.set_attribute_base(&Attributes::FLYING_SPEED, 0.8);
@@ -7118,7 +7081,6 @@ mod ai_step_tests {
         assert_eq!(moving.y, moving.z);
         control.tick(&mob);
         let idle = living.movement_input.load();
-        world.level.shutdown().await;
         assert_eq!(idle, Vector3::new(0.3, 0.0, 0.0));
         Ok(())
     }
@@ -7126,8 +7088,7 @@ mod ai_step_tests {
     #[tokio::test]
     async fn dolphin_water_travel_consumes_control_speed_and_unscaled_direction() -> TestResult {
         use crate::entity::passive::dolphin::DolphinEntity;
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let dolphin = DolphinEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -7180,7 +7141,6 @@ mod ai_step_tests {
         living.travel_in_fluid(&*dolphin, true);
         let wall_velocity = living.entity.velocity.load();
         let wall_collision = living.entity.horizontal_collision.load(Ordering::Relaxed);
-        world.level.shutdown().await;
         assert!(wall_collision);
         assert!(wall_velocity.y < 0.0);
         assert!((input.z - 0.2).abs() < 1.0e-7);
@@ -7191,8 +7151,7 @@ mod ai_step_tests {
     }
     #[tokio::test]
     async fn zero_air_drag_preserves_controller_velocity_in_travel() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
         living.set_attribute_base(&Attributes::AIR_DRAG_MODIFIER, 0.0);
@@ -7200,7 +7159,6 @@ mod ai_step_tests {
         living.entity.velocity.store(Vector3::new(1.0, 1.0, 1.0));
         living.travel_in_air(&mob);
         let velocity = living.entity.velocity.load();
-        world.level.shutdown().await;
         assert_eq!(velocity, Vector3::new(1.0, 1.0, 1.0));
         Ok(())
     }
@@ -7208,8 +7166,7 @@ mod ai_step_tests {
     #[tokio::test]
     async fn installed_bee_look_control_pauses_while_angry() -> TestResult {
         use crate::entity::passive::bee::BeeEntity;
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let bee = BeeEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -7240,14 +7197,12 @@ mod ai_step_tests {
             look.tick(&*bee);
             entity.pitch.load()
         };
-        world.level.shutdown().await;
         assert_eq!(pitch, 0.0);
         Ok(())
     }
     #[tokio::test]
     async fn immobile_living_mobs_skip_ai_without_discarding_knockback() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let calls = Arc::new(AtomicUsize::new(0));
         let mut mob = probe(world.clone(), calls.clone());
         mob.immobile = true;
@@ -7256,7 +7211,6 @@ mod ai_step_tests {
         living.jumping.store(true, Ordering::Relaxed);
         living.entity.velocity.store(Vector3::new(0.1, 0.0, 0.0));
         living.tick_movement(&mob);
-        world.level.shutdown().await;
         assert_eq!(calls.load(Ordering::Relaxed), 0);
         assert!(!living.is_dead_or_dying());
         assert!(!living.jumping.load(Ordering::Relaxed));
@@ -7268,8 +7222,7 @@ mod ai_step_tests {
     #[tokio::test]
     async fn no_ai_pauses_species_decisions_while_age_still_advances() -> TestResult {
         use crate::entity::{ageable::AgeableMob, passive::bee::BeeEntity};
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let bee = BeeEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -7288,7 +7241,6 @@ mod ai_step_tests {
         bee.mob_entity.living_entity.tick_movement(&*bee);
         let age = bee.get_age();
         let sting = bee.time_since_sting.load(Ordering::Relaxed);
-        world.level.shutdown().await;
         assert_eq!(age, -18);
         assert_eq!(sting, 101);
         Ok(())
@@ -7297,8 +7249,7 @@ mod ai_step_tests {
     #[tokio::test]
     async fn ageable_mobs_grow_once_per_ai_step_without_tick_count() -> TestResult {
         use crate::entity::{ageable::AgeableMob, passive::cow::CowEntity};
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let cow = CowEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -7310,7 +7261,6 @@ mod ai_step_tests {
         cow.mob_entity.living_entity.tick_movement(&*cow);
         let age = cow.get_age();
         let tick_count = entity.tick_count.load(Ordering::Relaxed);
-        world.level.shutdown().await;
         assert_eq!(age, -19);
         assert_eq!(tick_count, 7);
         Ok(())
@@ -7326,13 +7276,13 @@ mod fall_damage_tests {
 
     use super::LivingEntity;
     use crate::entity::Entity;
+    use crate::test_support::TestServer;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fall_damage_includes_the_landing_move() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         world.level.loaded_chunks.insert(
             pumpkin_util::math::vector2::Vector2::new(0, 0),
@@ -7357,7 +7307,6 @@ mod fall_damage_tests {
             assert_eq!(living.health.load(), expected_health, "{height}");
             assert_eq!(living.entity.fall_distance.load(), 0.0);
         }
-        world.level.shutdown().await;
         Ok(())
     }
 }
@@ -7372,14 +7321,13 @@ mod player_wall_tests {
 
     use super::LivingEntity;
     use crate::entity::Entity;
-    use crate::entity::ai::test_support::world;
+    use crate::test_support::TestWorld;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[tokio::test]
     async fn pushed_player_stops_at_a_wall() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         world.level.loaded_chunks.insert(
             pumpkin_util::math::vector2::Vector2::new(0, 0),
             pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
@@ -7415,14 +7363,12 @@ mod player_wall_tests {
         living.make_move(&living);
         assert_eq!(living.entity.velocity.load().x, 0.0);
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn impulse_context_ignores_fall_damage_above_impact_and_persists_nbt() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let living = LivingEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -7483,7 +7429,6 @@ mod player_wall_tests {
         assert!(!restored.is_ignoring_fall_damage_from_current_impulse());
         assert_eq!(restored.last_damage_taken.load(), 3.0);
 
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -7501,8 +7446,7 @@ mod player_wall_tests {
             show_icon: true,
             blend: false,
         };
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let living = LivingEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -7542,7 +7486,6 @@ mod player_wall_tests {
             living.tick_effects();
         }
         let expired = !living.has_effect(&StatusEffect::REGENERATION);
-        world.level.shutdown().await;
 
         assert_eq!(states, [Some((0, 100)), Some((0, 100))]);
         assert!(expired);
@@ -7562,8 +7505,7 @@ mod player_wall_tests {
             show_icon: true,
             blend: false,
         };
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let living = LivingEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -7577,7 +7519,6 @@ mod player_wall_tests {
         living.absorption.store(2.0);
         living.add_effect(absorption(0));
         let topped_up = living.get_absorption();
-        world.level.shutdown().await;
 
         assert_eq!((first, upgraded, topped_up), (4.0, 16.0, 4.0));
         Ok(())
@@ -7596,8 +7537,7 @@ mod player_wall_tests {
             show_icon: true,
             blend: false,
         };
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let living = LivingEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -7620,7 +7560,6 @@ mod player_wall_tests {
         living.set_absorption(0.0);
         living.tick_effects();
         let absorption_left = living.has_effect(&StatusEffect::ABSORPTION);
-        world.level.shutdown().await;
 
         assert_eq!(before_tick, (5.0, true));
         assert_eq!(after_tick, (9.0, false));
@@ -7633,8 +7572,7 @@ mod player_wall_tests {
         use crate::entity::mob::bat::BatEntity;
         use pumpkin_data::{damage::DamageType, effect::StatusEffect, potion::Effect};
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let bat = BatEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -7661,7 +7599,6 @@ mod player_wall_tests {
                 None,
             ));
         }
-        world.level.shutdown().await;
 
         assert_eq!(after_resistance, [8.0, 6.0, 2.0, 0.0, 0.0, 0.0, 0.0]);
         Ok(())

@@ -392,12 +392,12 @@ mod tests {
 
     use super::{GuardianEntity, SpawnRuleLevel};
     use crate::entity::{Entity, EntityBase, ai::test_support, living::LivingEntity, mob::Mob};
+    use crate::test_support::{TestServer, TestWorld};
 
     #[tokio::test]
     async fn guardian_sky_check_looks_through_water_but_not_kelp()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = test_support::world(&folder);
+        let world = TestWorld::new();
         let pos = BlockPos::new(4, world.sea_level - 3, 4);
         let chunk = ChunkData::empty_sync(0, 0);
         chunk
@@ -422,15 +422,13 @@ mod tests {
         assert!(world.can_see_sky_from_below_water(&pos));
         chunk.set_block_absolute_y(4, pos.0.y + 1, 4, Block::KELP.default_state.id);
         assert!(!world.can_see_sky_from_below_water(&pos));
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn guardian_beam_locks_and_deals_damage_on_schedule()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         world.set_difficulty(Difficulty::Hard);
         for (kind, hit_tick, impaling, damage) in [
@@ -486,15 +484,13 @@ mod tests {
             assert_eq!(squid.health.load(), full - damage);
             assert!(guardian.mob_entity.get_target().is_none());
         }
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn elder_guardian_curse_excludes_the_radius_boundary()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Diver")?;
         let pos = Vector3::new(0.0, 64.0, 0.0);
@@ -512,15 +508,13 @@ mod tests {
             .get_effect(&StatusEffect::MINING_FATIGUE)
             .ok_or("missing elder curse")?;
         assert_eq!((fatigue.amplifier, fatigue.duration), (2, 6000));
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn guardian_beam_recharges_when_target_changes_mid_charge()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let guardian = GuardianEntity::new(Entity::new(
             world.clone(),
@@ -533,7 +527,7 @@ mod tests {
             &EntityType::SQUID,
         )));
         let second = Arc::new(LivingEntity::new(Entity::new(
-            world.clone(),
+            world,
             Vector3::new(8.5, 64.0, 6.5),
             &EntityType::SQUID,
         )));
@@ -566,7 +560,6 @@ mod tests {
         assert_eq!(guardian.state.attack_target_id(), second.entity.entity_id);
         assert_eq!(second.health.load(), second_full);
 
-        server.shutdown().await;
         Ok(())
     }
 }

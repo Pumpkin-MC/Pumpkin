@@ -26,6 +26,7 @@ use super::{
     timed::Timed,
     work::harvest_farmland::HarvestFarmland,
 };
+use crate::test_support::TestServer;
 use crate::{
     entity::{
         Entity, EntityBase,
@@ -36,7 +37,7 @@ use crate::{
                 activity::ActivityData,
                 memory::{GlobalPos, nearest_visible::NearestVisibleLivingEntities, types},
             },
-            test_support::{java_sound_recipient, server, wait_for_java_packets},
+            test_support::{java_sound_recipient, wait_for_java_packets},
         },
         mob::Mob,
         passive::villager::{VillagerData, VillagerEntity, VillagerType},
@@ -156,8 +157,7 @@ fn profession(villager: &VillagerEntity) -> VillagerProfession {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn villager_poi_status_exposes_committed_memory_and_ticket() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     prepare_world(&world);
     let (player, mut peer) = watch_chunk(&server, &world)?;
@@ -215,14 +215,12 @@ async fn villager_poi_status_exposes_committed_memory_and_ticket() -> TestResult
     wait_for_java_packets(&player, &mut peer).await?;
     assert_eq!(*lock(&seen), [(Some(site), Some(true))]);
 
-    server.shutdown().await;
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn villager_profession_commits_in_the_same_tick_as_job_site() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     prepare_world(&world);
     let (player, mut peer) = watch_chunk(&server, &world)?;
@@ -286,14 +284,12 @@ async fn villager_profession_commits_in_the_same_tick_as_job_site() -> TestResul
     wait_for_java_packets(&player, &mut peer).await?;
     assert_eq!(*lock(&seen), [Some((None, Some(site)))]);
 
-    server.shutdown().await;
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn villager_keeps_saved_job_site_on_first_tick() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     prepare_world(&world);
 
@@ -340,7 +336,6 @@ async fn villager_keeps_saved_job_site_on_first_tick() -> TestResult {
         };
         assert_eq!(profession(&loaded), expected);
     }
-    server.shutdown().await;
     Ok(())
 }
 
@@ -437,8 +432,7 @@ fn observe_harvest(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn villager_harvest_dispatches_outside_locks_and_debits_the_original_seed() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     prepare_world(&world);
     let (player, mut peer) = watch_chunk(&server, &world)?;
@@ -514,7 +508,6 @@ async fn villager_harvest_dispatches_outside_locks_and_debits_the_original_seed(
             None
         ],
     );
-    server.shutdown().await;
     Ok(())
 }
 
@@ -603,8 +596,7 @@ fn prepare_parents(body: &VillagerEntity, partner: &Arc<VillagerEntity>) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn villager_birth_veto_releases_bed_and_keeps_parent_cooldown() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     prepare_world(&world);
     let (player, mut peer) = watch_chunk(&server, &world)?;
@@ -685,6 +677,5 @@ async fn villager_birth_veto_releases_bed_and_keeps_parent_cooldown() -> TestRes
         }
     }
 
-    server.shutdown().await;
     Ok(())
 }

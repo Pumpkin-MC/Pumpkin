@@ -357,8 +357,7 @@ mod tests {
     #[tokio::test]
     async fn rejected_rule_restores_earlier_rules_and_environment()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = crate::test_support::TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let time = world.get_time_of_day();
         let advance = world.level_info.load().game_rules.advance_time;
@@ -373,7 +372,6 @@ mod tests {
         assert!(activate(&server, &world, &environment).is_err());
         assert_eq!(world.level_info.load().game_rules.advance_time, advance);
         assert_eq!(world.get_time_of_day(), time);
-        server.shutdown().await;
         Ok(())
     }
 }

@@ -327,7 +327,7 @@ impl EntityBase for MannequinEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
+    use crate::test_support::TestWorld;
     use pumpkin_data::{data_component_impl::ProfileProperty, entity::EntityType};
     use pumpkin_util::math::vector3::Vector3;
 
@@ -335,8 +335,7 @@ mod tests {
 
     #[tokio::test]
     async fn mannequin_nbt_roundtrip_and_immovable_ai() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mannequin = MannequinEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -393,7 +392,6 @@ mod tests {
             Some(&[NbtTag::String("cape".into()), NbtTag::String("hat".into()),][..])
         );
 
-        world.level.shutdown().await;
         Ok(())
     }
 }

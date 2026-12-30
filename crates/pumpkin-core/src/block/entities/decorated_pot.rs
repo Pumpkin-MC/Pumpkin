@@ -446,10 +446,10 @@ pub fn build_decorated_pot_actor(position: BlockPos, sherds: Option<&[NbtTag]>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestServer;
     use crate::{
         entity::{
             Entity,
-            ai::test_support,
             projectile::arrow::{ArrowEntity, ArrowPickup},
         },
         plugin::{
@@ -569,8 +569,7 @@ mod tests {
         use pumpkin_data::block_properties::{DispenserLikeProperties, Facing};
 
         for action in [DuringRoll::Remove, DuringRoll::RemoveBoth] {
-            let folder = tempfile::tempdir()?;
-            let server = test_support::server(&folder).await?;
+            let server = TestServer::new();
             let world = place_loot_pot(&server);
             let source = POS.west();
             let mut props = DispenserLikeProperties::default(&Block::DROPPER);
@@ -628,8 +627,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn unloading_a_pot_cannot_replay_its_roll() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = place_loot_pot(&server);
         let stale = pot_inventory(&world).ok_or("missing inventory")?;
         reload_pot_chunk(&world);
@@ -669,8 +667,7 @@ mod tests {
             DuringRoll::Insert,
             DuringRoll::Replace,
         ] {
-            let folder = tempfile::tempdir()?;
-            let server = test_support::server(&folder).await?;
+            let server = TestServer::new();
             let world = place_loot_pot(&server);
             let pot = pot_inventory(&world).ok_or("missing pot")?;
             server
@@ -772,8 +769,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn wither_drops_intact_pot_with_decorations() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = place_pot(&server);
         decorate_pot(&world);
         let hit = POS.to_centered_f64();
@@ -807,8 +803,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn projectile_drops_original_sherds_and_spares_replacement()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = place_pot(&server);
         decorate_pot(&world);
         let hit = POS.to_centered_f64();
@@ -880,8 +875,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn projectile_loses_nbt_permission_during_break_event()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = place_pot(&server);
         server
             .defaultgamemode

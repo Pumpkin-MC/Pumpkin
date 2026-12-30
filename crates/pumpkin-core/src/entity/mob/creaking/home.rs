@@ -160,12 +160,11 @@ mod tests {
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
     use super::*;
+    use crate::test_support::TestWorld;
     use crate::{
         block::entities::BlockEntity,
         entity::{
-            Entity,
-            ai::{brain::memory::codec::block_pos_from_tag, test_support::world},
-            mob::Mob,
+            Entity, ai::brain::memory::codec::block_pos_from_tag, mob::Mob,
             passive::iron_golem::IronGolemEntity,
         },
     };
@@ -175,8 +174,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::{ai::pathfinder::node::PathType, mob::MobEntity};
 
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         world
             .level
             .loaded_chunks
@@ -204,15 +202,13 @@ mod tests {
         };
         assert_eq!(navigation(&mount.mob_entity), (PathType::Open, -1.0));
         assert_eq!(navigation(&rider.mob_entity), (PathType::Blocked, 8.0));
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn out_of_bounds_homes_lose_protection_without_requesting_chunks()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         world
             .level
             .loaded_chunks
@@ -244,15 +240,15 @@ mod tests {
                     .is_none()
             );
         }
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
-    async fn protector_replays_an_unloaded_home_hit_during_its_next_eligible_tick()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+    async fn protector_replays_an_unloaded_home_hit_during_its_next_eligible_tick() {
+        TestWorld::run_on_level(check_pending_home_hit).await;
+    }
+
+    async fn check_pending_home_hit(world: Arc<World>) {
         let creaking = CreakingEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -331,15 +327,14 @@ mod tests {
                 .unwrap_or_else(PoisonError::into_inner)
                 .is_none()
         );
-        world.level.shutdown().await;
-        Ok(())
     }
 
     #[tokio::test]
-    async fn legacy_home_preserves_its_format_until_the_heart_can_adopt()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+    async fn legacy_home_preserves_its_format_until_the_heart_can_adopt() {
+        TestWorld::run_on_level(check_legacy_home).await;
+    }
+
+    async fn check_legacy_home(world: Arc<World>) {
         let creaking = CreakingEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -423,7 +418,5 @@ mod tests {
             migrated.get("home_pos").and_then(block_pos_from_tag),
             Some(home),
         );
-        world.level.shutdown().await;
-        Ok(())
     }
 }

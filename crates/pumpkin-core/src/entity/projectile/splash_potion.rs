@@ -419,7 +419,8 @@ mod tests {
     };
 
     use super::*;
-    use crate::entity::{ai::test_support::world, passive::axolotl::AxolotlEntity};
+    use crate::entity::passive::axolotl::AxolotlEntity;
+    use crate::test_support::TestWorld;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -455,8 +456,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_thrown_water_potion_rehydrates_the_axolotls_it_lands_next_to() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let throw = |stack: ItemStack| {
             let potion = SplashPotionEntity::new(Entity::new(
                 world.clone(),
@@ -499,7 +499,6 @@ mod tests {
             world_border: false,
         });
         let lingering_water = (air(&near), air(&far));
-        world.level.shutdown().await;
 
         assert_eq!(awkward, (100, 100));
         assert_eq!(water, (1900, 100));

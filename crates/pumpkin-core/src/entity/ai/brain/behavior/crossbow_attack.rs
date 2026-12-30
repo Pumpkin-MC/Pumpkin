@@ -223,17 +223,16 @@ mod tests {
     use crate::entity::Entity;
     use crate::entity::ai::brain::BrainState;
     use crate::entity::ai::brain::memory::NearestVisibleLivingEntities;
-    use crate::entity::ai::test_support::world_in_dimension;
     use crate::entity::mob::piglin::PiglinEntity;
     use crate::entity::passive::cow::CowEntity;
+    use crate::test_support::TestWorld;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[tokio::test]
     async fn charging_completion_preserves_replacement_crossbow_and_ignores_non_crossbow()
     -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        let world = TestWorld::in_dimension(Dimension::THE_NETHER);
         world
             .level
             .loaded_chunks
@@ -335,7 +334,6 @@ mod tests {
         assert_eq!(piglin.main_hand_item().item.id, Item::GOLDEN_SWORD.id);
         assert!(!CrossbowAttack::is_using_item(piglin.as_ref()));
 
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -370,8 +368,7 @@ mod tests {
     #[tokio::test]
     async fn uncharged_replacement_recharges_while_interrupted_charged_crossbow_still_fires()
     -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        let world = TestWorld::in_dimension(Dimension::THE_NETHER);
         world
             .level
             .loaded_chunks
@@ -446,14 +443,12 @@ mod tests {
         tick_and_flush(&mut behavior, &mut state, &world, &piglin, 4);
         assert_eq!(spawned_arrows(&world), 1);
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn missing_active_hand_during_charge_clears_without_deadlock() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        let world = TestWorld::in_dimension(Dimension::THE_NETHER);
         let piglin = PiglinEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -491,7 +486,6 @@ mod tests {
         assert!(!CrossbowAttack::is_using_item(piglin.as_ref()));
         assert!(!piglin.is_charging_crossbow.load(Ordering::Relaxed));
 
-        world.level.shutdown().await;
         Ok(())
     }
 }

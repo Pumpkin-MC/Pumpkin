@@ -2,14 +2,12 @@ use super::{ChunkCursor, ChunkData, DynamicLightEngine, FxHashSet, LIGHT_UPDATES
 use crate::chunk::format::LightContainer;
 use crate::level::Level;
 use crate::lighting::sky_light_height::{SkyLightHeightMigration, SkyLightTier};
-use pumpkin_config::world::LevelConfig;
+use crate::test_support::TestLevel;
 use pumpkin_data::block_properties::{Facing, Half, SlabType, StairsShape};
-use pumpkin_data::dimension::Dimension;
 use pumpkin_data::{Block, BlockStateId, Property};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
 use std::sync::Arc;
-use tempfile::TempDir;
 
 const SURFACE: i32 = 60;
 
@@ -46,21 +44,14 @@ fn flat_chunk(cx: i32, cz: i32) -> Arc<ChunkData> {
     Arc::new(chunk)
 }
 
-fn level_with(positions: &[(i32, i32)]) -> (Arc<Level>, TempDir) {
-    let dir = TempDir::new().expect("temp dir");
-    let level = Level::from_root_folder(
-        &LevelConfig::default(),
-        dir.path().to_path_buf(),
-        42,
-        Dimension::OVERWORLD,
-    )
-    .expect("open test level");
+fn level_with(positions: &[(i32, i32)]) -> TestLevel {
+    let level = TestLevel::overworld(42);
     for &(cx, cz) in positions {
         level
             .loaded_chunks
             .insert(Vector2::new(cx, cz), flat_chunk(cx, cz));
     }
-    (level, dir)
+    level
 }
 
 /// At a chunk border the fast tier answer holds only if the neighbour's near-border
@@ -74,7 +65,7 @@ async fn the_border_gate_downgrades_only_edge_columns() {
     let border = BlockPos::new(15, 20, 2);
     let inland = BlockPos::new(8, 20, 2);
 
-    let (level, _dir) = level_with(&[(0, 0), (1, 0)]);
+    let level = level_with(&[(0, 0), (1, 0)]);
     let mut cursor = ChunkCursor::new(&level);
     assert_eq!(
         DynamicLightEngine::sky_tier(&mut cursor, &border),
@@ -104,7 +95,7 @@ async fn the_border_gate_downgrades_only_edge_columns() {
     );
 
     // The same column again, with nothing at all on the other side.
-    let (lonely, _lonely_dir) = level_with(&[(0, 0)]);
+    let lonely = level_with(&[(0, 0)]);
     let mut cursor = ChunkCursor::new(&lonely);
     assert_eq!(
         DynamicLightEngine::sky_tier(&mut cursor, &border),
@@ -166,13 +157,13 @@ async fn repeated_touches_settle_on_the_state_the_position_ended_on() {
     let beside = BlockPos::new(9, SURFACE + 3, 8);
     // Each engine gets its own chunk, so neither run starts from light the other left.
     let fresh = || {
-        let (level, dir) = level_with(&[(0, 0)]);
+        let level = level_with(&[(0, 0)]);
         let chunk = level
             .loaded_chunks
             .get(&Vector2::new(0, 0))
             .expect("loaded")
             .clone();
-        (level, chunk, dir)
+        (level, chunk)
     };
     let set = |chunk: &ChunkData, id| {
         chunk.set_block_absolute_y(8, pos.0.y, 8, id);
@@ -185,7 +176,7 @@ async fn repeated_touches_settle_on_the_state_the_position_ended_on() {
     };
 
     // Toggled several times, ending lit.
-    let (many_level, many_chunk, _many_dir) = fresh();
+    let (many_level, many_chunk) = fresh();
     let many = DynamicLightEngine::new();
     for i in 0..8 {
         set(
@@ -211,7 +202,7 @@ async fn repeated_touches_settle_on_the_state_the_position_ended_on() {
     );
 
     // The same end state reached in one touch has to agree.
-    let (once_level, once_chunk, _once_dir) = fresh();
+    let (once_level, once_chunk) = fresh();
     let once = DynamicLightEngine::new();
     set(&once_chunk, Block::GLOWSTONE.default_state.id);
     once.update_lighting_at(pos);
@@ -260,8 +251,8 @@ fn place_in_open_sky(
     pos: BlockPos,
     state: BlockStateId,
     extra: &[(BlockPos, BlockStateId)],
-) -> (DynamicLightEngine, Arc<Level>, TempDir) {
-    let (level, dir) = level_with(&[(0, 0)]);
+) -> (DynamicLightEngine, TestLevel) {
+    let level = level_with(&[(0, 0)]);
     let chunk = level
         .loaded_chunks
         .get(&Vector2::new(0, 0))
@@ -282,7 +273,7 @@ fn place_in_open_sky(
         .unwrap_or_else(std::sync::PoisonError::into_inner) = chunk.calculate_heightmap();
     engine.update_lighting_at(pos);
     settle(&engine, &level);
-    (engine, level, dir)
+    (engine, level)
 }
 
 /// A bottom slab keeps its own sky but cuts the column below, which refills from the
@@ -293,7 +284,7 @@ async fn a_bottom_slab_darkens_the_column_below_it() {
     assert_eq!(slab.opacity, 0, "premise: a bottom slab is not opaque");
 
     let pos = BlockPos::new(8, SURFACE + 3, 8);
-    let (engine, level, _dir) = place_in_open_sky(pos, slab.id, &[]);
+    let (engine, level) = place_in_open_sky(pos, slab.id, &[]);
 
     assert_eq!(engine.get_sky_light_level(&level, &pos), 15);
     for y in [SURFACE + 2, SURFACE + 1] {
@@ -321,7 +312,7 @@ async fn a_top_slab_has_no_direct_sky() {
     );
 
     let pos = BlockPos::new(8, SURFACE + 3, 8);
-    let (engine, level, _dir) = place_in_open_sky(pos, slab, &[]);
+    let (engine, level) = place_in_open_sky(pos, slab, &[]);
 
     assert_eq!(engine.get_sky_light_level(&level, &pos), 14);
     assert_eq!(
@@ -359,7 +350,7 @@ async fn a_stair_side_face_darkens_a_cell_lit_only_through_it() {
     .map(|at| (at, stone));
 
     let pos = BlockPos::new(8, y, 8);
-    let (engine, level, _dir) = place_in_open_sky(pos, stair, &walls);
+    let (engine, level) = place_in_open_sky(pos, stair, &walls);
 
     assert_eq!(engine.get_sky_light_level(&level, &pos), 15);
     assert_eq!(
@@ -397,7 +388,7 @@ fn place(engine: &DynamicLightEngine, level: &Arc<Level>, pos: BlockPos, id: Blo
 /// removed before the increase ran.
 #[tokio::test]
 async fn a_leftover_emission_does_not_outlive_its_emitter() {
-    let (level, _dir) = level_with(&[(0, 0)]);
+    let level = level_with(&[(0, 0)]);
     let chunk = level
         .loaded_chunks
         .get(&Vector2::new(0, 0))
@@ -424,7 +415,7 @@ async fn a_leftover_emission_does_not_outlive_its_emitter() {
 /// zeroed and decreased too, so the removed light it passed on goes with it.
 #[tokio::test]
 async fn removing_a_source_takes_its_light_through_a_weaker_emitter() {
-    let (level, _dir) = level_with(&[(0, 0)]);
+    let level = level_with(&[(0, 0)]);
     let engine = DynamicLightEngine::new();
     let y = SURFACE + 2;
     let torch = BlockPos::new(4, y, 8);
@@ -454,7 +445,7 @@ async fn removing_a_source_takes_its_light_through_a_weaker_emitter() {
 /// its cell keeps the brighter light that still reaches it.
 #[tokio::test]
 async fn a_dim_emitter_keeps_the_brighter_light_reaching_its_cell() {
-    let (level, _dir) = level_with(&[(0, 0)]);
+    let level = level_with(&[(0, 0)]);
     let engine = DynamicLightEngine::new();
     let y = SURFACE + 2;
     place(
@@ -478,7 +469,7 @@ async fn a_dim_emitter_keeps_the_brighter_light_reaching_its_cell() {
 /// The chunk's own section range bounds the flood, at both ends and one past them.
 #[tokio::test]
 async fn propagation_stops_at_the_world_edges() {
-    let (level, _dir) = level_with(&[(0, 0)]);
+    let level = level_with(&[(0, 0)]);
     let chunk = level
         .loaded_chunks
         .get(&Vector2::new(0, 0))
@@ -519,7 +510,7 @@ async fn propagation_stops_at_the_world_edges() {
 
 #[tokio::test]
 async fn broken_emitter_does_not_restore_phantom_light_from_queued_emission() {
-    let (level, _dir) = level_with(&[(0, 0)]);
+    let level = level_with(&[(0, 0)]);
     let chunk = level
         .loaded_chunks
         .get(&Vector2::new(0, 0))

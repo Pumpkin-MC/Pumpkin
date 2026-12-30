@@ -255,13 +255,13 @@ impl EntityBase for WindChargeEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::{ai::test_support, r#type::load_entity};
+    use crate::entity::r#type::load_entity;
+    use crate::test_support::TestWorld;
 
     #[tokio::test]
     async fn old_wind_charges_load_without_acceleration_and_keep_explicit_values()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = test_support::world(&folder);
+        let world = TestWorld::new();
         let position = Vector3::new(0.0, 64.0, 0.0);
 
         for (entity_type, default_power) in [
@@ -286,7 +286,6 @@ mod tests {
             }
         }
 
-        world.level.shutdown().await;
         Ok(())
     }
 }

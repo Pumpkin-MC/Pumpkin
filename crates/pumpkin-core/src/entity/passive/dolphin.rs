@@ -428,7 +428,7 @@ impl Mob for DolphinEntity {
 mod tests {
     use super::*;
     use crate::entity::ai::goal::Goal;
-    use crate::entity::ai::test_support::world;
+    use crate::test_support::TestWorld;
     use pumpkin_data::effect::StatusEffect;
     use pumpkin_data::entity::EntityType;
     use pumpkin_util::math::vector2::Vector2;
@@ -451,8 +451,7 @@ mod tests {
 
     #[tokio::test]
     async fn air_seeking_extra_move_stays_inside_reported_body_at_high_velocity() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let dolphin = DolphinEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -467,15 +466,13 @@ mod tests {
         let actual = entity.bounding_box.load();
         assert!(entity.pos.load().x > 190.0);
         assert!(actual.min.x >= body.min.x && actual.max.x <= body.max.x);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn fast_swim_control_and_movement_multiplier_stay_inside_reported_body() -> TestResult {
         use crate::entity::ai::pathfinder::{node::Node, path::Path};
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let dolphin = DolphinEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -516,14 +513,12 @@ mod tests {
         let actual = entity.bounding_box.load();
         assert!(entity.pos.load().z > 160.0);
         assert!(actual.min.z >= body.min.z && actual.max.z <= body.max.z);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn feeding_growth_wraps_like_java_for_the_smallest_saved_age() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let dolphin = DolphinEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -539,14 +534,12 @@ mod tests {
             dolphin.ageable_data.forced_age.load(Ordering::Relaxed),
             i32::MIN
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn loading_dolphin_nbt_resets_missing_fields_and_preserves_saved_air() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let dolphin = DolphinEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
@@ -572,14 +565,12 @@ mod tests {
             4800
         );
         assert!(!AgeableMob::is_baby(dolphin.as_ref()));
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn dolphin_air_distinguishes_nautilus_breathing_and_no_ai() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let chunk = pumpkin_world::chunk::ChunkData::empty_sync(0, 0);
         chunk.set_block_absolute_y(0, 64, 0, pumpkin_data::Block::WATER.default_state.id);
         world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
@@ -634,7 +625,6 @@ mod tests {
             4800
         );
         assert_eq!(dolphin.moistness_level.load(Ordering::Relaxed), 17);
-        world.level.shutdown().await;
         Ok(())
     }
 }

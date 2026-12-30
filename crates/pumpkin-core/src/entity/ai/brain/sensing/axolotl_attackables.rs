@@ -65,11 +65,11 @@ mod tests {
     use super::*;
     use crate::entity::ai::brain::BrainState;
     use crate::entity::ai::brain::memory::NearestVisibleLivingEntities;
-    use crate::entity::ai::test_support::world;
     use crate::entity::mob::zombie::drowned::DrownedEntity;
     use crate::entity::passive::cod::CodEntity;
     use crate::entity::passive::cow::CowEntity;
     use crate::entity::{Entity, EntityBase};
+    use crate::test_support::TestWorld;
     use crate::world::World;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -125,8 +125,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_hunting_cooldown_spares_fish_but_not_the_always_hostile() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let near_fish = cod(&world, 2.0, true);
         let drowned = drowned(&world, 4.0);
         let far_fish = cod(&world, 6.0, true);
@@ -134,7 +133,6 @@ mod tests {
 
         let on_cooldown = sense(&world, list(), true, None);
         let off_cooldown = sense(&world, list(), false, None);
-        world.level.shutdown().await;
 
         assert_eq!(on_cooldown, Some(id(&drowned)));
         assert_eq!(off_cooldown, Some(id(&near_fish)));

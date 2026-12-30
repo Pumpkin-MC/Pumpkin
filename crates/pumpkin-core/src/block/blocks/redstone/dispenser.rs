@@ -1552,7 +1552,6 @@ impl DispenserBlock {
 mod tests {
     use super::*;
     use crate::entity::ageable::AgeableMob;
-    use crate::entity::ai::test_support::world;
     use crate::entity::mob::skeleton::bogged::BoggedSkeletonEntity;
     use crate::entity::passive::abstract_horse::AbstractHorse;
     use crate::entity::passive::copper_golem::CopperGolemEntity;
@@ -1566,8 +1565,7 @@ mod tests {
     #[tokio::test]
     async fn dispenser_cuts_leash_connections_before_shearing_the_pumpkin()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let golem = SnowGolemEntity::new(Entity::new(
             world.clone(),
             Vector3::new(1.5, 64.0, 0.5),
@@ -1629,7 +1627,6 @@ mod tests {
         DispenserBlock::dispense_shears(&ctx, &mut shears);
         assert!(!golem.has_pumpkin());
         assert_eq!(shears.get_damage(), 2);
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -1712,8 +1709,7 @@ mod tests {
 
     #[tokio::test]
     async fn dispenser_sulfur_cube_swallows_tnt_primes_with_flint_and_shears() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let dispenser_pos = BlockPos::new(0, 64, 0);
         let target_pos = BlockPos::new(0, 64, 1);
 
@@ -1768,14 +1764,12 @@ mod tests {
         assert!(cube.is_primed());
         assert_eq!(remaining_flint.get_damage(), 1);
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn dispenser_shears_bogged_copper_golem_snow_golem_and_leash() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let dispenser_pos = BlockPos::new(10, 64, 0);
         let target_pos = BlockPos::new(10, 64, 1);
 
@@ -1817,7 +1811,7 @@ mod tests {
             &EntityType::SNOW_GOLEM,
         ));
         world.spawn_entity(snow_golem.clone());
-        snow_golem.get_entity().leash_to(golem.clone());
+        snow_golem.get_entity().leash_to(golem);
         assert!(snow_golem.get_entity().is_leashed());
 
         let shears = fire_dispenser(&world, dispenser_pos, Facing::South, shears);
@@ -1829,14 +1823,12 @@ mod tests {
         assert!(!snow_golem.has_pumpkin());
         assert_eq!(shears.get_damage(), 4);
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn dispenser_chest_brush_colored_eggs_and_sulfur_cube_bucket() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let dispenser_pos = BlockPos::new(20, 64, 0);
         let target_pos = BlockPos::new(20, 64, 1);
 
@@ -1916,7 +1908,6 @@ mod tests {
             });
         assert_eq!(spawned_cube, Some((true, true)));
 
-        world.level.shutdown().await;
         Ok(())
     }
 }

@@ -658,11 +658,12 @@ mod tests {
 
     use super::Weather;
     use crate::{
-        entity::ai::test_support::{java_sound_recipient, server, world},
+        entity::ai::test_support::java_sound_recipient,
         plugin::{
             BoxFuture, EventRwHandler, api::events::EventPriority, server::packet::PacketSentEvent,
         },
         server::Server,
+        test_support::{TestServer, TestWorld},
     };
     use pumpkin_data::{dimension::Dimension, packet::clientbound::play::GAME_EVENT};
     use std::sync::{
@@ -700,8 +701,7 @@ mod tests {
 
     #[tokio::test]
     async fn weather_changes_during_broadcast_are_sent_in_order() {
-        let folder = tempfile::tempdir().unwrap();
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mut states = Vec::new();
         world
             .update_weather_with(
@@ -731,14 +731,12 @@ mod tests {
                 (false, super::GameEvent::EndRaining as u8),
             ]
         );
-        world.level.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn weather_packet_callbacks_can_change_world_state()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (_player, _peer) = java_sound_recipient(&server, &world, "WeatherTest")?;
         world.set_raining(true);
@@ -759,14 +757,12 @@ mod tests {
         assert!(!listener.weather_locked.load(Ordering::Relaxed));
         assert!(listener.called.load(Ordering::Relaxed));
         assert_eq!(world.get_time_of_day(), 6000);
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn countdowns_follow_advance_weather_rule() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let mut weather = Weather::new();
         weather.set_weather_parameters(0, 2, true, true);
 
@@ -781,7 +777,6 @@ mod tests {
         weather.tick_weather(&world);
         assert!(!weather.raining && !weather.thundering);
 
-        world.level.shutdown().await;
         Ok(())
     }
 }

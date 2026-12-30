@@ -554,7 +554,7 @@ impl BlockEntity for MobSpawnerBlockEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support;
+    use crate::test_support::TestServer;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_util::GameMode;
     use pumpkin_world::chunk::ChunkData;
@@ -631,8 +631,7 @@ mod tests {
     async fn activation_and_delay_reset_follow_the_player_and_game_rule()
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_data::game_rules::{GameRule, GameRuleValue};
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);
         let player = server
@@ -667,7 +666,6 @@ mod tests {
         spawner.delay.store(0, Ordering::Relaxed);
         assert_eq!(tick(), 30);
         assert!(is_near_player(&world, pos, -1));
-        server.shutdown().await;
         Ok(())
     }
 
@@ -675,8 +673,7 @@ mod tests {
     async fn custom_light_limits_retry_and_apply_equipment_after_reload()
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_data::data_component_impl::EquipmentSlot;
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);
         world
@@ -735,15 +732,13 @@ mod tests {
                 );
             }
         }
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn configured_slime_keeps_its_size_after_reload() -> Result<(), Box<dyn std::error::Error>>
     {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);
         world
@@ -780,7 +775,6 @@ mod tests {
             .ok_or("No slime spawned")?;
         assert_eq!(slime.get_size(), 3);
         assert_eq!(slime.get_entity().pos.load(), Vector3::new(10.5, 64.0, 8.5));
-        server.shutdown().await;
         Ok(())
     }
 }

@@ -273,7 +273,7 @@ impl Mob for PolarBearEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
+    use crate::test_support::TestWorld;
     use crate::world::World;
     use pumpkin_util::math::vector3::Vector3;
 
@@ -298,8 +298,7 @@ mod tests {
 
     #[tokio::test]
     async fn stands_up_only_within_ten_ticks_of_the_attack() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let (bear, target) = bear_and_target(&world, WARNING_RANGE);
         let mut goal = MeleeAttackGoal::new(1.25, true);
 
@@ -321,14 +320,12 @@ mod tests {
         check_and_perform_attack(&mut goal, bear.as_ref(), target.as_ref());
         assert!(!bear.is_standing());
         assert_eq!(goal.get_ticks_until_next_attack(), goal.get_max_cooldown());
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn resets_the_cooldown_outside_the_warning_band() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         // The band is the target's width plus 3 blocks.
         let (bear, target) = bear_and_target(&world, WARNING_RANGE + 1.0);
         let mut goal = MeleeAttackGoal::new(1.25, true);
@@ -339,14 +336,12 @@ mod tests {
         assert!(!bear.is_standing());
         assert_eq!(goal.get_ticks_until_next_attack(), goal.get_max_cooldown());
         assert_eq!(bear.warning_sound_ticks.load(Ordering::Relaxed), 0);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn stands_down_after_an_attack() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let (bear, target) = bear_and_target(&world, 1.0);
         let mut goal = MeleeAttackGoal::new(1.25, true);
 
@@ -356,7 +351,6 @@ mod tests {
         check_and_perform_attack(&mut goal, bear.as_ref(), target.as_ref());
         assert!(!bear.is_standing());
         assert_eq!(goal.get_ticks_until_next_attack(), goal.get_max_cooldown());
-        world.level.shutdown().await;
         Ok(())
     }
 }

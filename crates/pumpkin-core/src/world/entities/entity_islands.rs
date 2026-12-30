@@ -1416,8 +1416,9 @@ impl DisjointSets {
 mod tests {
     use super::*;
     use crate::Server;
+    use crate::test_support::{TestServer, TestWorld};
     use crate::{
-        entity::{Entity, ai::test_support, r#type::from_type},
+        entity::{Entity, r#type::from_type},
         plugin::{EventPriority, EventRwHandler, api::events::Payload, player::PlayerChatEvent},
         world::BlockFlags,
     };
@@ -1478,8 +1479,7 @@ mod tests {
     async fn wind_charge_impacts_preserve_world_tick_order()
     -> Result<(), Box<dyn std::error::Error>> {
         for kind in [&EntityType::WIND_CHARGE, &EntityType::BREEZE_WIND_CHARGE] {
-            let folder = tempfile::tempdir()?;
-            let server = test_support::server(&folder).await?;
+            let server = TestServer::new();
             let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
             let plugins = &server.plugin_manager;
             plugins.register_blocking::<PlayerChatEvent, _>(
@@ -1562,8 +1562,6 @@ mod tests {
                 Some(true),
                 "the later entity must tick after the impact",
             );
-            server.stop();
-            server.shutdown().await;
         }
         Ok(())
     }
@@ -1571,8 +1569,7 @@ mod tests {
     #[tokio::test]
     async fn packet_observers_use_the_world_entity_tick_gate()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         assert!(!plugins_observe_entity_ticks(&server.plugin_manager));
         server
             .plugin_manager
@@ -1582,8 +1579,6 @@ mod tests {
                 None,
             );
         assert!(plugins_observe_entity_ticks(&server.plugin_manager));
-        server.stop();
-        server.shutdown().await;
         Ok(())
     }
 
@@ -1915,8 +1910,7 @@ mod tests {
         use crate::entity::{Entity, tnt::TNTEntity};
         use pumpkin_nbt::compound::NbtCompound;
 
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let tnt = TNTEntity::new(
             Entity::new(
                 world.clone(),
@@ -1945,7 +1939,6 @@ mod tests {
             ];
             assert_eq!(islands(&nodes, &[], &[]), [vec![0], vec![1], vec![2]]);
         }
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -1954,8 +1947,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::{Entity, mob::zombie::zombie::ZombieEntity};
 
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let zombie = ZombieEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -1982,7 +1974,6 @@ mod tests {
                 assert!(islands(&nodes, &[], &[])[0].contains(&destination));
             }
         }
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -2078,8 +2069,7 @@ mod tests {
     #[tokio::test]
     async fn large_contact_scans_request_serial_ticking() -> Result<(), Box<dyn std::error::Error>>
     {
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let EntityReach::Audited(mut reach) = audited(0.0) else {
             return Err("expected audited reach".into());
         };
@@ -2096,7 +2086,6 @@ mod tests {
                 .is_none()
             );
         }
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -2108,8 +2097,7 @@ mod tests {
             mob::{Mob, zombie::zombie::ZombieEntity},
         };
 
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let zombie = ZombieEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -2131,7 +2119,6 @@ mod tests {
                 .get_attribute_value(&Attributes::FOLLOW_RANGE),
             1000.0
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -2180,8 +2167,7 @@ mod tests {
     #[tokio::test]
     async fn oversized_write_queries_leave_pruning_results_unused()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         world.level.loaded_chunks.insert(
             Vector2::new(0, 0),
             pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
@@ -2199,7 +2185,6 @@ mod tests {
             .is_none()
         );
         assert!(reaches.iter().all(|reach| reach.block_writes.is_some()));
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -2243,8 +2228,7 @@ mod tests {
     #[tokio::test]
     async fn contact_writers_propagate_through_a_reverse_ordered_chain()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         for x in 0..=4 {
             world.level.loaded_chunks.insert(
                 Vector2::new(x, 0),
@@ -2282,20 +2266,15 @@ mod tests {
         assert!(reaches[3].block_writes.is_none());
         assert_box(&reaches[3].body, &body);
         assert_box(&reaches[3].block_reads, &reads);
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn final_contact_region_keeps_hazards_and_missing_chunks_conservative()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let chunk = pumpkin_world::chunk::ChunkData::empty_sync(0, 0);
-        world
-            .level
-            .loaded_chunks
-            .insert(Vector2::new(0, 0), chunk.clone());
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
         let mut reach = node(0, 10.0, 0.0).1;
         reach.body = BoundingBox::new(Vector3::new(10.0, 64.0, 1.0), Vector3::new(18.0, 65.0, 2.0));
         reach.block_writes = Some(reach.body.expand(
@@ -2336,7 +2315,6 @@ mod tests {
         .ok_or("unexpected pruning budget exhaustion")?;
         assert!(reach.block_writes.is_none());
         assert_box(&reach.body, &original.body);
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -2346,8 +2324,7 @@ mod tests {
         use crate::entity::Entity;
         use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
 
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let chunk = pumpkin_world::chunk::ChunkData::empty_sync(0, 0);
         // The cart's contact area is its whole body, which spans the neighbouring chunks.
         for x in -1..=1 {
@@ -2445,7 +2422,6 @@ mod tests {
         let mut reaches = original;
         prune(&mut reaches)?;
         assert!(reaches[0].block_writes.is_some());
-        world.level.shutdown().await;
         Ok(())
     }
 }

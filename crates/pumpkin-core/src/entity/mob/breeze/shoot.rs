@@ -242,7 +242,7 @@ mod tests {
     use crate::entity::{
         ai::{
             brain::{Brain, activity::ActivityData},
-            test_support::{java_sound_recipient, server, wait_for_java_packets},
+            test_support::{java_sound_recipient, wait_for_java_packets},
         },
         passive::iron_golem::IronGolemEntity,
     };
@@ -251,6 +251,7 @@ mod tests {
     };
     use crate::plugin::{EventPriority, EventRwHandler, server::packet::PacketSentEvent};
     use crate::server::Server;
+    use crate::test_support::TestServer;
 
     struct ShotSounds {
         breeze: Arc<BreezeEntity>,
@@ -313,8 +314,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_spawn_callback_can_retarget_the_breeze_or_cancel_the_charge()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, mut peer) = java_sound_recipient(&server, &world, "BreezeTest")?;
         let position = player.get_entity().pos.load();
@@ -392,8 +392,6 @@ mod tests {
                 "spawn attempts: {attempts}"
             );
         }
-        server.stop();
-        server.shutdown().await;
         Ok(())
     }
 
@@ -420,8 +418,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stuck_breeze_fires_once_even_when_its_shooting_pose_is_vetoed()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, mut peer) = java_sound_recipient(&server, &world, "BreezeTest")?;
         let breeze = BreezeEntity::new(Entity::new(
@@ -516,8 +513,6 @@ mod tests {
                 Some(10)
             );
         });
-        server.stop();
-        server.shutdown().await;
         Ok(())
     }
 }

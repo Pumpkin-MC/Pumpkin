@@ -749,7 +749,8 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::{Entity, ai::test_support, passive::cow::CowEntity, tnt::TNTEntity};
+    use crate::entity::{Entity, passive::cow::CowEntity, tnt::TNTEntity};
+    use crate::test_support::TestServer;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
     use pumpkin_world::chunk::ChunkData;
@@ -774,8 +775,7 @@ mod tests {
     #[tokio::test]
     async fn each_turn_orders_its_spawns_before_the_other_regions_finish()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let chunks = [Vector2::new(8, 8), Vector2::new(256, 8)];
         let add = |pos: Vector2<i32>| {
@@ -829,7 +829,6 @@ mod tests {
         let c1 = spawn(&second, 0);
         second.order_spawns(&world, |_| true);
         assert_eq!(spawned(), [a1, b1, a2, c1, b2, c2]);
-        server.shutdown().await;
         Ok(())
     }
 
@@ -877,8 +876,7 @@ mod tests {
     #[tokio::test]
     async fn a_saved_entity_activated_after_region_maintenance_ticks_once()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = Vector2::new(0, 0);
         world
@@ -915,15 +913,14 @@ mod tests {
             .await?;
         assert_eq!(resident.get_entity().tick_count.load(Relaxed), 1);
         assert_eq!(newcomer.tick_count.load(Relaxed), 1);
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn independent_islands_share_one_region_and_preserve_entity_order()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let fixture = TestServer::regional();
+        let server = &*fixture;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let remote = Vector2::new(256, 8);
         let chunks: Vec<_> = (8..=16)
@@ -964,7 +961,7 @@ mod tests {
             }
         }
         world.level.maintain_regions_for(chunks).await?;
-        let plan = world.prepare_entity_ticks(&server, &[], active);
+        let plan = world.prepare_entity_ticks(server, &[], active);
         let groups = EntityRegions::get(&world, &plan).unwrap();
         assert_eq!(groups.groups.len(), 2);
         let batch = groups
@@ -979,7 +976,7 @@ mod tests {
                     plan.tick_local(
                         &world,
                         context,
-                        &server,
+                        server,
                         &batch.indices,
                         batch.island_schedule.as_ref(),
                         None,
@@ -1010,7 +1007,6 @@ mod tests {
         );
         assert_eq!(counters.each_ref().map(|next| next.load(Relaxed)), [1, 32]);
         assert_eq!(other.get_entity().tick_count.load(Relaxed), 0);
-        server.shutdown().await;
         Ok(())
     }
 
@@ -1019,8 +1015,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::mob::creaking::CreakingEntity;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let here = Vector2::new(0, 0);
         let home = BlockPos::new(4096, 64, 0);
@@ -1055,15 +1050,13 @@ mod tests {
                 .as_ref()
                 .is_some_and(|routes| routes.contains(&heart))
         );
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn only_unrelated_regions_run_before_a_cross_region_leash_update()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let chunks = [
             Vector2::new(0, 0),
@@ -1107,15 +1100,13 @@ mod tests {
                 .map(|cow| cow.get_entity().tick_count.load(Relaxed)),
             [0, 0, 1]
         );
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn a_detonation_keeps_later_turns_in_list_order() -> Result<(), Box<dyn std::error::Error>>
     {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let chunks = [Vector2::new(0, 0), Vector2::new(256, 0)];
         for chunk in chunks {
@@ -1149,7 +1140,6 @@ mod tests {
             .await??;
         assert_eq!(pending, [0, 1]);
         assert_eq!(cow.get_entity().tick_count.load(Relaxed), 0);
-        server.shutdown().await;
         Ok(())
     }
 }

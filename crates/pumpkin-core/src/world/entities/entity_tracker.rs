@@ -2745,8 +2745,9 @@ mod player_motion_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestServer;
     use crate::{
-        entity::ai::test_support::{java_sound_recipient, server},
+        entity::ai::test_support::java_sound_recipient,
         plugin::{BoxFuture, EventPriority, EventRwHandler, server::packet::PacketSentEvent},
         server::Server,
     };
@@ -2778,10 +2779,9 @@ mod tests {
     #[tokio::test]
     async fn a_deferred_viewer_loses_sight_of_a_moving_entity()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::{Entity, ai::test_support, passive::cow::CowEntity};
+        use crate::entity::{Entity, passive::cow::CowEntity};
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = java_sound_recipient(&server, &world, "Viewer")?;
         player.get_entity().set_pos(Vector3::new(8., 64., 8.));
@@ -2815,17 +2815,15 @@ mod tests {
         assert!(pending.is_empty());
         assert!(!tracked.is_seen_by(&player.gameprofile.id));
         assert!(player.get_entity().velocity_dirty.load(Relaxed));
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn an_unwatched_arrival_pairs_with_a_stationary_viewer_in_another_batch()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::{Entity, ai::test_support, passive::cow::CowEntity};
+        use crate::entity::{Entity, passive::cow::CowEntity};
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = java_sound_recipient(&server, &world, "Destination")?;
         let destination = Vector2::new(0, 0);
@@ -2875,18 +2873,16 @@ mod tests {
             .await?;
         assert!(tracked.is_seen_by(&player.gameprofile.id));
         assert!(player.get_entity().velocity_dirty.load(Relaxed));
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn tracking_retries_only_busy_regions_and_drops_removed_entities()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::{Entity, ai::test_support, passive::cow::CowEntity};
+        use crate::entity::{Entity, passive::cow::CowEntity};
         use pumpkin_world::chunk::ChunkData;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let chunks = [Vector2::new(0, 0), Vector2::new(256, 0)];
         let cows = chunks.map(|chunk| {
@@ -2935,7 +2931,6 @@ mod tests {
         );
         assert_eq!(tracked[0].tick_count.load(Relaxed), 2);
         assert_eq!(tracked[1].tick_count.load(Relaxed), 1);
-        server.shutdown().await;
         Ok(())
     }
 
@@ -2997,8 +2992,7 @@ mod tests {
     async fn temporary_list_cleanup_filters_extras_when_tracking_or_ownership_expires()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::net::bedrock::{BedrockClient, TemporaryListEntries};
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (target, _peer) = java_sound_recipient(&server, &world, "ListedPlayer")?;
         target.tab_list_listed.store(false, Relaxed);
@@ -3078,7 +3072,6 @@ mod tests {
         assert_eq!(extras, [marker, encode(&batch)?]);
         assert!(!cleanup(false, &mut extras));
         assert!(extras.is_empty());
-        server.shutdown().await;
         Ok(())
     }
 
@@ -3219,8 +3212,7 @@ mod tests {
     async fn check_deflection(repair_on: i32) -> Result<(), Box<dyn std::error::Error>> {
         use ChargePacket::{Bundle, Motion, Power, Spawn, Unrelated};
 
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (attacker, attacker_peer) = java_sound_recipient(&server, &world, "Deflector")?;
         let (repaired, repaired_peer) = java_sound_recipient(&server, &world, "ReturningViewer")?;
@@ -3313,7 +3305,6 @@ mod tests {
             expected.extend(updates);
             assert_eq!(packets, expected);
         }
-        server.shutdown().await;
         Ok(())
     }
 
@@ -3411,8 +3402,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stale_spawn_filters_extras_and_queued_removal_precedes_repair()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (viewer, peer) = java_sound_recipient(&server, &world, "PairingViewer")?;
         let client = viewer.client.java().ok_or("Expected a Java client")?;
@@ -3507,7 +3497,6 @@ mod tests {
         assert!(client.try_send_packet(&CKeepAlive::new(73)));
 
         assert_pairing_packets(peer, entity.entity_id).await?;
-        server.shutdown().await;
         Ok(())
     }
 

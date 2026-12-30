@@ -1815,10 +1815,11 @@ mod tests {
     use super::*;
     use crate::entity::Entity;
     use crate::entity::ai::brain::memory::NearestVisibleLivingEntities;
-    use crate::entity::ai::test_support::{java_sound_recipient, server, world_in_dimension};
+    use crate::entity::ai::test_support::java_sound_recipient;
     use crate::entity::mob::piglin::PiglinEntity;
     use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
     use crate::server::Server;
+    use crate::test_support::{TestServer, TestWorld};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1837,10 +1838,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn activity_priority_and_sound_selection_follow_vanilla_order() -> TestResult {
-        let nether_folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&nether_folder, Dimension::THE_NETHER.clone());
-        let srv_folder = tempfile::tempdir()?;
-        let srv = server(&srv_folder).await?;
+        let world = TestWorld::in_dimension(Dimension::THE_NETHER);
+        let srv = TestServer::new();
         let overworld = srv.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _stream) = java_sound_recipient(&srv, &overworld, "JealousPlayer")?;
         let piglin = spawn_piglin(&world, 0.5)?;
@@ -1940,15 +1939,12 @@ mod tests {
             Some(Sound::EntityPiglinAngry)
         );
 
-        world.level.shutdown().await;
-        srv.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn is_wearing_safe_armor_checks_only_safe_armor_tag() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        let world = TestWorld::in_dimension(Dimension::THE_NETHER);
         let piglin = spawn_piglin(&world, 0.5)?;
 
         assert!(!PiglinAi::is_wearing_safe_armor(
@@ -1978,14 +1974,12 @@ mod tests {
             &piglin.mob_entity.living_entity
         ));
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn pickup_rules_handle_nuggets_barter_currency_and_food_cooldown() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        let world = TestWorld::in_dimension(Dimension::THE_NETHER);
         let adult = spawn_piglin(&world, 0.5)?;
         let baby = spawn_piglin(&world, 2.5)?;
         baby.set_baby(true);
@@ -2059,14 +2053,12 @@ mod tests {
         );
         assert!(adult.off_hand_item().is_empty());
 
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn anger_nearby_piglins_line_of_sight_and_universal_anger_rules() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::THE_NETHER);
         let (player, _stream) = java_sound_recipient(&server, &world, "PiglinThief")?;
         player.get_entity().pos.store(Vector3::new(0.5, 64.0, 0.5));
@@ -2137,7 +2129,6 @@ mod tests {
                 .with_brain(calm_piglin.as_ref(), |b| b.get(types::ANGRY_AT).is_none())
         );
 
-        server.shutdown().await;
         Ok(())
     }
 
@@ -2166,8 +2157,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stop_holding_offhand_item_fires_barter_event_and_respects_cancellation() -> TestResult
     {
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
         let piglin = spawn_piglin(&world, 0.5)?;
 
@@ -2204,10 +2194,8 @@ mod tests {
         );
 
         // Non-cancelled override in a fresh server emits the custom outcome stack.
-        srv.shutdown().await;
 
-        let folder2 = tempfile::tempdir()?;
-        let srv2 = server(&folder2).await?;
+        let srv2 = TestServer::new();
         let world2 = srv2.get_world_from_dimension(&Dimension::THE_NETHER);
         let piglin2 = spawn_piglin(&world2, 0.5)?;
         srv2.plugin_manager.register_blocking(
@@ -2231,7 +2219,6 @@ mod tests {
         });
         assert!(dropped_pearls);
 
-        srv2.shutdown().await;
         Ok(())
     }
 
@@ -2261,8 +2248,7 @@ mod tests {
         use pumpkin_util::math::vector2::Vector2;
         use pumpkin_world::chunk::ChunkData;
 
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        let world = TestWorld::in_dimension(Dimension::THE_NETHER);
         world
             .level
             .loaded_chunks
@@ -2320,8 +2306,6 @@ mod tests {
                 let fighting_pick = brain.get(types::NEAREST_VISIBLE_WANTED_ITEM).cloned();
                 (try_lock_failed, picked_id, fighting_pick)
             });
-
-        world.level.shutdown().await;
 
         assert!(locked_try_lock_failed);
         assert_eq!(
@@ -2439,8 +2423,7 @@ mod tests {
         use pumpkin_world::chunk::ChunkData;
         use std::sync::atomic::{AtomicBool, Ordering};
 
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
         world
             .level
@@ -2521,14 +2504,12 @@ mod tests {
             );
         }
 
-        srv.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn ineligible_anger_target_and_late_safe_armor_do_not_block_or_aggro() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
         let piglin = spawn_piglin(&world, 0.5)?;
         let (creative_a, _s1) = java_sound_recipient(&srv, &world, "CreativeA")?;
@@ -2592,7 +2573,6 @@ mod tests {
         assert!(!unprovoked);
         assert!(provoked);
 
-        srv.shutdown().await;
         Ok(())
     }
 
@@ -2637,8 +2617,7 @@ mod tests {
     {
         use crate::entity::mob::{hoglin::HoglinEntity, zoglin::ZoglinEntity};
 
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
         let piglin = spawn_piglin(&world, 0.5)?;
         let (player, _stream) = java_sound_recipient(&srv, &world, "RedirectPlayer")?;
@@ -2706,7 +2685,6 @@ mod tests {
         piglin.mob_entity.tick_brain(piglin.as_ref());
         assert!(stored_target_id(&piglin).is_none());
 
-        srv.shutdown().await;
         Ok(())
     }
 
@@ -2755,8 +2733,7 @@ mod tests {
     async fn hurt_baby_piglin_skips_mount_events() -> TestResult {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
         let mount_events = Arc::new(AtomicUsize::new(0));
         srv.plugin_manager.register_blocking(
@@ -2807,7 +2784,6 @@ mod tests {
                     .has_memory_value(types::RIDE_TARGET.id()))
         );
 
-        srv.shutdown().await;
         Ok(())
     }
 
@@ -2819,8 +2795,7 @@ mod tests {
         use pumpkin_util::math::vector2::Vector2;
         use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
-        let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = TestServer::new();
         let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
         world
             .level
@@ -2859,7 +2834,6 @@ mod tests {
                 .with_brain(idle_piglin.as_ref(), |b| b.get(types::ANGRY_AT).is_none())
         );
 
-        srv.shutdown().await;
         Ok(())
     }
 
