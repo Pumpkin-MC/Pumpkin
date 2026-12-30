@@ -32,6 +32,8 @@ struct SerialAttrs {
     maximum: Option<syn::Expr>,
     is_other: bool,
     write_with: Option<syn::Path>,
+    redundant_tag: Option<syn::Path>,
+    redundant_as_str: bool,
 }
 
 /// Derives the `Payload` trait for an event struct, enabling it to be used in the plugin system.
@@ -1232,6 +1234,64 @@ fn parse_enum_repr(input: &DeriveInput) -> syn::Result<EnumRepr> {
     })
 }
 
+struct RedundantTagSpec<'a> {
+    tag_enum: &'a syn::Path,
+    as_str: bool,
+}
+
+impl<'a> RedundantTagSpec<'a> {
+    fn from_serial(span: proc_macro2::Span, serial: &'a SerialAttrs) -> syn::Result<Option<Self>> {
+        match (&serial.redundant_tag, serial.redundant_as_str) {
+            (Some(tag_enum), as_str) => Ok(Some(Self { tag_enum, as_str })),
+            (None, true) => Err(syn::Error::new(
+                span,
+                "`redundant_as_str` requires `redundant_tag = ...`",
+            )),
+            (None, false) => Ok(None),
+        }
+    }
+
+    fn write_stmt(&self, variant_ident: &syn::Ident) -> proc_macro2::TokenStream {
+        let tag_enum = self.tag_enum;
+        let variant_expr = quote! { #tag_enum::#variant_ident };
+        if self.as_str {
+            quote! {
+                crate::bedrock::enum_as_str::EnumAsStr::from(#variant_expr).write(writer)?;
+            }
+        } else {
+            quote! {
+                #variant_expr.write(writer)?;
+            }
+        }
+    }
+
+    fn read_expr(&self, mode: CodecMode) -> proc_macro2::TokenStream {
+        let tag_enum = self.tag_enum;
+        if self.as_str {
+            let read =
+                mode.read_call(&quote! { crate::bedrock::enum_as_str::EnumAsStr<#tag_enum> });
+            quote! { #read.0 }
+        } else {
+            mode.read_call(&quote! { #tag_enum })
+        }
+    }
+
+    fn check_stmt(&self, variant_ident: &syn::Ident) -> proc_macro2::TokenStream {
+        let tag_enum = self.tag_enum;
+        quote! {
+            if __redundant_tag != #tag_enum::#variant_ident {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    concat!(
+                        "Mismatched redundant tag for variant ",
+                        stringify!(#variant_ident)
+                    ),
+                ));
+            }
+        }
+    }
+}
+
 fn variant_discriminants(data: &syn::DataEnum) -> Vec<proc_macro2::TokenStream> {
     let mut previous: Option<proc_macro2::TokenStream> = None;
     data.variants
@@ -1370,6 +1430,7 @@ fn data_enum_write_body(
     repr: &EnumRepr,
     discriminants: &[proc_macro2::TokenStream],
     other: Option<&syn::Ident>,
+    redundant: Option<&RedundantTagSpec<'_>>,
 ) -> syn::Result<proc_macro2::TokenStream> {
     let ty = &repr.ty;
     let arms = data
@@ -1400,6 +1461,7 @@ fn data_enum_write_body(
                 Fields::Unit => quote! { Self::#ident },
             };
             let tag = repr.write_value_stmt(&quote! { TAG });
+            let redundant_stmt = redundant.map(|r| r.write_stmt(ident)).unwrap_or_default();
             let stmts = codecs
                 .iter()
                 .zip(&bindings)
@@ -1408,6 +1470,7 @@ fn data_enum_write_body(
                 #pattern => {
                     const TAG: #ty = #discriminant;
                     #tag
+                    #redundant_stmt
                     #(#stmts)*
                 }
             })
@@ -1427,6 +1490,7 @@ fn data_enum_read_body(
     repr: &EnumRepr,
     discriminants: &[proc_macro2::TokenStream],
     other: Option<&syn::Ident>,
+    redundant: Option<&RedundantTagSpec<'_>>,
     mode: CodecMode,
 ) -> syn::Result<proc_macro2::TokenStream> {
     let ty = &repr.ty;
@@ -1435,6 +1499,10 @@ fn data_enum_read_body(
     } else {
         repr.read_expr(&quote! { reader })
     };
+    let read_redundant = redundant.map(|r| {
+        let expr = r.read_expr(mode);
+        quote! { let __redundant_tag = #expr; }
+    });
     let checks = data
         .variants
         .iter()
@@ -1444,10 +1512,12 @@ fn data_enum_read_body(
             let codecs = field_codecs(&variant.fields, variant.span(), mode)?;
             let ident = &variant.ident;
             let value = construct(&variant.fields, &quote! { Self::#ident }, &codecs, mode);
+            let redundant_check = redundant.map(|r| r.check_stmt(ident));
             Ok(quote! {
                 {
                     const TAG: #ty = #discriminant;
                     if value == TAG {
+                        #redundant_check
                         return Ok(#value);
                     }
                 }
@@ -1467,23 +1537,33 @@ fn data_enum_read_body(
     );
     Ok(quote! {
         let value = #read;
+        #read_redundant
         #(#checks)*
         #fallback
     })
 }
-
 fn derive_data_enum(
     input: &DeriveInput,
     data: &syn::DataEnum,
     repr: &EnumRepr,
     mode: CodecMode,
 ) -> syn::Result<proc_macro2::TokenStream> {
+    let serial = check_serial_attributes(&input.attrs)?;
+    let redundant = RedundantTagSpec::from_serial(input.ident.span(), &serial)?;
     let discriminants = variant_discriminants(data);
     let other = find_other_variant(data)?;
     let body = if mode == CodecMode::Write {
-        data_enum_write_body(data, repr, &discriminants, other)?
+        data_enum_write_body(data, repr, &discriminants, other, redundant.as_ref())?
     } else {
-        data_enum_read_body(&input.ident, data, repr, &discriminants, other, mode)?
+        data_enum_read_body(
+            &input.ident,
+            data,
+            repr,
+            &discriminants,
+            other,
+            redundant.as_ref(),
+            mode,
+        )?
     };
     let header = impl_header(input, mode)?;
     let function = codec_fn(mode, &body);
@@ -1553,6 +1633,8 @@ fn check_serial_attributes(attrs: &[Attribute]) -> syn::Result<SerialAttrs> {
         maximum: None,
         is_other: false,
         write_with: None,
+        redundant_tag: None,
+        redundant_as_str: false,
     };
 
     for attr in attrs {
@@ -1600,9 +1682,15 @@ fn check_serial_attributes(attrs: &[Attribute]) -> syn::Result<SerialAttrs> {
                     let expr: syn::Expr = meta.value()?.parse()?;
                     out.maximum = Some(expr);
                     Ok(())
+                } else if meta.path.is_ident("redundant_tag") {
+                    out.redundant_tag = Some(meta.value()?.parse()?);
+                    Ok(())
+                } else if meta.path.is_ident("redundant_as_str") {
+                    out.redundant_as_str = true;
+                    Ok(())
                 } else {
                     Err(meta.error(
-                        "expected `big_endian`, `no_prefix`, `u32_prefix`, `varint`, `max_items = ...`, `max_length = ...`, `min_items = ...`, `min_length = ...`, `max_item_length = ...`, `maximum = ...`, `write_with = ...`, or `other`",
+                        "expected `big_endian`, `no_prefix`, `u32_prefix`, `varint`, `max_items = ...`, `max_length = ...`, `min_items = ...`, `min_length = ...`, `max_item_length = ...`, `maximum = ...`, `write_with = ...`, `redundant_tag = ...`, `redundant_as_str` or `other`",
                     ))
                 }
             })?;

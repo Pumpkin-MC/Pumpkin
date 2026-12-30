@@ -12,7 +12,7 @@ use pumpkin_protocol::{
     bedrock::packets::client::{
         remove_objective::CRemoveObjective as BRemoveObjective,
         set_display_objective::CSetDisplayObjective as BSetDisplayObjective,
-        set_score::{CSetScore as BSetScore, ChangeFakePlayerScore, RemoveScore, ScoreInfo},
+        set_score::{CSetScore as BSetScore, ScoreInfo},
     },
     codec::var_int::VarInt,
     java::client::play::{
@@ -1488,7 +1488,7 @@ pub struct BedrockScoreboard {
 }
 
 fn bedrock_score_batches(
-    entries: impl Iterator<Item = ChangeFakePlayerScore>,
+    entries: impl Iterator<Item = ScoreInfo>,
 ) -> impl Iterator<Item = BSetScore> {
     // Leave room for the batch header and worst-case Deflate expansion.
     const PAYLOAD_BUDGET: usize = MAX_FRAME_SIZE / 2;
@@ -1496,7 +1496,16 @@ fn bedrock_score_batches(
     const MAX_ROW_OVERHEAD: usize = 1 + (1 + "changefakeplayer".len()) + 10 + 2 * 5 + 4;
     let mut entries = entries
         .filter_map(|entry| {
-            let size = MAX_ROW_OVERHEAD + entry.objective_name.len() + entry.fake_player_name.len();
+            let ScoreInfo::ChangeFakePlayer {
+                ref objective_name,
+                ref fake_player_name,
+                ..
+            } = entry
+            else {
+                return None;
+            };
+
+            let size = MAX_ROW_OVERHEAD + objective_name.len() + fake_player_name.len();
             if size > PAYLOAD_BUDGET {
                 warn!("Scoreboard entry exceeds the Bedrock replay limit");
                 return None;
@@ -1506,12 +1515,12 @@ fn bedrock_score_batches(
         .peekable();
     std::iter::from_fn(move || {
         let (first, mut size) = entries.next()?;
-        let mut batch = vec![ScoreInfo::from(first)];
+        let mut batch = vec![first];
         while let Some((entry, entry_size)) =
             entries.next_if(|(_, next_size)| size + next_size <= PAYLOAD_BUDGET)
         {
             size += entry_size;
-            batch.push(ScoreInfo::from(entry));
+            batch.push(entry);
         }
         Some(BSetScore { entries: batch })
     })
@@ -1524,26 +1533,21 @@ fn bedrock_scoreboard_id(entity_name: &str, objective_name: &str) -> ScoreboardI
     i64::from_ne_bytes(hasher.finish().to_ne_bytes()).into()
 }
 
-fn bedrock_score_entry(
-    entity_name: &str,
-    objective_name: &str,
-    value: i32,
-) -> ChangeFakePlayerScore {
+fn bedrock_score_entry(entity_name: &str, objective_name: &str, value: i32) -> ScoreInfo {
     let non_empty = |name: &str| if name.is_empty() { " " } else { name }.to_owned();
-    ChangeFakePlayerScore::new(
-        bedrock_scoreboard_id(entity_name, objective_name),
-        non_empty(objective_name),
-        value,
-        non_empty(entity_name),
-    )
+    ScoreInfo::ChangeFakePlayer {
+        scoreboard_id: bedrock_scoreboard_id(entity_name, objective_name),
+        objective_name: non_empty(objective_name),
+        score_value: value,
+        fake_player_name: non_empty(entity_name),
+    }
 }
 
 fn bedrock_score_removal(entity_name: &str, objective_name: &str) -> ScoreInfo {
-    RemoveScore::new(
-        bedrock_scoreboard_id(entity_name, objective_name),
-        (!objective_name.is_empty()).then(|| objective_name.to_owned()),
-    )
-    .into()
+    ScoreInfo::Remove {
+        scoreboard_id: bedrock_scoreboard_id(entity_name, objective_name),
+        objective_name: (!objective_name.is_empty()).then(|| objective_name.to_owned()),
+    }
 }
 
 fn bedrock_score_update(score: &ScoreboardScore) -> BSetScore {
@@ -2111,7 +2115,7 @@ mod tests {
             encoder.write_packet(batch, &mut frame)?;
             assert!(frame.len() - 1 <= MAX_FRAME_SIZE);
             scores.extend(batch.entries.iter().filter_map(|entry| match entry {
-                ScoreInfo::ChangeFakePlayerScore(score) => Some(score.score_value),
+                ScoreInfo::ChangeFakePlayer { score_value, .. } => Some(*score_value),
                 _ => None,
             }));
         }
@@ -2122,23 +2126,57 @@ mod tests {
 
     #[test]
     fn bedrock_row_ids_survive_updates_and_distinguish_objectives() {
-        let original = bedrock_score_entry("§fOnline players: 12", "voxel_board", 7);
+        let ScoreInfo::ChangeFakePlayer {
+            scoreboard_id: original_scoreboard_id,
+            objective_name: original_objective_name,
+            score_value: original_score_value,
+            fake_player_name: original_fake_player_name,
+        } = bedrock_score_entry("§fOnline players: 12", "voxel_board", 7)
+        else {
+            panic!("expected ScoreInfo::ChangeFakePlayer");
+        };
+
         let name = String::from("§fOnline players: 12");
-        let updated = bedrock_score_entry(&name, "voxel_board", 6);
-        let removed = bedrock_score_entry(&name, "voxel_board", 0);
-        assert_eq!(original.scoreboard_id, updated.scoreboard_id);
-        assert_eq!(original.scoreboard_id, removed.scoreboard_id);
-        assert_ne!(
-            original.scoreboard_id,
-            bedrock_score_entry(&name, "other_board", 7).scoreboard_id
-        );
-        assert_ne!(
-            original.scoreboard_id,
-            bedrock_score_entry("§fRank: None", "voxel_board", 7).scoreboard_id
-        );
-        assert_eq!(original.objective_name, "voxel_board");
-        assert_eq!(original.fake_player_name, name);
-        assert_eq!(original.score_value, 7);
+
+        let ScoreInfo::ChangeFakePlayer {
+            scoreboard_id: updated_scoreboard_id,
+            ..
+        } = bedrock_score_entry(&name, "voxel_board", 6)
+        else {
+            panic!("expected ScoreInfo::ChangeFakePlayer");
+        };
+
+        let ScoreInfo::ChangeFakePlayer {
+            scoreboard_id: removed_scoreboard_id,
+            ..
+        } = bedrock_score_entry(&name, "voxel_board", 0)
+        else {
+            panic!("expected ScoreInfo::ChangeFakePlayer");
+        };
+
+        let ScoreInfo::ChangeFakePlayer {
+            scoreboard_id: other_board_scoreboard_id,
+            ..
+        } = bedrock_score_entry(&name, "other_board", 7)
+        else {
+            panic!("expected ScoreInfo::ChangeFakePlayer");
+        };
+
+        let ScoreInfo::ChangeFakePlayer {
+            scoreboard_id: other_name_scoreboard_id,
+            ..
+        } = bedrock_score_entry("§fRank: None", "voxel_board", 7)
+        else {
+            panic!("expected ScoreInfo::ChangeFakePlayer");
+        };
+
+        assert_eq!(original_scoreboard_id, updated_scoreboard_id);
+        assert_eq!(original_scoreboard_id, removed_scoreboard_id);
+        assert_ne!(original_scoreboard_id, other_board_scoreboard_id);
+        assert_ne!(original_scoreboard_id, other_name_scoreboard_id);
+        assert_eq!(original_objective_name, "voxel_board");
+        assert_eq!(original_fake_player_name, name);
+        assert_eq!(original_score_value, 7);
     }
 
     #[test]
@@ -2202,16 +2240,23 @@ mod tests {
             assert_eq!(scores.entries.len(), rows.len());
             let mut ids = FxHashMap::default();
             for entry in &scores.entries {
-                let ScoreInfo::ChangeFakePlayerScore(entry) = entry else {
+                let ScoreInfo::ChangeFakePlayer {
+                    scoreboard_id,
+                    objective_name,
+                    score_value,
+                    fake_player_name,
+                    ..
+                } = entry
+                else {
                     return Err("Expected a fake player score row".into());
                 };
-                assert_eq!(entry.objective_name, "voxel_board");
+                assert_eq!(objective_name, "voxel_board");
                 let expected = rows
                     .iter()
-                    .find(|(name, _)| *name == entry.fake_player_name)
+                    .find(|(name, _)| *name == fake_player_name)
                     .ok_or("Unexpected score row")?;
-                assert_eq!(entry.score_value, expected.1);
-                ids.insert(entry.fake_player_name.clone(), entry.scoreboard_id);
+                assert_eq!(*score_value, expected.1);
+                ids.insert(fake_player_name.clone(), *scoreboard_id);
             }
             if let Some(previous) = previous_ids {
                 assert_eq!(ids, previous);
