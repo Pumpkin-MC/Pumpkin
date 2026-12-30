@@ -124,6 +124,12 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
     /// Reads the chunk at `index`, or returns `None` when it was never saved.
     fn read_chunk(&self, index: usize) -> Result<Option<Self::Raw>, ChunkReadingError>;
 
+    /// Entity storage must distinguish damaged entries from missing chunks before
+    /// transferring ownership of a vehicle from a player to the region.
+    fn read_entity_chunk(&self, index: usize) -> Result<Option<Self::Raw>, ChunkReadingError> {
+        self.read_chunk(index)
+    }
+
     /// Returns the uncompressed NBT of a chunk from `read_chunk`.
     fn decode_chunk(raw: Self::Raw) -> Result<Bytes, ChunkReadingError>;
 
@@ -143,6 +149,12 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
 
     /// Writes the staged chunks to disk, and syncs the file when `sync` is set.
     fn flush(&mut self, sync: bool) -> std::io::Result<()>;
+
+    /// Make the requested slots durable. Independent repairs elsewhere in a
+    /// region may remain pending, but storage errors must still propagate.
+    fn sync_chunks(&mut self, _indices: &[usize]) -> std::io::Result<()> {
+        self.flush(true)
+    }
 }
 
 /// Index of a chunk inside its 32x32 region.
@@ -205,6 +217,15 @@ pub(crate) fn write_all_at(file: &File, buf: &[u8], offset: u64) -> std::io::Res
 /// Writes `bytes` next to `path` and renames it over `path`, so a crash leaves either the old or
 /// the new file.
 pub(crate) fn write_file_atomically(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<()> {
+    let temp_path = stage_file(path, bytes, sync)?;
+    std::fs::rename(temp_path, path)
+}
+
+pub(crate) fn stage_file(
+    path: &Path,
+    bytes: &[u8],
+    sync: bool,
+) -> std::io::Result<std::path::PathBuf> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -214,8 +235,7 @@ pub(crate) fn write_file_atomically(path: &Path, bytes: &[u8], sync: bool) -> st
     if sync {
         file.sync_data()?;
     }
-    drop(file);
-    std::fs::rename(temp_path, path)
+    Ok(temp_path)
 }
 
 /// Syncs a file that an earlier `write_file_atomically` wrote without syncing.

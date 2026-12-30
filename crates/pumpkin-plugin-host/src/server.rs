@@ -802,12 +802,12 @@ impl Server {
     /// Unloads and saves a world by its name or dimension.
     /// Returns an error if the world cannot be found, is the primary/default world, or still has players inside.
     pub async fn unload_world(&self, name: &str) -> Result<(), String> {
-        self.0.unload_world(name).await
+        Box::pin(self.0.unload_world(name)).await
     }
 
     /// Saves all players, player advancements, and loaded worlds to disk.
     pub async fn save_all(&self) -> Result<(), String> {
-        self.0.save_all().await
+        Box::pin(self.0.save_all()).await
     }
 
     /// Returns a list of all online players in a specific world.
@@ -1219,7 +1219,7 @@ impl Server {
             ));
         }
         if save {
-            self.0.save_all().await?;
+            self.save_all().await?;
         }
         self.0.stop();
         Ok(())

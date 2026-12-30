@@ -1,6 +1,5 @@
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::player::statistics::StatisticCategory;
-use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::server::Server;
 use crate::world::World;
 use core::f32;
@@ -27,7 +26,7 @@ use std::sync::atomic::Ordering::{AcqRel, Relaxed};
 use std::sync::{
     Arc, Mutex,
     atomic::{
-        AtomicBool, AtomicI32,
+        AtomicI32,
         Ordering::{self},
     },
 };
@@ -47,45 +46,61 @@ pub struct ItemEntity {
     /// Vanilla `ItemEntity.pickupDelay`, NBT `PickupDelay` as a short.
     pickup_delay: AtomicI32,
     health: AtomicF32,
-    merge_reserved: AtomicBool,
+    merge_state: Mutex<MergeState>,
+}
+
+#[derive(Default)]
+enum MergeState {
+    #[default]
+    Idle,
+    Reserved,
+    Teleported(u64),
 }
 
 struct ItemMergeReservation<'a> {
-    low: &'a AtomicBool,
-    high: &'a AtomicBool,
+    low: &'a ItemEntity,
+    high: &'a ItemEntity,
+    pending: &'a mut Vec<(i32, u64)>,
 }
 
 impl<'a> ItemMergeReservation<'a> {
-    fn acquire(low: &'a ItemEntity, high: &'a ItemEntity) -> Option<Self> {
-        if std::ptr::eq(low, high)
-            || low
-                .merge_reserved
-                .compare_exchange(false, true, AcqRel, Ordering::Acquire)
-                .is_err()
-        {
+    fn acquire(
+        low: &'a ItemEntity,
+        high: &'a ItemEntity,
+        pending: &'a mut Vec<(i32, u64)>,
+    ) -> Option<Self> {
+        // The caller orders both items by ID. Never hold a lock across plugin code.
+        if std::ptr::eq(low, high) {
             return None;
         }
-
-        if high
-            .merge_reserved
-            .compare_exchange(false, true, AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            low.merge_reserved.store(false, Ordering::Release);
+        let mut first = low
+            .merge_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut second = high
+            .merge_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !matches!(*first, MergeState::Idle) || !matches!(*second, MergeState::Idle) {
             return None;
         }
-
-        Some(Self {
-            low: &low.merge_reserved,
-            high: &high.merge_reserved,
-        })
+        *first = MergeState::Reserved;
+        *second = MergeState::Reserved;
+        Some(Self { low, high, pending })
     }
 }
 
 impl Drop for ItemMergeReservation<'_> {
     fn drop(&mut self) {
-        self.high.store(false, Ordering::Release);
-        self.low.store(false, Ordering::Release);
+        for item in [self.low, self.high] {
+            let mut state = item
+                .merge_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let MergeState::Teleported(revision) = std::mem::take(&mut *state) {
+                self.pending.push((item.entity.entity_id, revision));
+            }
+        }
     }
 }
 
@@ -121,7 +136,7 @@ impl ItemEntity {
             thrower: crossbeam::atomic::AtomicCell::new(None),
             pickup_delay: AtomicI32::new(i32::from(Self::DEFAULT_PICKUP_DELAY)),
             health: AtomicF32::new(5.0),
-            merge_reserved: AtomicBool::new(false),
+            merge_state: Mutex::default(),
         }
     }
 
@@ -143,7 +158,7 @@ impl ItemEntity {
             thrower: crossbeam::atomic::AtomicCell::new(None),
             pickup_delay: AtomicI32::new(i32::from(pickup_delay)),
             health: AtomicF32::new(5.0),
-            merge_reserved: AtomicBool::new(false),
+            merge_state: Mutex::default(),
         }
     }
 
@@ -157,7 +172,7 @@ impl ItemEntity {
             thrower: crossbeam::atomic::AtomicCell::new(None),
             pickup_delay: AtomicI32::new(0),
             health: AtomicF32::new(5.0),
-            merge_reserved: AtomicBool::new(false),
+            merge_state: Mutex::default(),
         }
     }
 
@@ -262,17 +277,51 @@ impl ItemEntity {
         item_stack.item_count < item_stack.get_max_stack_size()
     }
 
+    fn merge_bounds(&self) -> pumpkin_util::math::boundingbox::BoundingBox {
+        self.entity
+            .bounding_box
+            .load()
+            .expand(MERGE_DISTANCE, 0.0, MERGE_DISTANCE)
+    }
+
+    fn merge_after_teleport(&self) {
+        let mut state = self
+            .merge_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !matches!(*state, MergeState::Idle) {
+            *state = MergeState::Teleported(self.entity.teleport_revision());
+            return;
+        }
+        drop(state);
+        self.merge_with_neighbours();
+    }
+
     /// Vanilla `ItemEntity.mergeWithNeighbours`.
     fn merge_with_neighbours(&self) {
+        let mut pending = Vec::new();
+        self.merge_nearby(&mut pending);
+        // Retry only after both reservations have dropped. A listener can
+        // teleport on every merge, so revisit each item at most once per scan.
+        let mut retried = rustc_hash::FxHashSet::default();
+        while let Some((id, revision)) = pending.pop() {
+            if let Some(entity) = self.entity.world.load().get_entity_by_id(id)
+                && let Some(item) = entity.get_item_entity()
+                && item.entity.teleport_revision() == revision
+                && retried.insert(id)
+            {
+                item.merge_nearby(&mut pending);
+            }
+        }
+    }
+
+    fn merge_nearby(&self, pending: &mut Vec<(i32, u64)>) {
         if !self.is_mergeable() {
             return;
         }
 
-        let bounding_box =
-            self.entity
-                .bounding_box
-                .load()
-                .expand(MERGE_DISTANCE, 0.0, MERGE_DISTANCE);
+        let revision = self.entity.teleport_revision();
+        let bounding_box = self.merge_bounds();
         let world = self.entity.world.load();
         for other in world.get_entities_at_box(&bounding_box) {
             let Some(item) = other.get_item_entity() else {
@@ -282,15 +331,28 @@ impl ItemEntity {
                 continue;
             }
 
-            self.try_merge_with(item);
-            if self.entity.removed.load(Ordering::SeqCst) {
+            self.try_merge_with(item, revision, pending);
+            // Even a cancelled merge can move us away from this neighborhood.
+            if self.entity.removed.load(Ordering::SeqCst)
+                || self.entity.teleport_revision() != revision
+            {
                 break;
             }
         }
     }
 
     #[expect(clippy::too_many_lines)]
-    fn try_merge_with(&self, other: &Self) {
+    fn try_merge_with(&self, other: &Self, revision: u64, pending: &mut Vec<(i32, u64)>) {
+        let other_revision = other.entity.teleport_revision();
+        let current = || {
+            !self.entity.removed.load(Ordering::SeqCst)
+                && !other.entity.removed.load(Ordering::SeqCst)
+                && self.entity.teleport_revision() == revision
+                && other.entity.teleport_revision() == other_revision
+                && self
+                    .merge_bounds()
+                    .intersects(&other.entity.bounding_box.load())
+        };
         // Always lock in entity_id order to prevent deadlock when two
         // items try to merge with each other concurrently.
         let (low, high) = if self.entity.entity_id < other.entity.entity_id {
@@ -298,7 +360,7 @@ impl ItemEntity {
         } else {
             (other, self)
         };
-        let Some(_reservation) = ItemMergeReservation::acquire(low, high) else {
+        let Some(_reservation) = ItemMergeReservation::acquire(low, high, pending) else {
             return;
         };
 
@@ -332,8 +394,7 @@ impl ItemEntity {
         } else {
             (other, self)
         };
-        if self.entity.removed.load(Ordering::SeqCst) || other.entity.removed.load(Ordering::SeqCst)
-        {
+        if !current() {
             return;
         }
 
@@ -343,10 +404,7 @@ impl ItemEntity {
                 source.entity.entity_id,
             )
         });
-        if cancelled
-            || self.entity.removed.load(Ordering::SeqCst)
-            || other.entity.removed.load(Ordering::SeqCst)
-        {
+        if cancelled {
             return;
         }
 
@@ -362,8 +420,7 @@ impl ItemEntity {
             || !low_stack.are_equal(&expected_low)
             || high_stack.uid != expected_high.uid
             || !high_stack.are_equal(&expected_high)
-            || self.entity.removed.load(Ordering::SeqCst)
-            || other.entity.removed.load(Ordering::SeqCst)
+            || !current()
         {
             return;
         }
@@ -706,29 +763,16 @@ impl EntityBase for ItemEntity {
         }
     }
 
-    fn teleport_with_cause(
-        &self,
-        position: Vector3<f64>,
-        yaw: Option<f32>,
-        pitch: Option<f32>,
-        world: Arc<World>,
-        cause: TeleportCause,
-    ) -> Option<Vector3<f64>> {
-        let position = self.entity.fire_teleport_event(position)?;
-        // Vanilla `ItemEntity.teleport`: merge at the destination, as itself or as the
-        // copy made when the item changed world.
-        match self
-            .entity
-            .teleport_and_return(position, yaw, pitch, &world, cause)?
-        {
-            Teleported::WithinWorld => self.merge_with_neighbours(),
+    fn on_teleported(&self, _world: &World, moved: Teleported) {
+        // Vanilla ItemEntity.teleport merges the item that arrived.
+        match moved {
+            Teleported::WithinWorld => self.merge_after_teleport(),
             Teleported::ToWorld(transferred) => {
                 if let Some(new_item) = transferred.cast_any().downcast_ref::<Self>() {
-                    new_item.merge_with_neighbours();
+                    new_item.merge_after_teleport();
                 }
             }
         }
-        Some(position)
     }
 
     fn init_data_tracker(&self) {
@@ -995,6 +1039,7 @@ impl EntityBase for ItemEntity {
     fn send_bedrock_spawn_packets(
         &self,
         client: &crate::net::bedrock::BedrockClient,
+        _tracked: bool,
         send: &mut dyn FnMut(bytes::Bytes),
     ) {
         let entity = &self.entity;

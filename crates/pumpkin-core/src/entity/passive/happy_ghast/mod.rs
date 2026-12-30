@@ -48,6 +48,12 @@ pub struct HappyGhastEntity {
 }
 
 impl HappyGhastEntity {
+    fn flight_speed(&self) -> f64 {
+        self.mob_entity
+            .living_entity
+            .get_attribute_value(&pumpkin_data::attributes::Attributes::FLYING_SPEED)
+    }
+
     pub const BABY_SCALE: f32 = 0.2375;
     pub const WANDER_GROUND_DISTANCE: i32 = 16;
     pub const SMALL_RESTRICTION_RADIUS: i32 = 32;
@@ -301,10 +307,9 @@ impl HappyGhastEntity {
     }
 
     pub fn do_player_ride(&self, player: &Arc<Player>) {
-        let entity = self.get_entity();
-        if let Some(vehicle) = entity.world.load().get_entity_by_id(entity.entity_id) {
-            entity.add_passenger(vehicle, player.clone());
-        }
+        self.get_entity().mount_vehicle_by_interaction(player, || {
+            !self.is_baby() && self.is_wearing_body_armor()
+        });
     }
 
     fn update_dimensions(&self) {
@@ -341,6 +346,7 @@ impl AgeableMob for HappyGhastEntity {
             self.adult_ghast_setup();
         }
         self.update_dimensions();
+        self.age_boundary_reached_super();
     }
 }
 
@@ -414,6 +420,27 @@ impl Mob for HappyGhastEntity {
         if leashed.support_quad_leash() {
             self.leash_holder_time.store(5, Ordering::Relaxed);
         }
+    }
+
+    fn ridden_input(
+        &self,
+        controller: &crate::entity::player::Player,
+        flags: i8,
+    ) -> Option<Vector3<f64>> {
+        use pumpkin_protocol::java::server::play::SPlayerInput;
+        let mut input = crate::entity::mob::pitched_rider_direction(controller, flags);
+        if flags & SPlayerInput::JUMP != 0 {
+            input.y += 0.5;
+        }
+        Some(input * (f64::from(3.9f32) * self.flight_speed()))
+    }
+
+    fn ridden_speed(&self, _controller: &crate::entity::player::Player) -> f32 {
+        self.flight_speed() as f32
+    }
+
+    fn tick_ridden(&self, controller: &crate::entity::player::Player) {
+        self.get_entity().turn_toward_rider(controller, 0.08);
     }
 
     fn mob_controlling_passenger(&self) -> Option<Arc<dyn EntityBase>> {
@@ -847,16 +874,22 @@ mod tests {
     async fn passenger_lifecycle_callbacks_and_leash_time() {
         let world = TestWorld::new();
         let ghast = test_happy_ghast(&world, 0);
-        let rider = test_happy_ghast(&world, 0);
+        let carrier = ghast.get_entity();
+        let rider = crate::entity::passive::cow::CowEntity::new(Entity::new(
+            carrier.world.load_full(),
+            carrier.pos.load(),
+            &EntityType::COW,
+        ));
 
-        ghast.on_passenger_added(rider.as_ref(), true);
+        ghast.set_server_still_timeout(5);
+        assert!(carrier.add_passenger(ghast.clone(), rider.clone()));
         // Since no player is standing above, timeout is reset to 0
         assert_eq!(ghast.server_still_timeout.load(Ordering::Relaxed), 0);
 
         ghast.mob_entity.set_home_to(BlockPos::new(0, 64, 0), 16);
         assert!(ghast.mob_entity.has_position_target());
 
-        ghast.on_passenger_removed(rider.as_ref(), true);
+        carrier.remove_passenger(rider.get_entity().entity_id);
         // Removing passenger sets still timeout to 10 and clears home when empty
         assert_eq!(ghast.server_still_timeout.load(Ordering::Relaxed), 10);
         assert!(!ghast.mob_entity.has_position_target());

@@ -333,6 +333,35 @@ pub fn adventure_predicates(tag: &NbtTag) -> Vec<&NbtCompound> {
     }
 }
 
+/// Java's DamagePredicate uses MinMaxBounds.Ints for both optional fields.
+#[must_use]
+pub fn valid_damage_predicate(tag: &NbtTag) -> bool {
+    tag.extract_compound().is_some_and(|predicate| {
+        ["damage", "durability"]
+            .iter()
+            .all(|field| predicate.get(field).is_none_or(valid_damage_range))
+    })
+}
+
+fn valid_damage_range(tag: &NbtTag) -> bool {
+    // Codec.INT calls Number.intValue, truncating fractional bounds toward zero.
+    #[expect(clippy::cast_possible_truncation)]
+    fn integer(tag: &NbtTag) -> Option<i32> {
+        match tag {
+            NbtTag::Float(value) => Some(*value as i32),
+            NbtTag::Double(value) => Some(*value as i32),
+            _ => tag.as_numeric_int(),
+        }
+    }
+
+    let NbtTag::Compound(bounds) = tag else {
+        return integer(tag).is_some();
+    };
+    let min = bounds.get("min").map_or(Some(i32::MIN), integer);
+    let max = bounds.get("max").map_or(Some(i32::MAX), integer);
+    matches!((min, max), (Some(min), Some(max)) if min <= max)
+}
+
 /// Rejects predicates the writer can't send: over the bounds or with non-string matchers.
 // TODO: stored items over the bounds are dropped on load, like any invalid component;
 // migrate or quarantine them instead.
@@ -340,7 +369,13 @@ fn read_adventure_predicate(data: &NbtTag) -> Option<NbtTag> {
     let preds = adventure_predicates(data);
     let fits = preds.len() <= MAX_ADVENTURE_PREDICATES
         && preds.iter().all(|p| {
-            p.get("state").is_none_or(|s| {
+            p.get_compound("predicates").is_none_or(|partial| {
+                match (partial.get("damage"), partial.get("minecraft:damage")) {
+                    (Some(_), Some(_)) => false,
+                    (Some(tag), None) | (None, Some(tag)) => valid_damage_predicate(tag),
+                    (None, None) => true,
+                }
+            }) && p.get("state").is_none_or(|s| {
                 s.extract_compound().is_some_and(|s| {
                     s.child_tags.len() <= MAX_STATE_PROPERTIES
                         && s.child_tags.values().all(state_matcher_is_valid)
@@ -375,6 +410,14 @@ fn block_predicate_matches(
             && !IDSet::<Block>::read(blocks).is_some_and(|set| match set {
                 IDSet::Tag(tag) => block.is_tagged_with(&tag).unwrap_or(false),
                 IDSet::IDs(blocks) => blocks.iter().any(|b| b.id == block.id),
+            })
+        {
+            return false;
+        }
+        if state.is_some()
+            && ["components", "predicates"].iter().any(|key| {
+                p.get(key)
+                    .is_some_and(|tag| !matches!(tag, NbtTag::Compound(c) if c.is_empty()))
             })
         {
             return false;
@@ -443,6 +486,11 @@ impl CanPlaceOnImpl {
     #[must_use]
     pub fn matches_block(&self, block: &Block) -> bool {
         block_predicate_matches(&self.predicate, block, None, || None)
+    }
+
+    #[must_use]
+    pub fn matches_block_state_without_entity(&self, state: BlockStateId) -> bool {
+        block_predicate_matches(&self.predicate, state.to_block(), Some(state), || None)
     }
 }
 impl DataComponentImpl for CanPlaceOnImpl {
@@ -1781,5 +1829,24 @@ impl DataComponentImpl for DamageTypeImpl {
 impl Hash for DamageTypeImpl {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.damage_type.id.hash(state);
+    }
+}
+
+#[test]
+fn adventure_rail_ignores_only_empty_matcher_maps() {
+    for key in ["components", "predicates"] {
+        let mut p = NbtCompound::new();
+        p.put_string("blocks", "minecraft:rail".into());
+        for (value, allowed) in [
+            (NbtTag::Compound(NbtCompound::new()), true),
+            (NbtTag::Int(1), false),
+        ] {
+            p.put(key, value);
+            let item = CanPlaceOnImpl::read_data(&NbtTag::Compound(p.clone())).unwrap();
+            assert_eq!(
+                item.matches_block_state_without_entity(Block::RAIL.default_state.id),
+                allowed
+            );
+        }
     }
 }

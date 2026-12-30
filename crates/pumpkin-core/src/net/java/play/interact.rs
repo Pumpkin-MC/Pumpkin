@@ -34,7 +34,11 @@ impl JavaClient {
             .or_else(|| world.get_entity_or_part(entity_id.0));
 
         if let Some(target) = target {
-            if !player.can_interact_with_entity(target.as_ref(), 1.0) {
+            let in_range = |action, target: &dyn EntityBase| match action {
+                ActionType::Attack => player.can_interact_with_entity(target, 1.0),
+                ActionType::Interact | ActionType::InteractAt => player.can_use_entity(target),
+            };
+            if !in_range(action, target.as_ref()) {
                 return;
             }
             if player.gamemode.load() == GameMode::Spectator {
@@ -115,7 +119,9 @@ impl JavaClient {
         let Some(target) = regions.interaction_target(target, action) else {
             return;
         };
-        if !valid_target(player, interact.entity_id.0, &target) {
+        if !valid_target(player, interact.entity_id.0, &target)
+            || !player.can_use_entity(target.as_ref())
+        {
             return;
         }
         if action == ActionType::InteractAt
@@ -130,7 +136,10 @@ impl JavaClient {
                 u8::from(interact.hand.map_or(0, |h| h.0) != 0),
             );
             at_event = server.plugin_manager.fire_blocking(server, at_event);
-            if at_event.cancelled || !valid_target(player, interact.entity_id.0, &target) {
+            if at_event.cancelled
+                || !valid_target(player, interact.entity_id.0, &target)
+                || !player.can_use_entity(target.as_ref())
+            {
                 return;
             }
         }
@@ -193,7 +202,7 @@ pub(super) fn valid_target(
     target: &Arc<dyn EntityBase>,
 ) -> bool {
     let entity = target.get_entity();
-    if entity.is_removed() || !player.can_interact_with_entity(target.as_ref(), 1.0) {
+    if entity.is_removed() {
         return false;
     }
     if entity.entity_id == original_id {

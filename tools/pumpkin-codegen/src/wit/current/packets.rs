@@ -89,6 +89,14 @@ impl Packets {
                 {
                     specialize_light_data(s);
                 }
+                // WIT 0.2 exposes only the entity and hand. The held item's
+                // animation is private state used by the Java wire encoder.
+                if dir == "java/client/play"
+                    && let Item::Struct(s) = &mut item
+                    && s.ident == "CSwingArm"
+                {
+                    omit_field(s, "animation");
+                }
                 let (ident, attrs, is_helper) = match &item {
                     Item::Struct(s) => (&s.ident, &s.attrs, is_valid_helper_struct(s)),
                     Item::Enum(e) => (&e.ident, &e.attrs, is_valid_helper_enum(e)),
@@ -223,15 +231,31 @@ impl Packets {
     }
 }
 
+fn omit_field(packet: &mut syn::ItemStruct, name: &str) {
+    if let Fields::Named(fields) = &mut packet.fields {
+        fields.named = std::mem::take(&mut fields.named)
+            .into_iter()
+            .filter(|field| field.ident.as_ref().is_none_or(|id| id != name))
+            .collect();
+    }
+}
+
 // These additions postdate the published packet discriminants. Leaving them out
 // of both emitters routes them to the host's Unknown case, keeping raw bytes.
 fn bedrock_v02(item: &mut Item) -> bool {
     match item {
+        Item::Struct(s) if s.ident == "UseItemTransactionData" => {
+            // The server validates this ID internally. The published item
+            // descriptor does not include the network stack ID.
+            omit_field(s, "item_in_hand_network_id");
+            true
+        }
         Item::Struct(s) => !matches!(
             s.ident.to_string().as_str(),
             "CCreakingHeartTrail"
                 | "CVibrationSignal"
                 | "CCreakingPropertySchema"
+                | "CPlaySound"
                 | "CSonicExplosion"
                 | "SShowCredits"
         ),
@@ -240,7 +264,10 @@ fn bedrock_v02(item: &mut Item) -> bool {
             e.variants = std::mem::take(&mut e.variants)
                 .into_iter()
                 .filter(|v| {
-                    v.ident != "SoundAmethystResonate" && v.ident != "ParticlesCreakingCrumble"
+                    v.ident != "SoundAmethystResonate"
+                        && v.ident != "ParticlesCreakingCrumble"
+                        && v.ident != "SoundClick"
+                        && v.ident != "ParticlesShoot"
                 })
                 .collect();
             true

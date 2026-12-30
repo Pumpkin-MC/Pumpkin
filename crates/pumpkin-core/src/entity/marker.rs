@@ -102,6 +102,7 @@ impl EntityBase for MarkerEntity {
     fn send_bedrock_spawn_packets(
         &self,
         _client: &BedrockClient,
+        _tracked: bool,
         _send: &mut dyn FnMut(bytes::Bytes),
     ) {
     }

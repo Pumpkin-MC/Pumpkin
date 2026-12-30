@@ -67,7 +67,7 @@ pub fn restitute_movement_after_collisions(
     effect_state: &'static BlockState,
     x_collision: bool,
     z_collision: bool,
-    vertical_collision_below: bool,
+    still_current: &impl Fn() -> bool,
     movement: Vector3<f64>,
 ) {
     let base = entity.get_entity();
@@ -89,7 +89,7 @@ pub fn restitute_movement_after_collisions(
     let mut bounced = restitution > 0.0 && (x_collision || z_collision);
     if base.vertical_collision.load(Ordering::Relaxed) {
         let gravity = effective_gravity(entity);
-        if vertical_collision_below {
+        if base.vertical_collision_below.load(Ordering::Relaxed) {
             restitution = if -current.y > gravity
                 && !suppressing_bounce
                 && !effect_block.has_tag(&tag::Block::MINECRAFT_SUPPRESSES_BOUNCE)
@@ -124,7 +124,16 @@ pub fn restitute_movement_after_collisions(
             entity,
             base.fall_distance.load(),
         );
+        if !still_current() {
+            return;
+        }
         base.emit_own_game_event(entity, GameEvent::Bounce);
+        if !still_current() {
+            return;
+        }
+        if base.uses_vehicle_collisions() {
+            base.sync_position.store(true, Ordering::Release);
+        }
         base.velocity_dirty.store(true, Ordering::Relaxed);
     }
 

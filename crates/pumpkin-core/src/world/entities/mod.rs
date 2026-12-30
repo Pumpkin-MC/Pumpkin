@@ -1,4 +1,4 @@
-mod entity_index;
+pub(super) mod entity_index;
 pub(super) use entity_index::CELL_SIZE;
 pub(crate) use entity_index::EntityIndex;
 pub mod entity_islands;

@@ -31,42 +31,10 @@ use pumpkin_world::world::BlockFlags;
 pub struct CampfireBlock;
 
 impl CampfireBlock {
-    const SMOKE_DISTANCE: i32 = 5;
-
-    #[must_use]
-    pub fn is_lit_campfire(block: &Block, state_id: BlockStateId) -> bool {
-        block.has_tag(&tag::Block::MINECRAFT_CAMPFIRES)
-            && block.get_property(state_id, PropertyKey::Lit) == Some(Property::Lit(true))
-    }
-
-    #[must_use]
-    pub fn is_smokey_pos(world: &World, pos: &BlockPos) -> bool {
-        let virtual_post = BoundingBox::new(
-            Vector3::new(0.375, 0.0, 0.375),
-            Vector3::new(0.625, 1.0, 0.625),
-        );
-        for dy in 1..=Self::SMOKE_DISTANCE {
-            let check_pos = BlockPos::new(pos.0.x, pos.0.y - dy, pos.0.z);
-            let (block, state) = world.get_block_and_state(&check_pos);
-            if Self::is_lit_campfire(block, state.id) {
-                return true;
-            }
-            // Intentionally pass the hive's `pos` for shape offset rather than `check_pos`.
-            let smoke_blocked = state
-                .get_block_collision_shapes_at(pos)
-                .any(|shape| shape.intersects(&virtual_post));
-            if smoke_blocked {
-                let below_pos = check_pos.down();
-                let (below_block, below_state_id) = world.get_block_and_state_id(&below_pos);
-                return Self::is_lit_campfire(below_block, below_state_id);
-            }
-        }
-        false
-    }
-}
-
-impl BlockBehaviour for CampfireBlock {
-    fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
+    fn use_from_hand(
+        args: &mut UseWithItemArgs<'_>,
+        source_slot: Option<usize>,
+    ) -> BlockActionResult {
         if let Some(block_entity) = args.world.get_block_entity(args.position)
             && let Some(campfire) = block_entity.as_any().downcast_ref::<CampfireBlockEntity>()
             && let Some(recipe) = get_cooking_recipe_with_ingredient(
@@ -82,9 +50,21 @@ impl BlockBehaviour for CampfireBlock {
                     continue;
                 }
 
-                *stored = args
-                    .item_stack
-                    .split_unless_creative(args.player.gamemode.load(), 1);
+                let mode = args.player.gamemode.load();
+                if let Some(source) = source_slot {
+                    let mut remaining = args.item_stack.clone();
+                    let food = remaining.split_unless_creative(mode, 1);
+                    if remaining.is_empty() {
+                        remaining.clear();
+                    }
+                    if food.is_empty() || !args.commit_source(source, mode, remaining) {
+                        drop(stored);
+                        break;
+                    }
+                    *stored = food;
+                } else {
+                    *stored = args.item_stack.split_unless_creative(mode, 1);
+                }
                 *campfire.cooking_times[slot]
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
@@ -136,6 +116,65 @@ impl BlockBehaviour for CampfireBlock {
         }
 
         BlockActionResult::PassToDefaultBlockAction
+    }
+
+    const SMOKE_DISTANCE: i32 = 5;
+
+    #[must_use]
+    pub fn is_lit_campfire(block: &Block, state_id: BlockStateId) -> bool {
+        block.has_tag(&tag::Block::MINECRAFT_CAMPFIRES)
+            && block.get_property(state_id, PropertyKey::Lit) == Some(Property::Lit(true))
+    }
+
+    #[must_use]
+    pub fn is_smokey_pos(world: &World, pos: &BlockPos) -> bool {
+        let virtual_post = BoundingBox::new(
+            Vector3::new(0.375, 0.0, 0.375),
+            Vector3::new(0.625, 1.0, 0.625),
+        );
+        for dy in 1..=Self::SMOKE_DISTANCE {
+            let check_pos = BlockPos::new(pos.0.x, pos.0.y - dy, pos.0.z);
+            let (block, state) = world.get_block_and_state(&check_pos);
+            if Self::is_lit_campfire(block, state.id) {
+                return true;
+            }
+            // Intentionally pass the hive's `pos` for shape offset rather than `check_pos`.
+            let smoke_blocked = state
+                .get_block_collision_shapes_at(pos)
+                .any(|shape| shape.intersects(&virtual_post));
+            if smoke_blocked {
+                let below_pos = check_pos.down();
+                let (below_block, below_state_id) = world.get_block_and_state_id(&below_pos);
+                return Self::is_lit_campfire(below_block, below_state_id);
+            }
+        }
+        false
+    }
+}
+
+impl BlockBehaviour for CampfireBlock {
+    fn use_with_item(&self, mut args: UseWithItemArgs<'_>) -> BlockActionResult {
+        Self::use_from_hand(&mut args, None)
+    }
+
+    fn requires_physical_item_source(&self) -> bool {
+        true
+    }
+
+    fn use_with_item_from_slot(
+        &self,
+        mut args: UseWithItemArgs<'_>,
+        source_slot: usize,
+    ) -> BlockActionResult {
+        let result = Self::use_from_hand(&mut args, Some(source_slot));
+        if matches!(
+            result,
+            BlockActionResult::SuccessServer | BlockActionResult::Consume
+        ) {
+            args.player
+                .sync_hand_slot(source_slot, args.player.inventory().get_slot(source_slot));
+        }
+        result
     }
 
     fn get_inside_collision_shape(&self, _args: GetInsideCollisionShapeArgs<'_>) -> BoundingBox {

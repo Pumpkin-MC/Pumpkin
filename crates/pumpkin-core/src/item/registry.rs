@@ -9,6 +9,7 @@ use crate::item::items::ink_sac::InkSacItem;
 use crate::server::Server;
 use pumpkin_data::Block;
 use pumpkin_data::BlockDirection;
+
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_util::Hand;
@@ -23,10 +24,11 @@ pub(crate) const fn should_try_block_placement(result: &BlockActionResult) -> bo
     matches!(result, BlockActionResult::Pass)
 }
 
-// These blocks award their own interaction statistics. Only a successful item fallback counts as use.
-pub(crate) fn should_defer_use_on_stat(target: &Block) -> bool {
+// Eggs count only successful uses. The listed blocks award their own interaction statistics.
+pub(crate) fn should_defer_use_on_stat(item: &Item, target: &Block) -> bool {
     use pumpkin_data::tag::{self, Taggable};
-    target == &Block::DECORATED_POT
+    pumpkin_data::entity::entity_from_egg(item.id).is_some()
+        || target == &Block::DECORATED_POT
         || target == &Block::VAULT
         || target == &Block::CHISELED_BOOKSHELF
         || target.has_built_in_tag(&tag::Block::MINECRAFT_WOODEN_SHELVES)
@@ -51,6 +53,21 @@ impl ItemRegistry {
         for i in T::ids() {
             self.items.insert(i, val.clone());
         }
+    }
+
+    pub(crate) fn boat_item(&self, id: u16) -> Option<&crate::item::items::boat::BoatItem> {
+        self.get_pumpkin_item(id)?.as_any().downcast_ref()
+    }
+
+    pub(crate) fn minecart_item(
+        &self,
+        id: u16,
+    ) -> Option<&crate::item::items::minecart::MinecartItem> {
+        self.get_pumpkin_item(id)?.as_any().downcast_ref()
+    }
+
+    pub(crate) fn uses_boat_placement(&self, id: u16) -> bool {
+        self.boat_item(id).is_some()
     }
 
     pub(crate) fn sign_applicator(&self, item: &Item) -> Option<SignApplicator<'_>> {
@@ -89,6 +106,25 @@ impl ItemRegistry {
         hand: Hand,
     ) {
         let item = stack.item;
+        if let Some(boat) = self.boat_item(item.id) {
+            boat.place_from_hand(stack, player, yaw, pitch, hand);
+            return;
+        }
+        if self.minecart_item(item.id).is_some() {
+            if let Some(slot) = player
+                .inventory()
+                .equipment_slot_index(&crate::entity::hand_equipment_slot(hand))
+            {
+                crate::item::items::cart_air_use::use_cart_in_air(
+                    player,
+                    hand,
+                    slot,
+                    stack,
+                    &player.world(),
+                );
+            }
+            return;
+        }
         let cooldown = stack.get_use_cooldown();
         let cooldown_group = cooldown
             .and_then(|c| c.cooldown_group.clone())
@@ -134,6 +170,13 @@ impl ItemRegistry {
         }
     }
 
+    pub(crate) fn release_item(&self, player: &Player) {
+        player.living_entity.release_active_hand(
+            |hand| player.inventory().get_stack_in_hand(hand),
+            |held| self.on_stopped_using(held, player),
+        );
+    }
+
     pub fn on_spear_jab(&self, stack: &ItemStack, player: &Player) {
         if let Some(behaviour) = self.get_pumpkin_item(stack.item.id) {
             behaviour.on_spear_jab(stack, player);
@@ -151,6 +194,10 @@ impl ItemRegistry {
         user: &dyn crate::entity::EntityBase,
         remaining_use_ticks: i32,
     ) {
+        // Guarded cart ticks are driven by the living entity that owns the source slot.
+        if self.minecart_item(stack.item.id).is_some() {
+            return;
+        }
         if let Some(behaviour) = self.get_pumpkin_item(stack.item.id) {
             behaviour.on_use_tick(stack, user, remaining_use_ticks);
         } else if stack
@@ -181,20 +228,13 @@ impl ItemRegistry {
         block: &Block,
         server: &Server,
     ) -> BlockActionResult {
-        self.use_on_block_with_hand(
-            stack,
-            player,
-            location,
-            face,
-            cursor_pos,
-            block,
-            server,
-            Hand::Right,
+        self.use_on_block_from_slot(
+            stack, player, location, face, cursor_pos, block, server, None,
         )
     }
 
     #[expect(clippy::too_many_arguments)]
-    pub(crate) fn use_on_block_with_hand(
+    pub(crate) fn use_on_block_from_slot(
         &self,
         stack: &mut ItemStack,
         player: &Player,
@@ -203,8 +243,12 @@ impl ItemRegistry {
         cursor_pos: Vector3<f32>,
         block: &Block,
         server: &Server,
-        hand: Hand,
+        source: Option<(Hand, usize)>,
     ) -> BlockActionResult {
+        if let Some(cart) = self.minecart_item(stack.item.id) {
+            return cart.use_on_block(stack, player, location, face, cursor_pos, block, server);
+        }
+
         let cooldown = stack.get_use_cooldown().cloned();
         let cooldown_group = cooldown
             .as_ref()
@@ -217,9 +261,19 @@ impl ItemRegistry {
 
         let pumpkin_item = self.get_pumpkin_item(stack.item.id);
         let result = if let Some(pumpkin_item) = pumpkin_item {
-            pumpkin_item.use_on_block_with_hand(
-                stack, player, location, face, cursor_pos, block, server, hand,
-            )
+            if pumpkin_item
+                .as_any()
+                .is::<super::items::spawn_egg::SpawnEggItem>()
+            {
+                super::items::spawn_egg::SpawnEggItem::use_egg_on_block(
+                    stack, player, location, face, source,
+                )
+            } else {
+                let hand = source.map_or(Hand::Right, |(hand, _)| hand);
+                pumpkin_item.use_on_block_with_hand(
+                    stack, player, location, face, cursor_pos, block, server, hand,
+                )
+            }
         } else if let Some(bt) = stack
             .get_data_component::<pumpkin_data::data_component_impl::BlockTransformerImpl>()
             .map(|b| b.transformer.clone())

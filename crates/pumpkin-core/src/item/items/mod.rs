@@ -7,6 +7,7 @@ pub mod bow;
 pub mod brush;
 pub mod bucket;
 pub mod bundle;
+pub(crate) mod cart_air_use;
 pub mod clock;
 pub mod compass;
 pub mod crossbow;
@@ -48,6 +49,7 @@ pub mod spear;
 pub mod spyglass;
 pub mod swords;
 pub mod trident;
+pub(crate) mod vehicle_placement;
 pub mod wind_charge;
 pub mod writable_book;
 

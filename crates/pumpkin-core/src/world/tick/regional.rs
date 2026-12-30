@@ -62,7 +62,7 @@ use super::{
 use crate::{
     entity::{EntityBase, player::Player},
     world::{
-        PendingWeather,
+        PendingWeather, VehicleRideStart,
         entity_tracker::{TrackingBatch, TrackingGroups, TrackingRegion},
         region::{RegionAccessError, group_region_work},
     },
@@ -384,9 +384,62 @@ impl Frame {
 pub(in crate::world) struct RegionalTicks {
     pub(in crate::world) closed: bool,
     frames: Vec<Frame>,
+    pub(super) rides: RideStarts,
     pending: Arc<std::sync::Mutex<PendingGameplay>>,
     pending_lightning: Arc<PendingLightning>,
     world: std::sync::Weak<World>,
+}
+
+/// Packet and entity turns can finish in different callbacks. Move the
+/// original sample to the turn that owns each rider, including late turns.
+#[derive(Default)]
+pub(super) struct RideStarts(FxHashMap<i32, VehicleRideStart>);
+
+impl RideStarts {
+    pub(super) fn capture(world: &World, players: &[Arc<Player>]) -> Self {
+        Self(
+            players
+                .iter()
+                .filter_map(|player| {
+                    world
+                        .capture_vehicle_ride(player)
+                        .map(|ride| (player.entity_id(), ride))
+                })
+                .collect(),
+        )
+    }
+
+    fn take_players(
+        &mut self,
+        world: &World,
+        players: &[Arc<Player>],
+    ) -> Vec<Option<VehicleRideStart>> {
+        let mut rides = Vec::new();
+        for player in players {
+            let start = self.0.remove(&player.entity_id());
+            let continuing = start.as_ref().is_some_and(|ride| {
+                Arc::ptr_eq(&ride.player, player)
+                    && ride.attachment == player.get_entity().riding_revision()
+            });
+            if start.is_some() {
+                rides.push(start);
+            }
+            if !continuing && let Some(ride) = world.capture_vehicle_ride(player) {
+                rides.push(Some(ride));
+            }
+        }
+        rides
+    }
+
+    pub(super) fn finish(
+        mut self,
+        world: &World,
+        players: &[Arc<Player>],
+    ) -> Vec<Option<VehicleRideStart>> {
+        let mut rides = self.take_players(world, players);
+        rides.extend(self.0.into_values().map(Some));
+        rides
+    }
 }
 
 #[derive(Default)]
@@ -683,6 +736,14 @@ impl RegionalTicks {
         self.world = Arc::downgrade(&world);
         let strikes = self.pending_lightning.clone();
         let prior = self.frames.swap_remove(index);
+        let mut late_rides: Vec<_> = (0..remaining.len())
+            .map(|_| RideStarts::default())
+            .collect();
+        for origin in &prior.player_origins {
+            if let Some(ride) = self.rides.0.remove(&origin.player) {
+                late_rides[origin.turn].0.insert(origin.player, ride);
+            }
+        }
         let turns: Arc<[Turn]> = remaining.into();
         let pending = turns.clone();
         let task = tokio::spawn(async move {
@@ -698,37 +759,40 @@ impl RegionalTicks {
                     None
                 };
                 let results = futures::future::join_all(
-                    indices.into_iter().zip(pending.iter()).map(|(i, turn)| {
-                        let original = &originals[i];
-                        let strikes = &strikes;
-                        let packet_tick = packet_tick.clone();
-                        let world = &world;
-                        let server = &server;
-                        async move {
-                            if !original.done.load(Ordering::Acquire) {
-                                original
-                                    .waiter
-                                    .get_or_init(Default::default)
-                                    .notified()
-                                    .await;
+                    indices.into_iter().zip(pending.iter()).zip(late_rides).map(
+                        |((i, turn), rides)| {
+                            let original = &originals[i];
+                            let strikes = &strikes;
+                            let packet_tick = packet_tick.clone();
+                            let world = &world;
+                            let server = &server;
+                            async move {
+                                if !original.done.load(Ordering::Acquire) {
+                                    original
+                                        .waiter
+                                        .get_or_init(Default::default)
+                                        .notified()
+                                        .await;
+                                }
+                                if original.done.load(Ordering::Acquire)
+                                    && let TurnRoutes::Late(_, selection) = &turn.routes
+                                {
+                                    world
+                                        .finish_late_tick(
+                                            server,
+                                            selection.as_ref().clone(),
+                                            phase,
+                                            packet_tick,
+                                            strikes,
+                                            rides,
+                                        )
+                                        .await?;
+                                }
+                                turn.complete();
+                                Ok::<_, RegionAccessError>(())
                             }
-                            if original.done.load(Ordering::Acquire)
-                                && let TurnRoutes::Late(_, selection) = &turn.routes
-                            {
-                                world
-                                    .finish_late_tick(
-                                        server,
-                                        selection.as_ref().clone(),
-                                        phase,
-                                        packet_tick,
-                                        strikes,
-                                    )
-                                    .await?;
-                            }
-                            turn.complete();
-                            Ok::<_, RegionAccessError>(())
-                        }
-                    }),
+                        },
+                    ),
                 )
                 .await;
                 results.into_iter().collect::<TickResult>()
@@ -878,6 +942,7 @@ struct LocalEntityTicks {
 /// that came before it a second time.
 #[derive(Default)]
 struct EntityTickBatch {
+    rides: Vec<Option<VehicleRideStart>>,
     island_schedule: Option<IslandSchedule>,
     players: Vec<Arc<Player>>,
     entities: Vec<usize>,
@@ -932,6 +997,7 @@ impl EntityTickGroups {
         }
         let group = job.entity_group.map(|index| &plan.regions.groups[index]);
         let work = EntityTickBatch {
+            rides: Vec::new(),
             players: job.players,
             entities: group.map(|group| group.indices.clone()).unwrap_or_default(),
             island_schedule: group.and_then(|group| group.island_schedule.clone()),
@@ -1269,7 +1335,11 @@ impl LocalEntityTicks {
         )?;
         if let Some(work) = &mut self.pending {
             work.entities = pending;
-            if !work.entities.is_empty() || !current() || !work.track_local(world, plan, context) {
+            if !work.entities.is_empty() {
+                return Ok(false);
+            }
+            work.finish_rides(world);
+            if !current() || !work.track_local(world, plan, context) {
                 return Ok(false);
             }
         } else {
@@ -1323,6 +1393,10 @@ impl LocalEntityTicks {
 }
 
 impl EntityTickBatch {
+    fn finish_rides(&mut self, world: &World) {
+        world.record_vehicle_rides(std::mem::take(&mut self.rides));
+    }
+
     /// A player can gain or lose sight of an entity during its tick. Keep
     /// tracking on this worker only if the region still covers every viewer.
     fn track_local(&self, world: &World, plan: &TickPlan, context: &RegionContext) -> bool {
@@ -1370,6 +1444,7 @@ impl EntityTickBatch {
                 )
                 .await?;
         }
+        self.finish_rides(&world);
         plan.regions.order_spawns(&world, &plan.entities, routes);
         if !self.tracking.is_empty() || !self.players.is_empty() {
             world
@@ -1437,6 +1512,7 @@ impl TickPlan {
             // A failed turn may have registered entities before the error.
             self.entities.order_spawns(&world, |_| true);
         }
+        world.flush_vehicle_drops();
         local_result?;
         shared_result
     }
@@ -1469,7 +1545,9 @@ impl World {
         packets: bool,
     ) -> Result<Option<PacketBarrier>, RegionAccessError> {
         let players = if packets {
-            self.packet_players(deferred)
+            let players = self.packet_players(deferred);
+            ticks.rides = RideStarts::capture(self, &players);
+            players
         } else {
             self.ticking_players(deferred)
         };
@@ -1766,6 +1844,7 @@ impl World {
         phase: NextPhase,
         packet_tick: Option<(bool, Arc<TickSnapshot>)>,
         strikes: &PendingLightning,
+        rides: RideStarts,
     ) -> TickResult {
         if !matches!(phase, NextPhase::Entities) {
             let active = self.ticking_chunks(&deferred);
@@ -1808,12 +1887,16 @@ impl World {
             self.tick_players(server, &players).await?;
         }
         self.drain_pending_portal_teleports().await?;
+        self.flush_vehicle_drops();
         let players = self.ticking_players(&deferred);
+        let rides = rides.finish(self, &players);
         let (_, active) = self.tick_entities(server, &players, &deferred).await?;
+        self.record_vehicle_rides(rides);
         self.regions().refresh_routes(&mut deferred);
         self.tick_entity_tracking(server, &players, deferred)
             .await?;
         self.tick_block_entities(server, active).await?;
+        self.flush_vehicle_drops();
         Ok(())
     }
 
@@ -1841,6 +1924,7 @@ impl World {
             .tick_player_groups(server, ticks, deferred, time, false)
             .await?;
         self.drain_pending_portal_teleports().await?;
+        self.flush_vehicle_drops();
         self.try_maintain_regions()?;
         if self.level.chunk_save_hook.load().is_none() {
             self.attach_level_hooks();
@@ -1868,16 +1952,30 @@ impl World {
                 Some((Arc::new(plan), groups))
             })
             .await?;
-        let Some((plan, groups)) = plan else {
+        let mut rides = std::mem::take(&mut ticks.rides);
+        let Some((plan, mut groups)) = plan else {
             // Commands and unbounded interactions need the ordered world path.
             ticks.reap(true).await?;
 
+            let rides = rides.finish(self, &players);
             let (_, active) = self.tick_entities(&server, &players, deferred).await?;
+            self.record_vehicle_rides(rides);
             self.tick_entity_tracking(&server, &players, deferred.clone())
                 .await?;
             self.tick_block_entities(&server, active).await?;
+            self.flush_vehicle_drops();
             return Ok(());
         };
+        for work in groups
+            .local
+            .iter_mut()
+            .filter_map(|(_, turn)| turn.pending.as_deref_mut())
+            .chain(groups.shared.iter_mut().map(|(_, work)| work))
+        {
+            work.rides = rides.take_players(self, &work.players);
+        }
+        // Players who left this world have no entity batch here.
+        self.record_vehicle_rides(rides.finish(self, &[]));
         let world = self.clone();
         let EntityTickGroups {
             routes,

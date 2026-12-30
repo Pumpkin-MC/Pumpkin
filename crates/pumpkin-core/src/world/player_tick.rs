@@ -207,7 +207,8 @@ impl Player {
         let ClientPlatform::Java(client) = self.client.as_ref() else {
             return false;
         };
-        client.packet_sequence.load(Relaxed) != -1
+        self.get_entity().has_vehicle()
+            || client.packet_sequence.load(Relaxed) != -1
             || !client
                 .pending_block_entity_resync
                 .lock()
@@ -320,7 +321,7 @@ impl World {
         // between the two reads. Take both snapshots together to avoid a second turn.
         let (mut players, credits) = {
             let _registration = self
-                .entity_registration
+                .entity_registrations
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             (
@@ -348,6 +349,24 @@ impl World {
     }
 
     pub(super) async fn process_packet_batch(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        players: Vec<Arc<Player>>,
+    ) -> Result<(), RegionAccessError> {
+        let (drivers, others): (Vec<_>, Vec<_>) = players.into_iter().partition(|player| {
+            player
+                .client
+                .java()
+                .is_some_and(|client| client.prepare_vehicle_movement(player))
+        });
+        self.process_packet_group(server, others).await?;
+        for driver in drivers {
+            self.process_packet_group(server, vec![driver]).await?;
+        }
+        Ok(())
+    }
+
+    async fn process_packet_group(
         self: &Arc<Self>,
         server: &Arc<Server>,
         players: Vec<Arc<Player>>,

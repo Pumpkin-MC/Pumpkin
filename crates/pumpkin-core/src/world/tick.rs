@@ -525,6 +525,29 @@ impl World {
         self.tick_at(server, None).await
     }
 
+    async fn prepare_tick_regions(
+        self: &Arc<Self>,
+        ticks: &mut RegionalTicks,
+        independent: Option<RegionTickTime>,
+    ) -> Result<DeferredRegions, super::region::RegionAccessError> {
+        ticks.reap(independent.is_none()).await?;
+        let mut deferred = if let Some(time) = independent {
+            self.try_maintain_regions()?;
+            self.regions()
+                .begin_tick_except(time, &ticks.running(self))
+                .await
+        } else {
+            self.maintain_regions().await?;
+            DeferredRegions::default()
+        };
+        ticks.defer_pending_players(&mut deferred);
+        if self.has_pending_block_updates() {
+            self.flush_tick_blocks_except(&deferred).await?;
+            self.scan_tick_pois(&deferred).await?;
+        }
+        Ok(deferred)
+    }
+
     // ASYNC: Wait for eligible regions to finish or reach the server tick deadline.
     pub(crate) async fn tick_at(
         self: &Arc<Self>,
@@ -544,27 +567,17 @@ impl World {
                 && !server.plugin_manager.has_loaded_plugins()
                 && !entity_islands::plugins_observe_entity_ticks(&server.plugin_manager)
         });
-        ticks.reap(independent.is_none()).await?;
-        let mut deferred = if let Some(time) = independent {
-            self.try_maintain_regions()?;
-            self.regions()
-                .begin_tick_except(time, &ticks.running(self))
-                .await
-        } else {
-            self.maintain_regions().await?;
-            DeferredRegions::default()
-        };
-        ticks.defer_pending_players(&mut deferred);
-        if self.has_pending_block_updates() {
-            self.flush_tick_blocks_except(&deferred).await?;
-            self.scan_tick_pois(&deferred).await?;
-        }
+        let mut deferred = self.prepare_tick_regions(&mut ticks, independent).await?;
         let t_packets = std::time::Instant::now();
+        let mut packet_rides = regional::RideStarts::default();
         let packets = if let Some(time) = independent {
             self.tick_player_groups(server, &mut ticks, &mut deferred, time, true)
                 .await?
         } else {
-            self.process_packets_except(server, &deferred).await?;
+            let players = self.packet_players(&deferred);
+            packet_rides = regional::RideStarts::capture(self, &players);
+            self.process_packet_batch(server, Arc::unwrap_or_clone(players))
+                .await?;
             None
         };
         let packet_elapsed = t_packets.elapsed();
@@ -604,14 +617,18 @@ impl World {
         let player_elapsed = t_players.elapsed();
 
         self.drain_pending_portal_teleports().await?;
+        self.flush_vehicle_drops();
+        let packet_rides = packet_rides.finish(self, &players);
         let t_entities = std::time::Instant::now();
         let (entity_count, active_chunks) = self.tick_entities(server, &players, &deferred).await?;
+        self.record_vehicle_rides(packet_rides);
         let entity_elapsed = t_entities.elapsed();
 
         self.tick_entity_tracking(server, &players, deferred)
             .await?;
         let t_be = std::time::Instant::now();
         let block_entity_count = self.tick_block_entities(server, active_chunks).await?;
+        self.flush_vehicle_drops();
         let block_entity_elapsed = t_be.elapsed();
 
         self.finish_world_tick().await?;
@@ -1583,7 +1600,7 @@ impl World {
         plugins: &crate::plugin::PluginManager,
         islands_config: &pumpkin_config::world::EntityIslandsConfig,
         players: &[Arc<crate::entity::player::Player>],
-        entities_to_tick: &[Arc<dyn EntityBase>],
+        entities_to_tick: &Arc<super::entities::entity_index::Registry>,
         tickable: &[(usize, Vector2<i32>)],
         schedule: &Mutex<entity_islands::Schedule>,
     ) -> Option<entity_islands::Islands> {
@@ -1596,7 +1613,7 @@ impl World {
             let islands = (|| {
                 let mut passive_writes = Vec::new();
                 let observes_writes = entity_islands::plugins_observe_passive_block_writes(plugins);
-                for entity in entities_to_tick {
+                for entity in entities_to_tick.iter() {
                     if let Some(mob) = entity.get_mob()
                         && let Some(reach) = mob.passive_block_writes()
                     {
@@ -1623,6 +1640,16 @@ impl World {
                     })
                     .collect();
                 let mut reaches = entity_islands::resolve(reports, islands_config)?;
+                let ticking_entities: Vec<_> = tickable
+                    .iter()
+                    .map(|(index, _)| &entities_to_tick[*index])
+                    .collect();
+                entity_islands::include_vehicle_event_listeners(
+                    &mut reaches,
+                    ticking_entities.iter().map(|entity| entity.as_ref()),
+                    self,
+                    entities_to_tick,
+                )?;
                 entity_islands::prune_block_writes(
                     self,
                     &mut reaches,
@@ -1652,6 +1679,9 @@ impl World {
                     &player_bodies,
                     &passive_writes,
                 )?;
+                if entity_islands::boat_may_pick_up_ticking_mob(&ticking_entities, &nodes)? {
+                    return None;
+                }
                 // Start the largest islands first.
                 islands
                     .islands

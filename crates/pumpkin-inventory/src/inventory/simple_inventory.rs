@@ -90,6 +90,21 @@ impl Inventory for SimpleInventory {
         crate::update_locked_stack(&self.stacks, slot, update)
     }
 
+    fn update_pair(
+        &self,
+        first: usize,
+        second: usize,
+        update: &mut dyn FnMut(&mut ItemStack, &mut ItemStack) -> bool,
+    ) -> bool {
+        let mut items = self
+            .stacks
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        items
+            .get_disjoint_mut([first, second])
+            .is_ok_and(|[a, b]| update(a, b))
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }

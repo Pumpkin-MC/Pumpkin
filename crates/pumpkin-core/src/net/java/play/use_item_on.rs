@@ -1,11 +1,18 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::block::BlockPlaceContext;
+use crate::entity::player::advancement::predicate::CriterionConditions;
+use crate::item::items::firework_rocket::FireworkRocketItem;
 use crate::item::registry::{should_defer_use_on_stat, should_try_block_placement};
 use pumpkin_data::block_properties::BlockProperties;
 use pumpkin_inventory::Inventory;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::java::client::play::CSetPlayerInventory;
+use pumpkin_protocol::ser::NetworkReadExt;
+use pumpkin_util::text::color::NamedColor;
+use pumpkin_util::version::JavaMinecraftVersion;
+
+const BLOCK_HIT_DISTANCE_FROM_CENTER: f64 = 1.000_000_1;
 
 impl JavaClient {
     #[allow(clippy::too_many_lines)]
@@ -21,10 +28,9 @@ impl JavaClient {
         player.update_last_action_time();
         self.update_sequence(use_item_on.sequence.0);
 
+        let version = self.version.load();
         let position = use_item_on.position;
         let cursor_pos = use_item_on.cursor_pos;
-
-        let mut should_try_decrement = false;
 
         if !player.can_interact_with_block_at(&position, 1.0) {
             // TODO: maybe log?
@@ -39,8 +45,37 @@ impl JavaClient {
             return Err(BlockPlacingError::InvalidHand);
         };
 
-        let world = player.world();
-        if world.is_in_spawn_protection(player, &position) {
+        let mode = player.gamemode.load();
+        let was_spectator = mode == GameMode::Spectator;
+        let inventory = player.inventory();
+        let equipment_slot = crate::entity::hand_equipment_slot(hand);
+        let original_slot = inventory.equipment_slot_index(&equipment_slot);
+        let Some(slot_index) = original_slot else {
+            return Ok(());
+        };
+        let initial = inventory.get_slot(slot_index);
+        let item_id = initial.item.id;
+        let is_boat = server.item_registry.uses_boat_placement(item_id);
+        let minecart = server.item_registry.minecart_item(item_id);
+        let is_vehicle = !was_spectator && (is_boat || minecart.is_some());
+        let firework = |item_id| {
+            server
+                .item_registry
+                .get_pumpkin_item(item_id)
+                .is_some_and(|item| item.as_any().is::<FireworkRocketItem>())
+        };
+        let is_firework = firework(item_id);
+        if is_vehicle
+            && ![cursor_pos.x, cursor_pos.y, cursor_pos.z]
+                .into_iter()
+                .all(|offset| (f64::from(offset) - 0.5).abs() < BLOCK_HIT_DISTANCE_FROM_CENTER)
+        {
+            return Ok(());
+        }
+        let entity = &player.get_entity();
+        let world = entity.world.load_full();
+        // Vehicle placement checks the Java operator list below and again after callbacks.
+        if !is_vehicle && world.is_in_spawn_protection(player, &position) {
             player.send_system_message(&TextComponent::translate_cross(
                 pumpkin_data::translation::java::BUILD_SPAWN_PROTECTION,
                 pumpkin_data::translation::java::BUILD_SPAWN_PROTECTION,
@@ -50,47 +85,30 @@ impl JavaClient {
             resend_hand_slot(player, hand);
             return Ok(());
         }
-
-        if player.gamemode.load() == GameMode::Spectator {
-            let entity = &player.get_entity();
-            let world = entity.world.load_full();
-            let block = world.get_block(&position);
-
-            let event = PlayerInteractEvent::new(
+        let block = world.get_block(&position);
+        if is_vehicle && !world.is_in_height_limit(position.0.y) {
+            Self::send_vehicle_build_limit_feedback(
                 player,
-                InteractAction::RightClickBlock,
-                block,
-                Some(position),
-                Some(face),
-                hand,
+                &world,
+                position.0.y > world.get_top_y(),
             );
-
-            send_cancellable_blocking! {{
-                server;
-                event;
-                'cancelled: {
-                    resend_use_item_on(player, &world, position, face, hand);
-                    return Ok(());
-                }
-            }}
-
-            // event may move the player or change it
-            if !Arc::ptr_eq(&player.world(), &world) {
-                return Ok(());
-            }
-            let block = world.get_block(&position);
-            if let Some(factory) = server
-                .block_registry
-                .get_screen_handler_factory(block, player, &position, server, &world)
-            {
-                player.open_handled_screen(factory.as_ref(), Some(position));
-            }
             return Ok(());
         }
-
-        let entity = &player.get_entity();
-        let world = entity.world.load_full();
-        let block = world.get_block(&position);
+        if is_vehicle && !crate::net::vehicle_block_use_is_eligible(player, &world, &position) {
+            if crate::net::vehicle_spawn_is_protected(player, &world, &position) {
+                player.send_system_message_raw(
+                    &TextComponent::translate(
+                        translation::java::BUILD_SPAWN_PROTECTION,
+                        [TextComponent::text(position.to_string())],
+                    )
+                    .color_named(NamedColor::Red),
+                    true,
+                );
+            }
+            resend_slot(player, slot_index);
+            self.correct_block_use(player, &world, &position, face);
+            return Ok(());
+        }
 
         let event = PlayerInteractEvent::new(
             player,
@@ -105,145 +123,397 @@ impl JavaClient {
             server;
             event;
             'cancelled: {
-                resend_use_item_on(player, &world, position, face, hand);
+                if is_vehicle {
+                    self.correct_block_use(player, &world, &position, face);
+                    resend_slot(player, slot_index);
+                } else {
+                    resend_use_item_on(player, &world, position, face, hand);
+                }
                 return Ok(());
             }
         }}
 
-        // event may move the player or change the block and hand
-        if !Arc::ptr_eq(&player.world(), &world) {
+        if was_spectator {
+            if Arc::ptr_eq(&world, &player.world())
+                && player.gamemode.load() == mode
+                && world.get_block(&position) == block
+                && let Some(factory) = server
+                    .block_registry
+                    .get_screen_handler_factory(block, player, &position, server, &world)
+            {
+                player.open_handled_screen(factory.as_ref(), Some(position));
+            }
             return Ok(());
         }
 
-        let inventory = player.inventory();
-        let mut item = inventory.get_stack_in_hand(hand);
-        let defer_item_stat =
-            !item.is_empty() && should_defer_use_on_stat(world.get_block(&position));
-        // TODO: move the remaining blocks to their own use statistics before deferring all items.
-        if !defer_item_stat
-            && !item.is_empty()
+        // Ordinary clicks follow the hand and block after plugin callbacks.
+        // Vehicle and firework eligibility belongs to the original interaction.
+        let refresh = || {
+            if !Arc::ptr_eq(&world, &player.world()) || player.gamemode.load() != mode {
+                return None;
+            }
+            let slot = inventory.equipment_slot_index(&equipment_slot)?;
+            let stack = inventory.get_slot(slot);
+            let target = world.get_block(&position);
+            if is_vehicle || is_firework {
+                if slot != slot_index
+                    || stack.uid != initial.uid
+                    || !stack.are_equal(&initial)
+                    || target != block
+                {
+                    return None;
+                }
+            } else if server.item_registry.uses_boat_placement(stack.item.id)
+                || server.item_registry.minecart_item(stack.item.id).is_some()
+                || firework(stack.item.id)
+            {
+                return None;
+            }
+            Some((slot, stack, target))
+        };
+        let Some((mut slot_index, mut before, mut block)) = refresh() else {
+            if is_vehicle {
+                resend_slot(player, slot_index);
+                self.correct_block_use(player, &world, &position, face);
+            }
+            return Ok(());
+        };
+
+        if is_vehicle && !crate::net::vehicle_block_use_is_eligible(player, &world, &position) {
+            resend_slot(player, slot_index);
+            self.correct_block_use(player, &world, &position, face);
+            return Ok(());
+        }
+
+        let record_use = !is_vehicle
+            && !is_firework
+            && !before.is_empty()
             && server
                 .item_registry
-                .should_record_use_on(item.item, || world.get_block(&position))
-        {
-            crate::item::record_item_use(player, item.item);
+                .should_record_use_on(before.item, || block);
+        let mut defer_item_stat = record_use && should_defer_use_on_stat(before.item, block);
+        if record_use && !defer_item_stat {
+            crate::item::record_item_use(player, before.item);
+            let Some(refreshed) = refresh() else {
+                return Ok(());
+            };
+            // A statistic listener can select an egg. Its use is still pending
+            // even though the original item's statistic has already been awarded.
+            (slot_index, before, block) = refreshed;
+            defer_item_stat = pumpkin_data::entity::entity_from_egg(before.item.id).is_some();
         }
-        if !Arc::ptr_eq(&player.world(), &world) {
-            return Ok(());
-        }
-        // statistic event may change the block and hand stack
-        let block = world.get_block(&position);
-        item = inventory.get_stack_in_hand(hand);
-        let before = item.clone();
-        let held_item_empty = inventory.held_item().is_empty();
-        let off_hand_item_empty = inventory.off_hand_item().is_empty();
-
-        let equipment_slot = if matches!(hand, Hand::Right) {
-            EquipmentSlot::MAIN_HAND
-        } else {
-            EquipmentSlot::OFF_HAND
+        let original_slot = Some(slot_index);
+        let mut item = before.clone();
+        let source_is_current = || {
+            let current = inventory.get_slot(slot_index);
+            Arc::ptr_eq(&world, &player.world())
+                && player.gamemode.load() == mode
+                && inventory.equipment_slot_index(&equipment_slot) == original_slot
+                && current.uid == before.uid
+                && current.are_equal(&before)
         };
-
-        let slot_index = if matches!(hand, Hand::Right) {
-            inventory.get_selected_slot() as usize
-        } else {
-            PlayerInventory::OFF_HAND_SLOT
-        };
-
-        let sneaking = player.get_entity().is_sneaking();
-
-        // Code based on the java class ServerPlayerInteractionManager
-        if !(sneaking && (!held_item_empty || !off_hand_item_empty)) {
-            let result = Self::call_use_item_on(
+        let secondary_use = player.get_entity().is_sneaking()
+            && (!inventory.held_item().is_empty() || !inventory.off_hand_item().is_empty());
+        if !secondary_use {
+            let (result, used_item) = Self::call_use_item_on(
                 player,
                 &position,
                 &cursor_pos,
                 face,
                 &mut item,
                 &equipment_slot,
+                original_slot,
                 &world,
                 block,
                 server,
             );
             if result.consumes_action() {
-                // a block event may have moved the player; advancement reads the result
-                if Arc::ptr_eq(&player.world(), &world) {
+                let committed = player.commit_used_hand_stack(slot_index, &before, &item);
+                if (used_item || !is_vehicle) && Arc::ptr_eq(&player.world(), &world) {
                     let block = world.get_block(&position);
                     trigger_item_used_on_block_advancement(
-                        player, &world, &position, block, &before,
+                        player,
+                        &world,
+                        &position,
+                        block,
+                        &before,
+                        is_vehicle.then(|| world.get_block_state_id(&position)),
                     );
                 }
-                sync_used_hand_item(player, hand, slot_index, &before, &item);
+                if let Some(stack) = committed {
+                    publish_used_hand_item(player, hand, slot_index, &before, &stack);
+                }
 
-                if matches!(result, BlockActionResult::SuccessServer) {
+                if is_vehicle {
+                    Self::send_vehicle_block_use_feedback(
+                        version, player, &world, hand, &before, &result,
+                    );
+                    self.correct_block_use(player, &world, &position, face);
+                } else if matches!(result, BlockActionResult::SuccessServer) {
                     player.swing_hand(hand, true);
                 }
                 return Ok(());
             }
-            // a block event may have moved the player
-            if !Arc::ptr_eq(&player.world(), &world) {
-                return Ok(());
-            }
         }
 
-        if item.is_empty() {
-            // TODO item cool down
-            // If the hand is empty we stop here
+        if item.is_empty()
+            || !source_is_current()
+            || world.get_block(&position) != block
+            || (is_vehicle
+                && (!item.are_equal(&before)
+                    || !crate::net::vehicle_block_use_is_eligible(player, &world, &position)))
+        {
+            if is_vehicle {
+                resend_slot(player, slot_index);
+                self.correct_block_use(player, &world, &position, face);
+            }
             return Ok(());
         }
 
-        // TODO: reject unloaded target (get_block_state_id_if_loaded), teleport may unload it
-        // fresh block: event and block handlers may change it
-        let block = world.get_block(&position);
-        let item_result = server.item_registry.use_on_block_with_hand(
-            &mut item, player, position, face, cursor_pos, block, server, hand,
+        if is_boat {
+            // BoatItem.use runs on the separate air-use packet.
+            self.correct_block_use(player, &world, &position, face);
+            return Ok(());
+        }
+
+        if minecart.is_some() {
+            let placed_rail = crate::item::items::minecart::MinecartItem::place_from_slot(
+                &before, player, hand, slot_index, &world, position,
+            );
+            if let Some(rail_state) = placed_rail {
+                trigger_item_used_on_block_advancement(
+                    player,
+                    &world,
+                    &position,
+                    block,
+                    &before,
+                    Some(rail_state),
+                );
+                Self::send_vehicle_block_use_feedback(
+                    version,
+                    player,
+                    &world,
+                    hand,
+                    &before,
+                    &BlockActionResult::Success,
+                );
+            } else {
+                resend_slot(player, slot_index);
+            }
+            self.correct_block_use(player, &world, &position, face);
+            return Ok(());
+        }
+
+        if is_firework {
+            let hit = BlockHitResult {
+                face: &face,
+                cursor_pos: &cursor_pos,
+            };
+            let result = FireworkRocketItem::use_from_slot(
+                &before,
+                slot_index,
+                player,
+                &world,
+                position,
+                &hit,
+                || source_is_current() && world.get_block(&position) == block,
+            );
+            if result.consumes_action() && Arc::ptr_eq(&player.world(), &world) {
+                let block = world.get_block(&position);
+                trigger_item_used_on_block_advancement(
+                    player, &world, &position, block, &before, None,
+                );
+            }
+            return Ok(());
+        }
+
+        let item_result = server.item_registry.use_on_block_from_slot(
+            &mut item,
+            player,
+            position,
+            face,
+            cursor_pos,
+            block,
+            server,
+            Some((hand, slot_index)),
         );
 
-        // use_on_block may have moved the player, skip placement and old-world reads
-        let still_in_world = Arc::ptr_eq(&player.world(), &world);
-
-        if still_in_world && should_try_block_placement(&item_result) {
-            // Check if the item is a block, because not every item can be placed :D
-            let item_id = item.item.id;
-            if let Some(block) = Block::from_item_id(item_id) {
-                let place_context = BlockPlaceContext {
-                    clicked_pos: position,
-                    clicked_face: face,
-                    cursor_pos,
-                };
-                should_try_decrement =
-                    Self::run_is_block_place(player, block, server, &place_context, &item, hand)?;
+        if should_try_block_placement(&item_result)
+            && source_is_current()
+            && let Some(placed_block) = Block::from_item_id(item.item.id)
+        {
+            let mut remainder = item.clone();
+            if mode != GameMode::Creative {
+                remainder.decrement(1);
             }
-        }
-
-        if should_try_decrement {
-            // TODO: Config
-            // Decrease block count
-            if player.gamemode.load() != GameMode::Creative {
-                item.decrement(1);
+            let changed = !remainder.are_equal(&before);
+            if let Some(target) = Self::place_block(
+                player,
+                placed_block,
+                server,
+                use_item_on,
+                face,
+                &before,
+                || {
+                    source_is_current()
+                        && (!changed
+                            || inventory.replace_slot_if_same(
+                                slot_index,
+                                &before,
+                                remainder.clone(),
+                            ))
+                },
+            )? {
+                if defer_item_stat {
+                    crate::item::record_item_use(player, before.item);
+                }
+                // Placement callbacks and neighbor updates can replace the placed state.
+                self.send_block_correction(player, &world, target);
+                if changed {
+                    if Arc::ptr_eq(&player.world(), &world) {
+                        let block = world.get_block(&position);
+                        trigger_item_used_on_block_advancement(
+                            player, &world, &position, block, &before, None,
+                        );
+                    }
+                    publish_used_hand_item(player, hand, slot_index, &before, &remainder);
+                }
+                return Ok(());
             }
+            self.correct_block_use(player, &world, &position, face);
+            resend_slot(player, slot_index);
         }
 
-        if defer_item_stat && (should_try_decrement || item_result.consumes_action()) {
-            crate::item::record_item_use(player, before.item);
-        }
-
-        // placement events may also have moved the player
+        let committed = player.commit_used_hand_stack(slot_index, &before, &item);
         if Arc::ptr_eq(&player.world(), &world)
             && (item_result.consumes_action() || !item.are_equal(&before))
         {
-            // fresh block: advancement reads the result
             let block = world.get_block(&position);
-            trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
+            trigger_item_used_on_block_advancement(player, &world, &position, block, &before, None);
         }
 
+        if defer_item_stat && item_result.consumes_action() {
+            crate::item::record_item_use(player, before.item);
+        }
         if matches!(item_result, BlockActionResult::SuccessServer) {
             player.swing_hand(hand, true);
         }
 
-        sync_used_hand_item(player, hand, slot_index, &before, &item);
-
+        if let Some(stack) = committed {
+            publish_used_hand_item(player, hand, slot_index, &before, &stack);
+        }
         Ok(())
+    }
+
+    fn send_vehicle_build_limit_feedback(player: &Player, world: &World, too_high: bool) {
+        let (key, limit) = if too_high {
+            (translation::java::BUILD_TOOHIGH, world.get_top_y())
+        } else {
+            (translation::java::BUILD_TOOLOW, world.get_bottom_y())
+        };
+        player.send_system_message_raw(
+            &TextComponent::translate(key, [TextComponent::text(limit.to_string())])
+                .color_named(NamedColor::Red),
+            true,
+        );
+    }
+
+    fn send_vehicle_block_use_feedback(
+        version: JavaMinecraftVersion,
+        player: &Player,
+        world: &Arc<World>,
+        hand: Hand,
+        item: &ItemStack,
+        result: &BlockActionResult,
+    ) {
+        let include_placer = matches!(result, BlockActionResult::SuccessServer);
+        if version < JavaMinecraftVersion::V_26_3 {
+            if include_placer && Arc::ptr_eq(world, &player.world()) {
+                player.swing_hand(hand, true);
+            }
+            return;
+        }
+        if !matches!(
+            result,
+            BlockActionResult::Success | BlockActionResult::SuccessServer
+        ) {
+            return;
+        }
+
+        // Java 26.3 processes the accepted result in both block-feedback branches.
+        for _ in 0..2 {
+            if !Arc::ptr_eq(world, &player.world()) {
+                break;
+            }
+            player.swing_after_vehicle_interaction(hand, item, include_placer, world);
+        }
+    }
+
+    fn correct_block_use(
+        &self,
+        player: &Arc<Player>,
+        world: &Arc<World>,
+        position: &BlockPos,
+        face: BlockDirection,
+    ) {
+        for target in [*position, position.offset(face.to_offset())] {
+            self.send_block_correction(player, world, target);
+        }
+    }
+
+    fn send_block_correction(&self, player: &Arc<Player>, world: &Arc<World>, target: BlockPos) {
+        if !Arc::ptr_eq(world, &player.world()) {
+            return;
+        }
+        let state = world.get_block_state_id(&target);
+        let Ok(data) = self.serialize_packet(&CBlockUpdate::new(
+            target,
+            VarInt(i32::from(state.as_u16())),
+        )) else {
+            return;
+        };
+        let Some(observe) = self.outgoing_transform(true) else {
+            self.try_enqueue_packet_data(data);
+            return;
+        };
+        let version = self.version.load();
+        let player = player.clone();
+        let world = world.clone();
+        let transform: crate::net::java::Transform = Box::new(move |data| {
+            Box::pin(async move {
+                let mut frames = observe(data).await;
+                let still_here = || Arc::ptr_eq(&world, &player.world());
+                let updated = world.get_block_state_id(&target);
+                if !still_here() || updated != state {
+                    frames.packet = None;
+                    frames
+                        .extras
+                        .retain(|extra| !matches_block_update(extra, version, target));
+                    // Re-observe the changed state once on the same writer turn so a
+                    // legacy translator can map it before the acknowledgement.
+                    if still_here()
+                        && let Some(client) = player.client.java()
+                        && let Ok(fresh) = client.serialize_packet(&CBlockUpdate::new(
+                            target,
+                            VarInt(i32::from(updated.as_u16())),
+                        ))
+                        && let Some(retry) = client.outgoing_transform(true)
+                    {
+                        let mut replacement = retry(fresh).await;
+                        if !still_here() || world.get_block_state_id(&target) != updated {
+                            replacement.packet = None;
+                            replacement
+                                .extras
+                                .retain(|extra| !matches_block_update(extra, version, target));
+                        }
+                        frames.extras.extend(replacement.packet);
+                        frames.extras.extend(replacement.extras);
+                    }
+                }
+                frames
+            })
+        });
+        self.try_enqueue_with_projection(data, Some(transform), |_| {});
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -254,35 +524,36 @@ impl JavaClient {
         face: BlockDirection,
         held_item: &mut ItemStack,
         equipment_slot: &EquipmentSlot,
+        vehicle_slot: Option<usize>,
         world: &Arc<World>,
         block: &Block,
         server: &Arc<Server>,
-    ) -> BlockActionResult {
-        let result = server.block_registry.use_with_item(
-            block,
-            player,
-            position,
-            &BlockHitResult {
-                face: &face,
-                cursor_pos,
+    ) -> (BlockActionResult, bool) {
+        let result = server.block_registry.use_with_item_from_slot(
+            crate::block::UseWithItemArgs {
+                server,
+                world,
+                block,
+                position,
+                player,
+                hit: &BlockHitResult {
+                    face: &face,
+                    cursor_pos,
+                },
+                item_stack: held_item,
+                equipment_slot,
             },
-            held_item,
-            equipment_slot,
-            server,
-            world,
+            vehicle_slot,
         );
 
         if result.consumes_action() {
-            return result;
+            return (result, true);
         }
 
-        if matches!(result, BlockActionResult::PassToDefaultBlockAction)
+        if Arc::ptr_eq(&player.world(), world)
+            && matches!(result, BlockActionResult::PassToDefaultBlockAction)
             && equipment_slot == &EquipmentSlot::MAIN_HAND
         {
-            // use_with_item may have moved the player; skip default action in the old world
-            if !Arc::ptr_eq(&player.world(), world) {
-                return BlockActionResult::Pass;
-            }
             let result = server.block_registry.on_use(
                 block,
                 player,
@@ -296,43 +567,36 @@ impl JavaClient {
             );
 
             if result.consumes_action() {
-                return result;
+                return (result, false);
             }
         }
 
-        BlockActionResult::Pass
+        (BlockActionResult::Pass, false)
     }
 
-    fn run_is_block_place(
+    fn place_block(
         player: &Arc<Player>,
         block: &'static Block,
         server: &Arc<Server>,
-        place_context: &BlockPlaceContext,
-        held_stack: &ItemStack,
-        hand: Hand,
-    ) -> Result<bool, BlockPlacingError> {
-        let placement_world = player.world();
-        match server
-            .block_registry
-            .place_block(player, block, server, place_context, held_stack)
-        {
-            Ok(Some((final_block_pos, new_state))) => {
-                player.try_send_client_packet(&CBlockUpdate::new(
-                    final_block_pos,
-                    VarInt(i32::from(new_state.as_u16())),
-                ));
-                Ok(true)
-            }
-            Ok(None) => {
-                resend_use_item_on(
-                    player,
-                    &placement_world,
-                    place_context.clicked_pos,
-                    place_context.clicked_face,
-                    hand,
-                );
-                Ok(false)
-            }
+        use_item_on: &SUseItemOn,
+        face: BlockDirection,
+        source_stack: &ItemStack,
+        commit_item: impl Fn() -> bool,
+    ) -> Result<Option<BlockPos>, BlockPlacingError> {
+        match server.block_registry.place_block_with_validated_commit(
+            player,
+            block,
+            server,
+            &BlockPlaceContext {
+                clicked_pos: use_item_on.position,
+                clicked_face: face,
+                cursor_pos: use_item_on.cursor_pos,
+            },
+            source_stack,
+            || true,
+            commit_item,
+        ) {
+            Ok(placement) => Ok(placement.map(|(position, _)| position)),
             Err(crate::block::registry::BlockPlacingError::InvalidGamemode) => {
                 Err(BlockPlacingError::InvalidGamemode)
             }
@@ -365,10 +629,48 @@ fn resend_hand_slot(player: &Player, hand: Hand) {
     } else {
         PlayerInventory::OFF_HAND_SLOT
     };
+    resend_slot(player, slot_index);
+}
+
+// A callback can select another hotbar slot after the client predicted the debit.
+fn resend_slot(player: &Player, slot_index: usize) {
     player.try_send_slot_set_packet(&CSetPlayerInventory::new(
         (slot_index as i32).into(),
-        &ItemStackSerializer::from(inventory.get_stack(slot_index)),
+        &ItemStackSerializer::from(player.inventory().get_stack(slot_index)),
     ));
+}
+
+fn matches_block_update(
+    mut payload: &[u8],
+    version: JavaMinecraftVersion,
+    target: BlockPos,
+) -> bool {
+    // Historical Java play-state block_update registrations, at the observer's wire version.
+    let packet_id = match version.protocol_version() {
+        4 | 5 | 47 => 35,
+        107..=498 | 735..=754 => 11,
+        573..=578 | 755..=758 => 12,
+        759..=761 | 764..=769 => 9,
+        762 | 763 => 10,
+        770..=777 => 8,
+        778 | 779 => pumpkin_data::packet::clientbound::play::BLOCK_UPDATE.0,
+        _ => return false,
+    };
+    if !payload.get_var_int().is_ok_and(|id| id.0 == packet_id) {
+        return false;
+    }
+    if version < JavaMinecraftVersion::V_1_8 {
+        return payload.get_i32_be().is_ok_and(|x| x == target.0.x)
+            && payload.get_u8().is_ok_and(|y| i32::from(y) == target.0.y)
+            && payload.get_i32_be().is_ok_and(|z| z == target.0.z)
+            && payload.get_var_int().is_ok()
+            && payload.len() == 1;
+    }
+    payload
+        .get_block_pos(&version)
+        .is_ok_and(|pos| pos == target)
+        && payload.get_var_int().is_ok()
+        && payload.is_empty()
 }
 
 fn trigger_item_used_on_block_advancement(
@@ -377,7 +679,38 @@ fn trigger_item_used_on_block_advancement(
     position: &BlockPos,
     block: &Block,
     used_item: &ItemStack,
+    vehicle_state: Option<pumpkin_data::BlockStateId>,
 ) {
+    let is_smokey = crate::block::blocks::campfire::CampfireBlock::is_smokey_pos(world, position);
+    let biome = world.get_biome(position).registry_id;
+    if let Some(state_id) = vehicle_state {
+        let clicked_block = Block::from_state_id(state_id);
+        let block_id = format!("minecraft:{}", clicked_block.name);
+        player.trigger_criterion_event(
+            "minecraft:item_used_on_block",
+            |condition| match condition {
+                CriterionConditions::ItemUsedOnBlock(predicate) => {
+                    let state = predicate.state_key.as_deref().and_then(|key| {
+                        clicked_block
+                            .property_values(state_id)
+                            .find(|property| property.key().to_str() == key)
+                            .map(|property| (key, property.value_str()))
+                    });
+                    predicate.matches(
+                        &block_id,
+                        used_item.item.registry_key,
+                        state,
+                        Some(is_smokey),
+                        Some(biome),
+                    )
+                }
+                CriterionConditions::Custom { .. } => true,
+                _ => false,
+            },
+        );
+        return;
+    }
+
     let state = pumpkin_data::block_properties::CopperBulbLikeProperties::handles_block_id(
         block.id,
     )
@@ -387,37 +720,28 @@ fn trigger_item_used_on_block_advancement(
         );
         ("lit".to_string(), props.r#lit.to_string())
     });
-    let is_smokey = crate::block::blocks::campfire::CampfireBlock::is_smokey_pos(world, position);
-    let biome = Some(world.get_biome(position).registry_id.to_string());
-
     player.trigger_advancement(
         crate::entity::player::advancement::trigger::AdvancementTrigger::ItemUsedOnBlock {
             block_id: format!("minecraft:{}", block.name),
             item_id: used_item.item.registry_key.to_string(),
             state,
             smokey: Some(is_smokey),
-            biome,
+            biome: Some(biome.to_string()),
         },
     );
 }
 
-fn sync_used_hand_item(
+fn publish_used_hand_item(
     player: &Player,
     hand: Hand,
     slot_index: usize,
     before: &ItemStack,
     after: &ItemStack,
 ) {
-    let inventory = player.inventory();
-    let Some(stack) = Player::used_hand_stack(&inventory.get_stack(slot_index), before, after)
-    else {
-        return;
-    };
-
     // Broadcast the break entity status before the slot sync; the client
     // needs the old item texture in the slot for break particles.
     // A transferred tool keeps its item ID at count zero. Durability breakage clears it.
-    if before.is_damageable() && stack.is_empty() && after.item == &Item::AIR {
+    if before.is_damageable() && after.is_empty() && after.item == &Item::AIR {
         let slot = if matches!(hand, Hand::Right) {
             &EquipmentSlot::MAIN_HAND
         } else {
@@ -431,17 +755,332 @@ fn sync_used_hand_item(
         );
     }
 
-    // the Broken statistic event may change the slot
-    let Some(stack) = Player::used_hand_stack(&inventory.get_stack(slot_index), before, after)
-    else {
-        return;
-    };
-    inventory.set_stack(slot_index, stack.clone());
-    player.sync_hand_slot(slot_index, stack);
+    player.sync_hand_slot(slot_index, player.inventory().get_slot(slot_index));
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use pumpkin_data::{
+        Advancement, Block, BlockDirection,
+        block_properties::{AttachFace, LeverLikeProperties},
+        item::Item,
+        item_stack::ItemStack,
+    };
+    use pumpkin_protocol::{VarInt, java::server::play::SUseItemOn};
+    use pumpkin_util::{
+        GameMode,
+        math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
+    };
+    use pumpkin_world::chunk::ChunkData;
+
+    use crate::{
+        block::entities::decorated_pot::DecoratedPotBlockEntity,
+        entity::{
+            EntityBase,
+            player::advancement::{
+                ActiveCriterionListener,
+                predicate::{CriterionConditions, ItemUsedOnBlockPredicate},
+            },
+        },
+        world::vehicle_tests::{TestResult, java_rider, vehicle_world},
+    };
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rejected_pot_insert_leaves_simulated_hand_intact() -> TestResult {
+        use pumpkin_data::data_component_impl::{EquipmentSlot, MaxStackSizeImpl};
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let (player, _peer) = java_rider(&server, &world, "Pot")?;
+        let position = BlockPos::new(8, 64, 8);
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(8, 64, 8, Block::DECORATED_POT.default_state.id);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+        let pot = Arc::new(DecoratedPotBlockEntity::new(position));
+        world.add_block_entity(pot.clone());
+        // Force rejection under the storage lock after the empty-pot preflight.
+        let mut held = ItemStack::new(1, &Item::APPLE);
+        held.set_data_component(MaxStackSizeImpl { size: 0 });
+        super::JavaClient::call_use_item_on(
+            &player,
+            &position,
+            &Vector3::new(0.5, 0.5, 0.5),
+            BlockDirection::Up,
+            &mut held,
+            &EquipmentSlot::MAIN_HAND,
+            None,
+            &world,
+            &Block::DECORATED_POT,
+            &server,
+        );
+        assert_eq!(held.item_count, 1);
+        assert!(pot.get_item().is_none());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bookshelf_debits_before_the_statistic_callback() -> TestResult {
+        use crate::{
+            block::entities::chiseled_bookshelf::ChiseledBookshelfBlockEntity,
+            plugin::{
+                BoxFuture, EventRwHandler,
+                api::events::{
+                    EventPriority,
+                    player::player_statistic_increment::PlayerStatisticIncrementEvent,
+                },
+            },
+            server::Server,
+        };
+        use pumpkin_data::data_component_impl::EquipmentSlot;
+        use pumpkin_inventory::Inventory;
+        struct ReplaceHand(std::sync::atomic::AtomicBool);
+        impl EventRwHandler<PlayerStatisticIncrementEvent> for ReplaceHand {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PlayerStatisticIncrementEvent,
+            ) -> BoxFuture<'a, ()> {
+                let inventory = event.player.inventory();
+                self.0.store(
+                    inventory.held_item().is_empty(),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                inventory.set_held_item(ItemStack::new(1, &Item::APPLE));
+                Box::pin(std::future::ready(()))
+            }
+        }
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let (player, _peer) = java_rider(&server, &world, "Reader")?;
+        let position = BlockPos::new(8, 64, 8);
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(8, 64, 8, Block::CHISELED_BOOKSHELF.default_state.id);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+        let shelf = Arc::new(ChiseledBookshelfBlockEntity::new(position));
+        world.add_block_entity(shelf.clone());
+        let observer = Arc::new(ReplaceHand(false.into()));
+        server
+            .plugin_manager
+            .register_blocking(observer.clone(), EventPriority::Normal, None);
+        let inventory = player.inventory();
+        inventory.set_held_item(ItemStack::new(1, &Item::BOOK));
+        let mut held = inventory.held_item();
+        super::JavaClient::call_use_item_on(
+            &player,
+            &position,
+            &Vector3::new(0.9, 0.8, 0.0),
+            BlockDirection::North,
+            &mut held,
+            &EquipmentSlot::MAIN_HAND,
+            Some(0),
+            &world,
+            &Block::CHISELED_BOOKSHELF,
+            &server,
+        );
+        assert_eq!(shelf.get_stack(0).item, &Item::BOOK);
+        assert!(observer.0.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(inventory.held_item().item, &Item::APPLE);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn block_correction_matches_current_wire_position() {
+        use pumpkin_protocol::ser::NetworkWriteExt;
+        use pumpkin_util::version::JavaMinecraftVersion;
+        let version = JavaMinecraftVersion::V_26_4_1;
+        let target = BlockPos::new(-8, 64, 12);
+        let mut frame = Vec::new();
+        frame
+            .write_var_int(&VarInt(
+                pumpkin_data::packet::clientbound::play::BLOCK_UPDATE.0,
+            ))
+            .unwrap();
+        frame.write_block_pos(&target, &version).unwrap();
+        frame.write_var_int(&VarInt(1)).unwrap();
+        assert!(super::matches_block_update(&frame, version, target));
+        assert!(!super::matches_block_update(
+            &frame,
+            version,
+            BlockPos::new(-7, 64, 12)
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn anchor_debits_before_advancement_completion() -> TestResult {
+        use crate::{
+            plugin::{
+                BoxFuture, EventPriority, EventRwHandler,
+                api::events::player::player_advancement_done::PlayerAdvancementDoneEvent,
+            },
+            server::Server,
+        };
+        use pumpkin_data::block_properties::RespawnAnchorLikeProperties;
+        struct ReplaceHand(std::sync::atomic::AtomicU8);
+        impl EventRwHandler<PlayerAdvancementDoneEvent> for ReplaceHand {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PlayerAdvancementDoneEvent,
+            ) -> BoxFuture<'a, ()> {
+                let inventory = event.player.inventory();
+                let held = inventory.held_item();
+                self.0
+                    .store(held.item_count, std::sync::atomic::Ordering::Relaxed);
+                inventory.set_held_item(held.copy_with_count(held.item_count));
+                Box::pin(std::future::ready(()))
+            }
+        }
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let (player, _peer) = java_rider(&server, &world, "Anchor")?;
+        player.get_entity().set_pos(Vector3::new(8.5, 64.0, 7.5));
+        let position = BlockPos::new(8, 64, 8);
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(8, 64, 8, Block::RESPAWN_ANCHOR.default_state.id);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+        let advancement = Advancement::ADVENTURE_USE_LODESTONE;
+        {
+            let mut advancements = player
+                .advancements
+                .lock()
+                .map_err(|_| "Advancement lock poisoned")?;
+            advancements.set_player(&player);
+            advancements.active_listeners.insert(
+                "minecraft:item_used_on_block",
+                vec![ActiveCriterionListener {
+                    advancement,
+                    criterion: "use_lodestone",
+                    conditions: Arc::new(CriterionConditions::ItemUsedOnBlock(
+                        ItemUsedOnBlockPredicate::from_value(&serde_json::Value::Null),
+                    )),
+                }],
+            )
+        };
+
+        let observer = Arc::new(ReplaceHand(0.into()));
+        server
+            .plugin_manager
+            .register_blocking(observer.clone(), EventPriority::Normal, None);
+        let stack = ItemStack::new(2, &Item::GLOWSTONE);
+        player.inventory().set_held_item(stack.clone());
+        player
+            .client
+            .java()
+            .ok_or("Java client")?
+            .handle_use_item_on(
+                &player,
+                &SUseItemOn {
+                    hand: VarInt(0),
+                    position,
+                    face: VarInt(i32::from(BlockDirection::Up.to_index())),
+                    cursor_pos: Vector3::new(0.5, 0.5, 0.5),
+                    inside_block: false,
+                    is_against_world_border: false,
+                    sequence: VarInt(1),
+                },
+                &server,
+            )
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(
+            RespawnAnchorLikeProperties::from_state_id(world.get_block_state_id(&position)).charges,
+            1
+        );
+        assert!(player.has_advancement(advancement));
+        assert_eq!(observer.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_ne!(player.inventory().held_item().uid, stack.uid);
+        assert_eq!(player.inventory().held_item().item_count, 1);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn creative_boat_awards_advancement_only_for_item_use() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&directory).await?;
+        let (player, _peer) = java_rider(&server, &world, "Notch")?;
+        let client = player.client.java().ok_or("Missing Java client")?;
+        player.gamemode.store(GameMode::Creative);
+        player.get_entity().set_pos(Vector3::new(8.5, 64.0, 7.5));
+
+        let chunk = ChunkData::empty_sync(0, 0);
+        let lever_position = BlockPos::new(8, 64, 8);
+        let pot_position = BlockPos::new(9, 64, 8);
+        let mut lever = LeverLikeProperties::default(&Block::LEVER);
+        lever.face = AttachFace::Floor;
+        lever.powered = false;
+        let lever_state = lever.to_state_id(&Block::LEVER);
+        chunk.set_block_absolute_y(8, 63, 8, Block::STONE.default_state.id);
+        chunk.set_block_absolute_y(8, 64, 8, lever_state);
+        chunk.set_block_absolute_y(9, 64, 8, Block::DECORATED_POT.default_state.id);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+        let pot = Arc::new(DecoratedPotBlockEntity::new(pot_position));
+        world.add_block_entity(pot.clone());
+
+        let advancement = Advancement::ADVENTURE_USE_LODESTONE;
+        {
+            let mut advancements = player
+                .advancements
+                .lock()
+                .map_err(|_| "Advancement lock poisoned")?;
+            advancements.set_player(&player);
+            // Listen for every item-on-block event so the lever would award this criterion too.
+            advancements.active_listeners.insert(
+                "minecraft:item_used_on_block",
+                vec![ActiveCriterionListener {
+                    advancement,
+                    criterion: "use_lodestone",
+                    conditions: Arc::new(CriterionConditions::ItemUsedOnBlock(
+                        ItemUsedOnBlockPredicate::from_value(&serde_json::Value::Null),
+                    )),
+                }],
+            )
+        };
+
+        let boat = ItemStack::new(1, &Item::OAK_BOAT);
+        player.inventory().set_held_item(boat.clone());
+        let interact = |position, sequence| {
+            client
+                .handle_use_item_on(
+                    &player,
+                    &SUseItemOn {
+                        hand: VarInt(0),
+                        position,
+                        face: VarInt(i32::from(BlockDirection::Up.to_index())),
+                        cursor_pos: Vector3::new(0.5, 0.5, 0.5),
+                        inside_block: false,
+                        is_against_world_border: false,
+                        sequence: VarInt(sequence),
+                    },
+                    &server,
+                )
+                .map_err(|error| format!("Block interaction failed: {error:?}"))?;
+            let held = player.inventory().held_item();
+            assert_eq!(held.uid, boat.uid);
+            assert!(held.are_equal(&boat));
+            Ok::<_, Box<dyn std::error::Error>>(())
+        };
+
+        assert!(!player.has_advancement(advancement));
+        interact(lever_position, 1)?;
+        assert!(
+            LeverLikeProperties::from_state_id(world.get_block_state_id(&lever_position)).powered
+        );
+        assert!(!player.has_advancement(advancement));
+
+        assert!(pot.get_item().is_none());
+        interact(pot_position, 2)?;
+        assert!(pot.get_item().is_some_and(|item| item.are_equal(&boat)));
+        assert!(player.has_advancement(advancement));
+        world.level.shutdown().await;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod interaction_tests {
     use super::*;
     use crate::entity::ai::test_support;
     use crate::plugin::block::block_place::BlockPlaceEvent;
@@ -453,6 +1092,7 @@ mod tests {
         packet::CURRENT_MC_VERSION,
         packet::clientbound::play::{BLOCK_UPDATE, SET_PLAYER_INVENTORY},
     };
+    use pumpkin_inventory::Inventory;
     use pumpkin_protocol::{
         codec::var_int::VarInt, java::client::play::CKeepAlive,
         java::packet_decoder::TCPNetworkDecoder, ser::NetworkReadExt,
@@ -468,11 +1108,19 @@ mod tests {
             _: &'a Arc<Server>,
             event: &'a mut PlayerInteractEvent,
         ) -> BoxFuture<'a, ()> {
-            Box::pin(async move { event.cancelled = self.0.load(Ordering::Relaxed) })
+            Box::pin(async move {
+                event.cancelled = self.0.load(Ordering::Relaxed);
+                if !event.cancelled && matches!(event.hand, Hand::Right) {
+                    event
+                        .player
+                        .inventory()
+                        .set_stack(0, ItemStack::new(3, &Item::DIRT));
+                }
+            })
         }
     }
 
-    struct CancelPlace(AtomicBool, AtomicUsize);
+    struct CancelPlace(AtomicBool, AtomicUsize, AtomicBool);
     impl EventRwHandler<BlockPlaceEvent> for CancelPlace {
         fn handle<'a>(
             &'a self,
@@ -481,6 +1129,9 @@ mod tests {
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
                 self.1.fetch_add(1, Ordering::Relaxed);
+                if self.2.load(Ordering::Relaxed) {
+                    event.player.inventory().set_selected_slot(1);
+                }
                 event.cancelled = self.0.load(Ordering::Relaxed);
             })
         }
@@ -975,7 +1626,10 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[expect(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Check the cancelled click, inventory and both block corrections on the same stream"
+    )]
     async fn cancelled_placement_resends_blocks_and_hand_slot()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
@@ -983,7 +1637,11 @@ mod tests {
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (player, peer) = test_support::java_sound_recipient(&server, &world, "Builder")?;
         let cancel_interact = Arc::new(CancelInteract(AtomicBool::new(false)));
-        let cancel_place = Arc::new(CancelPlace(AtomicBool::new(false), AtomicUsize::new(0)));
+        let cancel_place = Arc::new(CancelPlace(
+            AtomicBool::new(false),
+            AtomicUsize::new(0),
+            AtomicBool::new(false),
+        ));
         server.plugin_manager.register_blocking(
             cancel_interact.clone(),
             EventPriority::Normal,
@@ -1038,17 +1696,18 @@ mod tests {
             sequence: VarInt(1),
         };
 
-        for (marker, cancel, switches_world, hand, slot, count) in [
-            (1, &cancel_interact.0, false, 0, 0, 8),
+        for (marker, cancel, switches_world, hand, slot, expected) in [
+            (1, &cancel_interact.0, false, 0, 0, (&Item::STONE, 8)),
             (
                 2,
                 &cancel_place.0,
                 false,
                 1,
                 PlayerInventory::OFF_HAND_SLOT,
-                5,
+                (&Item::STONE, 5),
             ),
-            (3, &switch_world.0, true, 0, 0, 8),
+            (3, &switch_world.0, true, 0, 0, (&Item::DIRT, 3)),
+            (4, &cancel_place.2, false, 0, 0, (&Item::DIRT, 3)),
         ] {
             packet.hand = VarInt(hand);
             cancel.store(true, Ordering::Relaxed);
@@ -1063,6 +1722,15 @@ mod tests {
 
             client.handle_use_item_on(&player, &packet, &server)?;
 
+            if marker == 1 {
+                assert_eq!(
+                    player.get_stat(
+                        pumpkin_data::statistic::StatisticCategory::Used,
+                        i32::from(Item::STONE.id)
+                    ),
+                    0
+                );
+            }
             assert!(client.try_send_packet(&CKeepAlive::new(marker + 10)));
             let answer = test_support::read_java_packets_through_marker(
                 &mut decoder,
@@ -1080,7 +1748,7 @@ mod tests {
             let stack =
                 ItemStackSerializer::read_with_version(&mut slot_update, &CURRENT_MC_VERSION)?
                     .to_stack();
-            assert_eq!((stack.item, stack.item_count), (&Item::STONE, count));
+            assert_eq!((stack.item, stack.item_count), expected);
             let resent: Vec<BlockPos> = answer
                 .iter()
                 .filter(|p| p.id == BLOCK_UPDATE.0)
@@ -1104,7 +1772,9 @@ mod tests {
             }
             cancel.store(false, Ordering::Relaxed);
         }
-        assert_eq!(cancel_place.1.load(Ordering::Relaxed), 2);
+        assert_eq!(player.inventory().get_stack(0).item.id, Item::DIRT.id);
+        assert_eq!(cancel_place.1.load(Ordering::Relaxed), 3);
+        assert_eq!(player.inventory().get_selected_slot(), 1);
         assert_eq!(world.get_block(&neighbour), &Block::AIR);
         server.shutdown().await;
         Ok(())

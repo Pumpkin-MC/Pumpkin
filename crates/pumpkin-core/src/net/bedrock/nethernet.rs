@@ -14,6 +14,33 @@ pub(crate) use session::MAX_FRAME_SIZE;
 pub use session::NetherNetSession;
 
 #[cfg(test)]
+pub(super) async fn test_session(
+    address: std::net::SocketAddr,
+) -> Result<std::sync::Arc<NetherNetSession>, webrtc::error::Error> {
+    use std::sync::Arc;
+    use webrtc::peer_connection::{PeerConnectionBuilder, PeerConnectionEventHandler};
+
+    struct QueueTestHandler;
+    #[async_trait::async_trait]
+    impl PeerConnectionEventHandler for QueueTestHandler {}
+
+    let peer = Box::pin(
+        PeerConnectionBuilder::new()
+            .with_udp_addrs(vec![address])
+            .with_handler(Arc::new(QueueTestHandler))
+            .build(),
+    )
+    .await?;
+    let (incoming, _) = tokio::sync::mpsc::channel(1);
+    Ok(Arc::new(NetherNetSession::new(
+        Arc::new(peer),
+        None,
+        address,
+        incoming,
+    )))
+}
+
+#[cfg(test)]
 pub(crate) use scoreboard_tests::test_client;
 
 #[cfg(test)]
@@ -521,4 +548,26 @@ mod scoreboard_tests {
         client.clear_player();
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn rejected_login_closes_primary_transport_after_try_kick()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let (server, world) = crate::world::vehicle_tests::vehicle_world(&directory).await?;
+    let client = test_client(&server).await?;
+    client
+        .be_clients
+        .lock()
+        .await
+        .insert(client.address, client.clone());
+    client.try_kick(
+        crate::net::DisconnectReason::Kicked,
+        "Failed to load player".into(),
+    );
+    client.close().await;
+    assert!(client.session.is_closed());
+    assert!(!client.be_clients.lock().await.contains_key(&client.address));
+    world.level.shutdown().await;
+    Ok(())
 }

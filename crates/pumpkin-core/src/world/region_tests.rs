@@ -1653,7 +1653,11 @@ async fn a_spawn_during_a_recount_counts_once_towards_the_cap()
             .load()
             .can_spawn_for_category_global(category)
     );
-    world.remove_entity(cow.as_ref());
+    // A removal callback can leave the claimed entity in the roster for another recount.
+    let reason = super::RemovalReason::Discarded;
+    assert!(world.claim_removal(cow.as_ref(), reason));
+    world.refresh_spawn_state(|| SpawnState::new(chunks, &world.entities, &world));
+    world.finish_removal(cow.as_ref(), reason);
     assert!(
         world
             .spawn_state
@@ -1708,7 +1712,7 @@ async fn a_recount_during_registration_counts_the_entity_before_publication()
         Entity::new(world.clone(), Vector3::new(8., 64., 8.), &EntityType::COW),
         AtomicBool::new(false),
     ));
-    world.register_entity(&entity, None);
+    assert!(world.register_entity(&entity, None));
     let category = EntityType::COW.category;
     assert!(
         !world

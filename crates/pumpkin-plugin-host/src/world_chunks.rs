@@ -527,7 +527,7 @@ impl WorldBorderHandle {
             .worldborder
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .new_diameter
+            .current_diameter()
     }
 
     /// Gets the current diameter of the border (alias for get-diameter).

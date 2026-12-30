@@ -79,6 +79,117 @@ impl DecoratedPotBlock {
         );
         Some(BlockState::from_id(cracked))
     }
+
+    fn play_insert_effects(args: &UseWithItemArgs<'_>, pitch_bend: f32) {
+        args.world.play_sound_fine(
+            Sound::BlockDecoratedPotInsert,
+            SoundCategory::Blocks,
+            &args.position.to_centered_f64(),
+            1.0,
+            0.7 + 0.5 * pitch_bend,
+        );
+        args.world.spawn_particle(
+            Vector3::new(
+                f64::from(args.position.0.x) + 0.5,
+                f64::from(args.position.0.y) + 1.2,
+                f64::from(args.position.0.z) + 0.5,
+            ),
+            Vector3::new(0.0, 0.0, 0.0),
+            0.0,
+            7,
+            Particle::DustPlume,
+        );
+    }
+
+    fn insert_from_hand(
+        args: &mut UseWithItemArgs<'_>,
+        source_slot: Option<usize>,
+    ) -> BlockActionResult {
+        let Some(block_entity) = args.world.get_block_entity(args.position) else {
+            return BlockActionResult::Pass;
+        };
+        let Some(pot_entity) = block_entity
+            .as_any()
+            .downcast_ref::<DecoratedPotBlockEntity>()
+        else {
+            return BlockActionResult::Pass;
+        };
+
+        // A loot handler may move the player or replace the pot or held stack.
+        let inventory = args.player.inventory();
+        let slot = inventory.equipment_slot_index(args.equipment_slot);
+        if pot_entity.unpack_loot_table()
+            && (!Arc::ptr_eq(&args.player.world(), args.world)
+                || slot != inventory.equipment_slot_index(args.equipment_slot)
+                || slot.is_none_or(|index| !inventory.get_stack(index).are_equal(args.item_stack))
+                || !args
+                    .world
+                    .get_live_block_entity(args.position)
+                    .is_some_and(|live| Arc::ptr_eq(&live, &block_entity)))
+        {
+            return BlockActionResult::Consume;
+        }
+
+        let pot_item = pot_entity.get_item();
+        let can_insert = match &pot_item {
+            None => true,
+            Some(existing) if existing.is_empty() => true,
+            Some(existing) => {
+                existing.are_items_and_components_equal(args.item_stack)
+                    && existing.item_count < existing.get_max_stack_size()
+            }
+        };
+        if args.item_stack.is_empty() || !can_insert {
+            return BlockActionResult::PassToDefaultBlockAction;
+        }
+
+        let used_item_id = i32::from(args.item_stack.item.id);
+        let gamemode = args.player.gamemode.load();
+        let mut remaining = args.item_stack.clone();
+        let mut awarded = remaining.split_unless_creative(gamemode, 1);
+        let inserted = if let Some(slot) = source_slot {
+            if gamemode == pumpkin_util::GameMode::Spectator {
+                return BlockActionResult::PassToDefaultBlockAction;
+            }
+            if remaining.is_empty() {
+                remaining.clear();
+            }
+            pot_entity.try_insert_item_from_slot(args.world, &mut awarded, 1, || {
+                args.commit_source(slot, gamemode, remaining)
+            })
+        } else {
+            pot_entity.try_insert_item_with_commit(&mut awarded, 1, || {
+                *args.item_stack = remaining;
+                true
+            })
+        };
+        let Some((new_count, max_stack)) = inserted else {
+            return BlockActionResult::PassToDefaultBlockAction;
+        };
+        args.world.add_synced_block_event(
+            *args.position,
+            &Block::DECORATED_POT,
+            EVENT_POT_WOBBLES,
+            WOBBLE_POSITIVE,
+        );
+        let pitch_bend = f32::from(new_count) / f32::from(max_stack);
+        args.player
+            .increment_stat(StatisticCategory::Used, used_item_id, 1);
+        Self::play_insert_effects(args, pitch_bend);
+        pot_entity.dirty.store(true, Ordering::Relaxed);
+        args.world
+            .update_neighbour_for_output_signal(args.position, args.block);
+        args.world.emit_game_event_with_context(
+            GameEvent::BlockChange.name(),
+            args.position.to_centered_f64(),
+            &GameEventContext::new(Some(args.player.as_ref()), None),
+        );
+        if let Some(slot) = source_slot {
+            let current = args.player.inventory().get_slot(slot);
+            args.player.sync_hand_slot(slot, current);
+        }
+        BlockActionResult::Success
+    }
 }
 
 impl BlockBehaviour for DecoratedPotBlock {
@@ -106,92 +217,20 @@ impl BlockBehaviour for DecoratedPotBlock {
         args.state_id
     }
 
-    fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
-        let Some(block_entity) = args.world.get_block_entity(args.position) else {
-            return BlockActionResult::Pass;
-        };
-        let Some(pot_entity) = block_entity
-            .as_any()
-            .downcast_ref::<DecoratedPotBlockEntity>()
-        else {
-            return BlockActionResult::Pass;
-        };
+    fn use_with_item(&self, mut args: UseWithItemArgs<'_>) -> BlockActionResult {
+        Self::insert_from_hand(&mut args, None)
+    }
 
-        // A loot handler may move the player or replace the pot or held stack.
-        let inventory = args.player.inventory();
-        let slot = inventory.equipment_slot_index(args.equipment_slot);
-        if pot_entity.unpack_loot_table()
-            && (!Arc::ptr_eq(&args.player.world(), args.world)
-                || slot != inventory.equipment_slot_index(args.equipment_slot)
-                || slot.is_none_or(|index| !inventory.get_stack(index).are_equal(args.item_stack))
-                || !args
-                    .world
-                    .get_live_block_entity(args.position)
-                    .is_some_and(|live| Arc::ptr_eq(&live, &block_entity)))
-        {
-            return BlockActionResult::Consume;
-        }
-        let mut pitch_bend = 0.0;
-        let used_item_id = i32::from(args.item_stack.item.id);
-        let inserted = pot_entity.update_stack(0, &mut |stored| {
-            if args.item_stack.is_empty()
-                || (!stored.is_empty()
-                    && (!stored.are_items_and_components_equal(args.item_stack)
-                        || stored.item_count >= stored.get_max_stack_size()))
-            {
-                return false;
-            }
-            args.world.add_synced_block_event(
-                *args.position,
-                args.block,
-                EVENT_POT_WOBBLES,
-                WOBBLE_POSITIVE,
-            );
-            let awarded = args
-                .item_stack
-                .split_unless_creative(args.player.gamemode.load(), 1);
-            if stored.is_empty() {
-                *stored = awarded;
-            } else {
-                stored.increment(1);
-            }
-            pitch_bend = f32::from(stored.item_count) / f32::from(stored.get_max_stack_size());
-            true
-        });
-        if !inserted {
-            return BlockActionResult::PassToDefaultBlockAction;
-        }
+    fn requires_physical_item_source(&self) -> bool {
+        true
+    }
 
-        // Stat listeners can read the pot, so release the slot lock first.
-        args.player
-            .increment_stat(StatisticCategory::Used, used_item_id, 1);
-        args.world.play_sound_fine(
-            Sound::BlockDecoratedPotInsert,
-            SoundCategory::Blocks,
-            &args.position.to_centered_f64(),
-            1.0,
-            0.7 + 0.5 * pitch_bend,
-        );
-        args.world.spawn_particle(
-            Vector3::new(
-                f64::from(args.position.0.x) + 0.5,
-                f64::from(args.position.0.y) + 1.2,
-                f64::from(args.position.0.z) + 0.5,
-            ),
-            Vector3::new(0.0, 0.0, 0.0),
-            0.0,
-            7,
-            Particle::DustPlume,
-        );
-        pot_entity.dirty.store(true, Ordering::Relaxed);
-        args.world
-            .update_neighbour_for_output_signal(args.position, args.block);
-        args.world.emit_game_event_with_context(
-            GameEvent::BlockChange.name(),
-            args.position.to_centered_f64(),
-            &GameEventContext::new(Some(args.player.as_ref()), None),
-        );
-        BlockActionResult::Success
+    fn use_with_item_from_slot(
+        &self,
+        mut args: UseWithItemArgs<'_>,
+        source_slot: usize,
+    ) -> BlockActionResult {
+        Self::insert_from_hand(&mut args, Some(source_slot))
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {

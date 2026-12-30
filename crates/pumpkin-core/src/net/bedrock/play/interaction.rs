@@ -20,9 +20,7 @@ impl BedrockClient {
                 });
             }
             Action::StopRiding => {
-                if let Some(vehicle) = player.get_entity().get_vehicle() {
-                    vehicle.get_entity().remove_passenger(player.entity_id());
-                }
+                player.get_entity().stop_riding();
             }
             _ => {}
         }

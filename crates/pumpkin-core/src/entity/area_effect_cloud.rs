@@ -14,7 +14,6 @@ use pumpkin_data::{
     potion::Potion,
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-use pumpkin_protocol::bedrock::client::set_actor_data::SyncedActorDataList;
 
 use crate::{
     entity::{Entity, EntityBase, projectile::owner::EntityReference},
@@ -221,17 +220,17 @@ impl AreaEffectCloudEntity {
         let mut dimensions = Entity::type_dimensions(self.entity.entity_type);
         dimensions.width = value * 2.0;
         let resized = self.entity.entity_dimension.load().width != dimensions.width;
-        let mut metadata = SyncedActorDataList::new();
+        let world = self.entity.world.load_full();
         if resized {
             self.entity.default_dimensions.store(Some(dimensions));
-            self.entity.refresh_dimensions_into(&mut metadata, false);
+            dimensions = self.entity.refresh_dimensions_state(false);
         }
         self.entity
             .set_synced_data(pumpkin_data::tracked_data::area_effect_cloud::RADIUS, value);
         // Bedrock packet observers can re-enter bottle collection.
         drop(radius);
         if resized && self.entity.default_dimensions.load() == Some(dimensions) {
-            self.entity.send_bedrock_actor_data(&metadata);
+            self.entity.send_bedrock_dimensions(&world, dimensions);
         }
         value
     }

@@ -3,10 +3,9 @@
 //! must disappear before the chunk can spawn it again.
 
 use super::{
-    World, entity_records, merge_entity_records, saved_chunk_pos, saving_vehicle,
-    store_entity_records,
+    DormantUpdate, EntitySnapshots, World, merge_dormant_records, saved_chunk_pos, saving_vehicle,
 };
-use crate::entity::{EntityBase, r#type::self_and_passengers};
+use crate::entity::{EntityBase, PassengerTree, r#type::self_and_passengers};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_world::{
     chunk::io::Dirtiable,
@@ -41,9 +40,75 @@ impl StoredSpawn {
 
 #[derive(Default)]
 struct SpawnIndex {
+    // Ordinary entities can join a generated tree after their last save.
+    // These are candidate origins only. Confirm the UUID under the chunk guard.
+    ordinary: FxHashMap<Uuid, StoredSpawn>,
     stored: FxHashMap<Uuid, StoredSpawn>,
     // Activation must see both copies even while a failed transfer is retrying.
     arrivals: FxHashMap<Uuid, StoredSpawn>,
+}
+
+impl SpawnIndex {
+    // Separate records can become one vehicle tree between saves. Its root
+    // may already be outside the unload set when the source is captured.
+    fn track_mounted_origins(&mut self, selected: impl Fn(ChunkPos) -> bool) {
+        let Self {
+            ordinary, stored, ..
+        } = self;
+        ordinary.retain(|id, spawn| {
+            if selected(spawn.chunk)
+                && spawn
+                    .current()
+                    .is_some_and(|root| root.get_entity().has_passengers())
+            {
+                stored.entry(*id).or_insert_with(|| StoredSpawn {
+                    chunk: spawn.chunk,
+                    entity: spawn.entity.clone(),
+                });
+                return false;
+            }
+            true
+        });
+    }
+
+    // A deferred member can dismount or disappear before the next save.
+    // Keep its exact instance in the move index until its old copy is retired.
+    fn retain_origin(&mut self, pos: ChunkPos, entity: &Arc<dyn EntityBase>) -> bool {
+        let id = entity.get_entity().entity_uuid;
+        if let Entry::Vacant(slot) = self.stored.entry(id)
+            && let Entry::Occupied(previous) = self.ordinary.entry(id)
+            && previous.get().chunk != pos
+            && previous.get().entity.ptr_eq(&Arc::downgrade(entity))
+        {
+            slot.insert(previous.remove());
+            return true;
+        }
+        false
+    }
+
+    // A rider can dismount between capture and move selection, or mount
+    // between move selection and unload. Keep the old source indexed until
+    // a new pass journals it, even if the member now travels independently.
+    fn retain_tree_origins(
+        &mut self,
+        groups: &EntitySnapshots,
+        include: impl Fn(ChunkPos, Uuid) -> bool,
+    ) -> bool {
+        let mut retry = false;
+        for (&pos, trees) in groups {
+            for (tree, record) in trees {
+                if record.get_list("Passengers").is_none() {
+                    continue;
+                }
+                tree.visit_entities(&mut |entity| {
+                    if include(pos, entity.get_entity().entity_uuid) {
+                        retry |= self.retain_origin(pos, entity);
+                    }
+                });
+            }
+        }
+        retry
+    }
 }
 
 #[derive(Default)]
@@ -54,9 +119,9 @@ pub(super) struct GeneratedSpawns {
 }
 
 struct Move {
+    verify_origin: bool,
     uuid: Uuid,
     origin: ChunkPos,
-    entity: Weak<dyn EntityBase>,
     destination: Option<(ChunkPos, Arc<dyn EntityBase>)>,
 }
 
@@ -67,6 +132,22 @@ struct PendingTransfer {
 }
 
 impl GeneratedSpawns {
+    pub(super) fn remember_loaded(&self, pos: ChunkPos, entities: &[Arc<dyn EntityBase>]) {
+        let mut index = self
+            .index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for entity in entities {
+            index.ordinary.insert(
+                entity.get_entity().entity_uuid,
+                StoredSpawn {
+                    chunk: pos,
+                    entity: Arc::downgrade(entity),
+                },
+            );
+        }
+    }
+
     pub(super) fn track(&self, pos: ChunkPos, entities: &[Arc<dyn EntityBase>]) {
         let stored = &mut self
             .index
@@ -84,45 +165,77 @@ impl GeneratedSpawns {
         }
     }
 
-    // A generated vehicle's record may be an ordinary passenger's only copy.
-    fn track_passengers(
+    // A transfer can sample a temporary destination even when the mob
+    // returns to its selected chunk before the transfer finishes.
+    fn destinations_match(
         &self,
-        selected: &[(ChunkPos, &Arc<dyn EntityBase>)],
+        groups: &EntitySnapshots,
+        captured: &FxHashMap<Uuid, ChunkPos>,
         blocked: &FxHashSet<Uuid>,
-    ) {
-        let stored = &mut self
+        player_owned: &FxHashMap<Uuid, ChunkPos>,
+    ) -> bool {
+        let mut index = self
             .index
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stored;
-        if stored.is_empty() {
-            return;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if index.retain_tree_origins(groups, |_, id| !blocked.contains(&id)) {
+            return false;
         }
-        for &(pos, rider) in selected {
-            let id = rider.get_entity().entity_uuid;
-            if stored.contains_key(&id) || blocked.contains(&id) {
+        // A transfer can add a rider after capture and retire its only
+        // earlier copy. Never replace that destination with a stale tree.
+        if index.stored.iter().any(|(id, spawn)| {
+            groups.contains_key(&spawn.chunk)
+                && !blocked.contains(id)
+                && player_owned.get(id) != Some(&spawn.chunk)
+                && captured.get(id) != Some(&spawn.chunk)
+        }) {
+            return false;
+        }
+        captured.iter().all(|(id, pos)| {
+            blocked.contains(id) || index.stored.get(id).is_none_or(|spawn| spawn.chunk == *pos)
+        })
+    }
+
+    // A vehicle and its riders share one durable record. Keep tracking
+    // each member after dismount so discards retire its last saved copy.
+    pub(super) fn track_saved_trees(
+        &self,
+        groups: &EntitySnapshots,
+        captured: &FxHashMap<Uuid, ChunkPos>,
+        refused: &FxHashSet<ChunkPos>,
+    ) {
+        let mut index = self
+            .index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        index
+            .ordinary
+            .retain(|_, spawn| spawn.entity.strong_count() != 0);
+        for (&pos, trees) in groups {
+            if refused.contains(&pos) {
                 continue;
             }
-            let mut vehicle = saving_vehicle(rider.as_ref());
-            while let Some(parent) = vehicle {
-                let parent_id = parent.get_entity().entity_uuid;
-                if blocked.contains(&parent_id) {
-                    break;
-                }
-                if stored
-                    .get(&parent_id)
-                    .is_some_and(|spawn| spawn.chunk == pos)
-                {
-                    stored.insert(
-                        id,
-                        StoredSpawn {
-                            chunk: pos,
-                            entity: Arc::downgrade(rider),
-                        },
-                    );
-                    break;
-                }
-                vehicle = saving_vehicle(parent.as_ref());
+            for (tree, record) in trees {
+                // Use the original tree even when protection splits the record.
+                let tracked = record.get_list("Passengers").is_some();
+                // A new rider can join after the initial registry selection.
+                // Index the exact instances represented by the persisted tree.
+                tree.visit_entities(&mut |entity| {
+                    let id = entity.get_entity().entity_uuid;
+                    if captured.get(&id) != Some(&pos) || index.stored.contains_key(&id) {
+                        return;
+                    }
+                    let spawn = StoredSpawn {
+                        chunk: pos,
+                        entity: Arc::downgrade(entity),
+                    };
+                    if tracked {
+                        index.ordinary.remove(&id);
+                        index.stored.insert(id, spawn);
+                    } else {
+                        index.ordinary.insert(id, spawn);
+                    }
+                });
             }
         }
     }
@@ -147,37 +260,84 @@ impl GeneratedSpawns {
     }
 
     pub(super) fn forget_unloaded(&self, unloaded: &FxHashSet<ChunkPos>) {
-        self.index
+        let mut index = self
+            .index
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        index
             .stored
+            .retain(|_, spawn| !unloaded.contains(&spawn.chunk));
+        index
+            .ordinary
             .retain(|_, spawn| !unloaded.contains(&spawn.chunk));
     }
 
     fn origins(&self, blocked: &FxHashSet<Uuid>) -> FxHashSet<ChunkPos> {
-        let stored = &self
+        let index = self
             .index
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stored;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         blocked
             .iter()
-            .filter_map(|id| stored.get(id).map(|spawn| spawn.chunk))
+            .filter_map(|id| {
+                index
+                    .stored
+                    .get(id)
+                    .or_else(|| index.ordinary.get(id))
+                    .map(|spawn| spawn.chunk)
+            })
             .collect()
+    }
+
+    // A protected vehicle cannot carry a replacement passenger across
+    // chunks. Defer that move too, keeping the previous source authoritative.
+    fn protect_incoming_riders(&self, groups: &EntitySnapshots, blocked: &mut FxHashSet<Uuid>) {
+        let mut index = self
+            .index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (&pos, trees) in groups {
+            for (tree, record) in trees {
+                if record.get_list("Passengers").is_none() {
+                    continue;
+                }
+                let mut protected = false;
+                tree.visit_uuids(&mut |id| protected |= blocked.contains(&id));
+                if !protected {
+                    continue;
+                }
+                tree.visit_entities(&mut |entity| {
+                    let id = entity.get_entity().entity_uuid;
+                    index.retain_origin(pos, entity);
+                    if let Some(previous) = index.stored.get(&id)
+                        && previous.chunk != pos
+                        && previous.entity.ptr_eq(&Arc::downgrade(entity))
+                    {
+                        blocked.insert(id);
+                    }
+                });
+            }
+        }
     }
 
     /// Check the positions captured for detachment. An entity may have
     /// crossed a chunk boundary while the previous records were saving.
     pub(super) fn can_detach(
         &self,
+        groups: &EntitySnapshots,
         chunks: &FxHashSet<ChunkPos>,
         selected: &[(ChunkPos, Arc<dyn EntityBase>)],
     ) -> bool {
-        let stored = &self
+        let mut index = self
             .index
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stored;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Recheck under the riding lock in case boarding raced move selection.
+        index.track_mounted_origins(|pos| chunks.contains(&pos));
+        if index.retain_tree_origins(groups, |pos, _| chunks.contains(&pos)) {
+            return false;
+        }
+        let stored = &index.stored;
         if stored.is_empty() {
             return true;
         }
@@ -197,55 +357,98 @@ impl GeneratedSpawns {
     }
 
     fn moves(&self, chunks: &FxHashMap<ChunkPos, SyncEntityChunk>, all: bool) -> Vec<Move> {
-        let stored = &self
+        let mut index = self
             .index
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stored;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        index.track_mounted_origins(|pos| all || chunks.contains_key(&pos));
         let mut moves = Vec::new();
         let mut vehicles = FxHashSet::default();
-        for (&uuid, spawn) in stored {
-            let destination = spawn
-                .current()
-                .map(|entity| (entity.get_entity().chunk_pos.load(), entity));
-            let pos = destination.as_ref().map(|(pos, _)| *pos);
-            if pos != Some(spawn.chunk)
-                && (all
-                    || chunks.contains_key(&spawn.chunk)
-                    || pos.is_some_and(|pos| chunks.contains_key(&pos)))
-            {
-                // A rider can bring a vehicle from a different origin into the
-                // same saved record. Journal those departures together.
-                if !all
-                    && let Some((pos, root)) = &destination
-                    && !chunks.contains_key(pos)
-                    && root.get_entity().has_passengers()
-                    && vehicles.insert(root.get_entity().entity_uuid)
-                {
-                    for member in self_and_passengers(root) {
-                        let id = member.get_entity().entity_uuid;
-                        if let Some(other) = stored.get(&id)
-                            && other.chunk != *pos
-                            && !chunks.contains_key(&other.chunk)
-                        {
-                            moves.push(Move {
-                                uuid: id,
-                                origin: other.chunk,
-                                entity: other.entity.clone(),
-                                destination: destination.clone(),
-                            });
-                        }
-                    }
+        for (&uuid, spawn) in &index.stored {
+            let Some(root) = spawn.current() else {
+                if all || chunks.contains_key(&spawn.chunk) {
+                    moves.push(Move {
+                        verify_origin: false,
+                        uuid,
+                        origin: spawn.chunk,
+                        destination: None,
+                    });
                 }
-                moves.push(Move {
-                    uuid,
-                    origin: spawn.chunk,
-                    entity: spawn.entity.clone(),
-                    destination,
-                });
+                continue;
+            };
+            let base = root.get_entity();
+            let pos = base.chunk_pos.load();
+            if !base.has_passengers() {
+                if pos != spawn.chunk
+                    && (all || chunks.contains_key(&spawn.chunk) || chunks.contains_key(&pos))
+                {
+                    moves.push(Move {
+                        verify_origin: false,
+                        uuid,
+                        origin: spawn.chunk,
+                        destination: Some((pos, root)),
+                    });
+                }
+                continue;
+            }
+            if !vehicles.insert(base.entity_uuid) {
+                continue;
+            }
+            // Even a stationary generated rider can bring an ordinary vehicle
+            // from another chunk. Select and protect all origins as a unit.
+            let start = moves.len();
+            let mut selected = all || chunks.contains_key(&pos);
+            for member in self_and_passengers(&root) {
+                let id = member.get_entity().entity_uuid;
+                let tracked = index.stored.get(&id);
+                let Some(other) = tracked.or_else(|| index.ordinary.get(&id)) else {
+                    continue;
+                };
+                if !other.entity.ptr_eq(&Arc::downgrade(&member)) {
+                    continue;
+                }
+                selected |= chunks.contains_key(&other.chunk);
+                if other.chunk != pos {
+                    moves.push(Move {
+                        verify_origin: tracked.is_none(),
+                        uuid: id,
+                        origin: other.chunk,
+                        destination: Some((pos, root.clone())),
+                    });
+                }
+            }
+            if !selected {
+                moves.truncate(start);
             }
         }
         moves
+    }
+
+    #[cfg(test)]
+    pub(super) async fn interrupt_after_arrival(
+        &self,
+        level: &Level,
+        origin: ChunkPos,
+        destination: ChunkPos,
+        after_selection: impl FnOnce(),
+    ) -> Result<(), String> {
+        let moves = self.moves(&FxHashMap::default(), true);
+        let (chunks, _guards) = load_endpoints(
+            level,
+            &FxHashMap::default(),
+            [origin, destination]
+                .into_iter()
+                .chain(moves.iter().map(|movement| movement.origin)),
+        )
+        .await?;
+        after_selection();
+        let pending =
+            stage_moves(level, &chunks, &moves, &self.index, &FxHashSet::default()).await?;
+        assert!(pending.destinations.contains(&destination));
+        level
+            .sync_entity_chunks(&[(destination, chunks[&destination].clone())])
+            .await
+            .map_err(|err| err.to_string())
     }
 
     pub(super) async fn sync(
@@ -309,10 +512,11 @@ impl GeneratedSpawns {
             .map_err(|err| err.to_string())?;
         let index = self.index.clone();
         let owner = level.clone();
+        let blocked = blocked.clone();
         let task = level
             .spawn_task(async move {
                 let _guards = (guards, extra_guards);
-                *transfer = stage_moves(&owner, &endpoints, &moves, &index).await?;
+                *transfer = stage_moves(&owner, &endpoints, &moves, &index, &blocked).await?;
                 finish_transfer(&owner, &endpoints, &mut transfer, &index).await
             })
             .ok_or("No runtime for generated entity transfer")?;
@@ -362,64 +566,166 @@ async fn load_endpoints(
     Ok((endpoints, extra_guards))
 }
 
+#[derive(Default)]
+struct TransferBatch {
+    records: FxHashMap<Uuid, (ChunkPos, NbtCompound)>,
+    incoming: FxHashMap<Uuid, StoredSpawn>,
+    pending: PendingTransfer,
+    journal: Vec<EntityMove>,
+    // Includes ordinary origins checked under the activation guard where
+    // the previous record was already absent.
+    checked_origins: FxHashSet<(Uuid, ChunkPos)>,
+}
+
+impl TransferBatch {
+    fn capture(
+        &mut self,
+        entity: &Arc<dyn EntityBase>,
+        pos: ChunkPos,
+        transaction: Uuid,
+        blocked: &FxHashSet<Uuid>,
+    ) -> Result<(), String> {
+        let root = entity.get_entity().entity_uuid;
+        if let Some((destination, _)) = self.records.get(&root) {
+            return if *destination == pos {
+                Ok(())
+            } else {
+                Err("Vehicle has conflicting transfer destinations".into())
+            };
+        }
+        let tree = {
+            let world = entity.get_entity().world.load_full();
+            let _guard = world
+                .riding_link_commits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            PassengerTree::capture(entity.clone())
+        };
+        let mut record = tree.serialize();
+        if !tree.matches(&record)
+            || super::serialized_chunk(&record) != Some(pos)
+            || entity.get_entity().chunk_pos.load() != pos
+            || entity.get_entity().is_removed()
+        {
+            return Err("Incomplete generated vehicle snapshot".into());
+        }
+        let mut conflict = false;
+        tree.visit_entities(&mut |member| {
+            let id = member.get_entity().entity_uuid;
+            if blocked.contains(&id) || self.incoming.contains_key(&id) {
+                conflict = true;
+                return;
+            }
+            self.incoming.insert(
+                id,
+                StoredSpawn {
+                    chunk: pos,
+                    entity: Arc::downgrade(member),
+                },
+            );
+        });
+        if conflict {
+            return Err("Conflicting generated vehicle membership".into());
+        }
+        record.put_uuid("PumpkinMove", transaction);
+        self.records.insert(root, (pos, record));
+        Ok(())
+    }
+
+    fn add(
+        &mut self,
+        chunks: &FxHashMap<ChunkPos, SyncEntityChunk>,
+        movement: &Move,
+        transaction: Uuid,
+        blocked: &FxHashSet<Uuid>,
+    ) -> Result<(), String> {
+        let origin = movement.origin;
+        let Some((pos, entity)) = &movement.destination else {
+            self.pending
+                .departures
+                .entry(origin)
+                .or_default()
+                .insert(movement.uuid);
+            return Ok(());
+        };
+        self.capture(entity, *pos, transaction, blocked)?;
+        let root = entity.get_entity().entity_uuid;
+        let (_, record) = &self.records[&root];
+        if !EntityMove::contains(record, movement.uuid) {
+            return Err("Generated entity changed vehicles during transfer".into());
+        }
+
+        // A newly mounted rider may be the only indexed member. Also retire
+        // ordinary members that actually have a prior copy in this origin.
+        let mut ids = Vec::new();
+        crate::data::player_server::vehicle_ids(record, &mut ids);
+        let source = chunks[&origin]
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.checked_origins.insert((movement.uuid, origin));
+        let departures = self.pending.departures.entry(origin).or_default();
+        for uuid in ids {
+            if ((!movement.verify_origin && uuid == movement.uuid)
+                || source.iter().any(|old| EntityMove::contains(old, uuid)))
+                && departures.insert(uuid)
+            {
+                self.checked_origins.insert((uuid, origin));
+                self.journal.push(EntityMove {
+                    origin: [origin.x, origin.y],
+                    destination: [pos.x, pos.y],
+                    uuid,
+                    root,
+                    transaction,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    // Loading endpoints yields to riding commits. A new member from an
+    // unguarded chunk must wait for a fresh selection before publication.
+    fn covers_origins(&self, index: &SpawnIndex) -> bool {
+        self.incoming.iter().all(|(id, arrival)| {
+            let Some(previous) = index.stored.get(id).or_else(|| index.ordinary.get(id)) else {
+                return true;
+            };
+            !previous.entity.ptr_eq(&arrival.entity)
+                || previous.chunk == arrival.chunk
+                || self.checked_origins.contains(&(*id, previous.chunk))
+        })
+    }
+}
+
 async fn stage_moves(
     level: &Level,
     chunks: &FxHashMap<ChunkPos, SyncEntityChunk>,
     moves: &[Move],
     index: &Mutex<SpawnIndex>,
+    blocked: &FxHashSet<Uuid>,
 ) -> Result<PendingTransfer, String> {
     let transaction = Uuid::new_v4();
-    let mut journal = Vec::new();
-    let mut arrivals = FxHashMap::<_, Vec<_>>::default();
-    let mut pending = PendingTransfer::default();
-    let mut incoming = FxHashMap::default();
+    let mut batch = TransferBatch::default();
     for movement in moves {
-        pending
-            .departures
-            .entry(movement.origin)
-            .or_default()
-            .insert(movement.uuid);
-        let Some((pos, entity)) = &movement.destination else {
-            continue;
-        };
-        let mut record = NbtCompound::new();
-        entity.write_nbt(&mut record);
-        if entity.get_entity().chunk_pos.load() != *pos
-            || entity.get_entity().is_removed()
-            || !EntityMove::contains(&record, movement.uuid)
-        {
-            return Err("Generated entity moved during serialization".into());
-        }
-        record.put_uuid("PumpkinMove", transaction);
-        incoming.insert(
-            movement.uuid,
-            StoredSpawn {
-                chunk: *pos,
-                entity: movement.entity.clone(),
-            },
-        );
-        if record.get_list("Passengers").is_some() {
-            for member in self_and_passengers(entity) {
-                let id = member.get_entity().entity_uuid;
-                if id != movement.uuid && EntityMove::contains(&record, id) {
-                    incoming.insert(
-                        id,
-                        StoredSpawn {
-                            chunk: *pos,
-                            entity: Arc::downgrade(&member),
-                        },
-                    );
-                }
-            }
-        }
-        arrivals.entry(*pos).or_default().push(record);
-        journal.push(EntityMove {
-            origin: [movement.origin.x, movement.origin.y],
-            destination: [pos.x, pos.y],
-            uuid: movement.uuid,
-            root: entity.get_entity().entity_uuid,
-            transaction,
-        });
+        batch.add(chunks, movement, transaction, blocked)?;
+    }
+    if !batch.covers_origins(
+        &index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    ) {
+        return Err("Passenger origins changed during transfer".into());
+    }
+    let TransferBatch {
+        records,
+        incoming,
+        mut pending,
+        journal,
+        ..
+    } = batch;
+    let mut arrivals = FxHashMap::<_, Vec<_>>::default();
+    for (pos, record) in records.into_values() {
+        arrivals.entry(pos).or_default().push(record);
     }
 
     if !journal.is_empty() {
@@ -427,28 +733,13 @@ async fn stage_moves(
             .record_entity_moves(journal)
             .await
             .map_err(|err| err.to_string())?;
-        for (pos, mut records) in arrivals {
+        for (pos, records) in arrivals {
             let chunk = &chunks[&pos];
             let mut data = chunk
                 .data
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // An arriving rider can replace a vehicle's saved tree before the
-            // next snapshot writes its former passengers as separate entities.
-            if !data.is_empty()
-                && data
-                    .iter()
-                    .chain(&records)
-                    .any(|record| record.get_list("Passengers").is_some())
-            {
-                let mut arriving = FxHashSet::default();
-                EntityMove::remove_from(&mut records, |id| {
-                    arriving.insert(id);
-                    false
-                });
-                EntityMove::remove_departures(&mut data, &arriving);
-            }
-            merge_entity_records(&mut data, false, records);
+            merge_dormant_records(&mut data, records, DormantUpdate::Arrival);
             chunk.mark_dirty(true);
             pending.destinations.insert(pos);
         }
@@ -515,6 +806,9 @@ async fn finish_transfer(
         index.stored.remove(&id);
     }
     let arrivals = std::mem::take(&mut index.arrivals);
+    for id in arrivals.keys() {
+        index.ordinary.remove(id);
+    }
     index.stored.extend(arrivals);
     Ok(())
 }
@@ -541,30 +835,48 @@ fn protect_vehicle(record: &NbtCompound, blocked: &mut FxHashSet<Uuid>) -> bool 
 }
 
 fn protect_blocked_vehicles(
+    spawns: &GeneratedSpawns,
+    groups: &EntitySnapshots,
     chunks: &FxHashMap<ChunkPos, SyncEntityChunk>,
     blocked: &mut FxHashSet<Uuid>,
     records: &mut FxHashMap<ChunkPos, Vec<NbtCompound>>,
 ) -> FxHashSet<Uuid> {
-    for chunk in chunks.values() {
-        let data = chunk
-            .data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for record in data.iter() {
-            protect_vehicle(record, blocked);
+    if blocked.is_empty() {
+        return FxHashSet::default();
+    }
+    // A newly protected rider may itself have a former vehicle.
+    loop {
+        let before = blocked.len();
+        for chunk in chunks.values() {
+            let data = chunk
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for record in data.iter() {
+                protect_vehicle(record, blocked);
+            }
+        }
+        spawns.protect_incoming_riders(groups, blocked);
+        if before == blocked.len() {
+            break;
         }
     }
-    let mut refreshed = FxHashSet::default();
-    for fresh in records.values_mut() {
-        EntityMove::remove_from(fresh, |id| {
-            if blocked.contains(&id) {
-                return true;
-            }
-            refreshed.insert(id);
-            false
-        });
+    // Restoring an older vehicle must not discard its new passengers.
+    // Keep unblocked subtrees as standalone records until the next save.
+    let mut refreshed = Vec::new();
+    for (&pos, trees) in groups {
+        records.insert(
+            pos,
+            trees.iter().map(|(_, record)| record.clone()).collect(),
+        );
     }
-    refreshed
+    for fresh in records.values_mut() {
+        EntityMove::remove_departures(fresh, blocked);
+        for record in fresh {
+            crate::data::player_server::vehicle_ids(record, &mut refreshed);
+        }
+    }
+    refreshed.into_iter().collect()
 }
 
 async fn load_snapshot_chunks(
@@ -591,28 +903,106 @@ async fn load_snapshot_chunks(
     }
 }
 
-impl World {
-    pub(super) async fn save_entities_by_chunk(
-        &self,
-        entities: &[Arc<dyn EntityBase>],
-        live: &FxHashMap<ChunkPos, (SyncEntityChunk, u64)>,
-        all: bool,
-    ) -> Result<bool, String> {
-        let selected: Vec<_> = entities
+fn preserve_blocked_records(
+    chunks: &FxHashMap<ChunkPos, SyncEntityChunk>,
+    blocked_chunks: &FxHashSet<ChunkPos>,
+    blocked: &FxHashSet<Uuid>,
+    refreshed: &FxHashSet<Uuid>,
+    records: &mut FxHashMap<ChunkPos, Vec<NbtCompound>>,
+) {
+    for (pos, chunk) in chunks {
+        if blocked_chunks.contains(pos) {
+            continue;
+        }
+        let mut preserved = chunk
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .filter(|entity| !entity.get_entity().is_removed())
-            .map(|entity| (saved_chunk_pos(entity.as_ref()), entity))
+            .filter(|record| {
+                record
+                    .get_uuid("UUID")
+                    .is_some_and(|id| blocked.contains(&id))
+            })
+            .cloned()
             .collect();
-        let mut records = entity_records(selected.iter().copied());
+        EntityMove::remove_from(&mut preserved, |id| refreshed.contains(&id));
+        records.entry(*pos).or_default().extend(preserved);
+    }
+}
+
+// Use the chunk key of the serialized tree, including for riders whose
+// own coordinates can be on the other side of a chunk boundary.
+fn captured_positions(groups: &EntitySnapshots) -> Option<FxHashMap<Uuid, ChunkPos>> {
+    let mut captured = FxHashMap::default();
+    for (&pos, trees) in groups {
+        for (tree, _) in trees {
+            let mut duplicate = false;
+            tree.visit_uuids(&mut |id| {
+                duplicate |= captured.insert(id, pos).is_some();
+            });
+            if duplicate {
+                return None;
+            }
+        }
+    }
+    Some(captured)
+}
+
+pub(super) struct SnapshotSelection<'a> {
+    pub(super) entities: &'a [(ChunkPos, &'a Arc<dyn EntityBase>)],
+    pub(super) player_owned: &'a FxHashMap<Uuid, ChunkPos>,
+}
+
+impl SnapshotSelection<'_> {
+    fn changed(&self, captured: &FxHashMap<Uuid, ChunkPos>, busy: &FxHashSet<ChunkPos>) -> bool {
+        self.entities.iter().any(|(pos, entity)| {
+            entity.get_entity().is_removed()
+                || saved_chunk_pos(entity.as_ref()) != *pos
+                || match captured.get(&entity.get_entity().entity_uuid) {
+                    Some(chunk) => chunk != pos,
+                    None => {
+                        !busy.contains(pos)
+                            && self.player_owned.get(&entity.get_entity().entity_uuid) != Some(pos)
+                    }
+                }
+        })
+    }
+}
+
+pub(super) struct GeneratedSnapshot {
+    // Keep activation excluded until the caller installs the validated cargo records.
+    _guards: Arc<[OwnedMutexGuard<()>]>,
+    pub(super) records: Option<FxHashMap<ChunkPos, Vec<NbtCompound>>>,
+    pub(super) captured: FxHashMap<Uuid, ChunkPos>,
+}
+
+impl World {
+    pub(super) async fn prepare_generated_snapshot(
+        &self,
+        selection: SnapshotSelection<'_>,
+        live: &FxHashMap<ChunkPos, (SyncEntityChunk, u64)>,
+        groups: &EntitySnapshots,
+        busy: &FxHashSet<ChunkPos>,
+        refused: &mut FxHashSet<ChunkPos>,
+        all: bool,
+    ) -> Result<Option<GeneratedSnapshot>, String> {
+        let selected = selection.entities;
+        let Some(mut captured) = captured_positions(groups) else {
+            return Ok(None);
+        };
+        if selection.changed(&captured, busy) {
+            return Ok(None);
+        }
         let mut chunks: FxHashMap<_, _> = live
             .iter()
             .map(|(&pos, (chunk, _))| (pos, chunk.clone()))
             .collect();
-        let mut blocked_chunks = FxHashSet::default();
+        let mut blocked_chunks = busy.clone();
         let mut errors = Vec::new();
         load_snapshot_chunks(
             &self.level,
-            records.keys().copied(),
+            groups.keys().copied(),
             &mut chunks,
             &mut blocked_chunks,
             &mut errors,
@@ -620,7 +1010,7 @@ impl World {
         .await;
         let mut blocked = FxHashSet::default();
         if !blocked_chunks.is_empty() {
-            for (pos, entity) in &selected {
+            for (pos, entity) in selected {
                 if blocked_chunks.contains(pos) {
                     blocked.insert(entity.get_entity().entity_uuid);
                 }
@@ -638,7 +1028,7 @@ impl World {
         let mut guards = Vec::with_capacity(chunks.len());
         for (pos, chunk) in &chunks {
             let Ok(guard) = chunk.activation_lock.clone().try_lock_owned() else {
-                return Ok(false);
+                return Ok(None);
             };
             if self
                 .level
@@ -646,53 +1036,123 @@ impl World {
                 != Some(true)
                 || chunk.live_revision() != live.get(pos).map(|(_, revision)| *revision)
             {
-                return Ok(false);
+                return Ok(None);
             }
             guards.push(guard);
         }
-        let refreshed = if blocked.is_empty() {
-            FxHashSet::default()
-        } else {
-            protect_blocked_vehicles(&chunks, &mut blocked, &mut records)
-        };
+        // Reuse the validated passenger trees. Only a blocked transfer needs
+        // a filtered copy of the snapshot to carry forward the old riders.
+        let mut records = FxHashMap::default();
+        let refreshed = protect_blocked_vehicles(
+            &self.generated_spawns,
+            groups,
+            &chunks,
+            &mut blocked,
+            &mut records,
+        );
         let guards: Arc<[_]> = guards.into();
         self.generated_spawns
             .sync(&self.level, &chunks, guards.clone(), all, &blocked)
             .await?;
-        if selected.iter().any(|(pos, entity)| {
-            entity.get_entity().is_removed() || saved_chunk_pos(entity.as_ref()) != *pos
-        }) {
-            return Ok(false);
+        if selection.changed(&captured, busy) {
+            return Ok(None);
         }
-        self.generated_spawns.track_passengers(&selected, &blocked);
-        for (pos, chunk) in &chunks {
-            let mut fresh = records.remove(pos).unwrap_or_default();
-            if !blocked.is_empty() {
-                let mut preserved = chunk
-                    .data
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .iter()
-                    .filter(|record| {
-                        record
-                            .get_uuid("UUID")
-                            .is_some_and(|id| blocked.contains(&id))
-                    })
-                    .cloned()
-                    .collect();
-                // Other passengers may have dismounted and saved successfully.
-                EntityMove::remove_from(&mut preserved, |id| refreshed.contains(&id));
-                fresh.extend(preserved);
-            }
-            store_entity_records(chunk, fresh);
+        if !blocked.is_empty() {
+            captured.retain(|id, _| refreshed.contains(id));
+            preserve_blocked_records(&chunks, &blocked_chunks, &blocked, &refreshed, &mut records);
         }
-        drop(guards);
+        if !self.generated_spawns.destinations_match(
+            groups,
+            &captured,
+            &blocked,
+            selection.player_owned,
+        ) {
+            return Ok(None);
+        }
         if !errors.is_empty() {
-            return Err(format!(
-                "Could not save all entity chunks: {}",
-                errors.join(", ")
-            ));
+            tracing::warn!("Could not save all entity chunks: {}", errors.join(", "));
+            refused.extend(blocked_chunks.difference(busy).copied());
         }
-        Ok(true)
+        Ok(Some(GeneratedSnapshot {
+            _guards: guards,
+            records: (!blocked.is_empty()).then_some(records),
+            captured,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EntityMove, FxHashSet, Move, TransferBatch, Uuid};
+    use crate::{entity::ai::test_support::world as test_world, world::tests::cow_for_save_test};
+
+    #[tokio::test]
+    async fn transfer_rejects_position_written_before_the_chunk_key_changes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let vehicle = cow_for_save_test(&world, 528.5);
+        let destination = vehicle.get_entity().chunk_pos.load();
+        vehicle
+            .get_entity()
+            .pos
+            .store(pumpkin_util::math::vector3::Vector3::new(1056.5, 64.0, 0.5));
+        let mut batch = TransferBatch::default();
+        assert!(
+            batch
+                .capture(&vehicle, destination, Uuid::new_v4(), &FxHashSet::default())
+                .is_err()
+        );
+        assert!(batch.records.is_empty());
+        assert!(batch.journal.is_empty());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dismount_between_departures_keeps_the_first_transfer_tree()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let vehicle = cow_for_save_test(&world, 528.5);
+        let rider = cow_for_save_test(&world, 528.5);
+        vehicle
+            .get_entity()
+            .add_passenger_silently(vehicle.clone(), rider.clone());
+        let destination = vehicle.get_entity().chunk_pos.load();
+        let origin = pumpkin_world::chunk_system::ChunkPos::new(0, 0);
+        let source = world.level.load_entity_chunk(origin).await?;
+        let chunks = [(origin, source)].into_iter().collect();
+        let root = vehicle.get_entity().entity_uuid;
+        let passenger = rider.get_entity().entity_uuid;
+        let movement = |uuid| Move {
+            verify_origin: false,
+            uuid,
+            origin,
+            destination: Some((destination, vehicle.clone())),
+        };
+        let mut batch = TransferBatch::default();
+        let transaction = Uuid::new_v4();
+        let blocked = FxHashSet::default();
+        batch.add(&chunks, &movement(passenger), transaction, &blocked)?;
+        vehicle
+            .get_entity()
+            .remove_passenger_sync(rider.get_entity().entity_id);
+        assert!(!vehicle.get_entity().has_passengers());
+        batch.add(&chunks, &movement(root), transaction, &blocked)?;
+        assert_eq!(batch.records.len(), 1);
+        assert_eq!(batch.journal.len(), 2);
+        for entry in &batch.journal {
+            assert!(EntityMove::contains(&batch.records[&root].1, entry.uuid));
+        }
+        let mut stale = TransferBatch::default();
+        stale.add(&chunks, &movement(root), transaction, &blocked)?;
+        assert!(
+            stale
+                .add(&chunks, &movement(passenger), transaction, &blocked)
+                .is_err()
+        );
+        world.level.shutdown().await;
+        Ok(())
     }
 }

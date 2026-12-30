@@ -247,6 +247,24 @@ impl Mob for ZombieNautilusEntity {
         self.get_owner()
     }
 
+    fn tick_ridden(&self, controller: &Player) {
+        self.get_entity().turn_toward_rider(controller, 0.5);
+    }
+
+    fn ridden_input(
+        &self,
+        controller: &Player,
+        flags: i8,
+    ) -> Option<pumpkin_util::math::vector3::Vector3<f64>> {
+        Some(crate::entity::mob::pitched_rider_direction(
+            controller, flags,
+        ))
+    }
+
+    fn ridden_speed(&self, _controller: &Player) -> f32 {
+        super::nautilus::nautilus_ridden_speed(self)
+    }
+
     fn mob_controlling_passenger(&self) -> Option<Arc<dyn EntityBase>> {
         self.saddled_controlling_passenger(None)
     }

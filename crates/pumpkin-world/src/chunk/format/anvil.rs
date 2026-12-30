@@ -300,51 +300,73 @@ const HEADER_BYTES: usize = SECTOR_BYTES * 2;
 
 /// Which sectors of a region file are taken, mirroring vanilla's `RegionBitmap`.
 #[derive(Clone, Default)]
-pub(super) struct SectorBitmap(Vec<u64>);
+pub(super) struct SectorBitmap {
+    words: Vec<u64>,
+    // Malformed headers can give several chunks the same sectors. Pin only
+    // those sectors until reopen, when the surviving headers are read again.
+    shared: Vec<u64>,
+}
 
 impl SectorBitmap {
     fn is_used(&self, sector: u32) -> bool {
-        self.0
+        self.words
             .get(sector as usize / 64)
             .is_some_and(|word| word & (1 << (sector % 64)) != 0)
+    }
+
+    pub(super) fn claim_record(&mut self, start: u32, count: u32) {
+        for sector in start..start + count {
+            if self.is_used(sector) {
+                let word = sector as usize / 64;
+                if word >= self.shared.len() {
+                    self.shared.resize(word + 1, 0);
+                }
+                self.shared[word] |= 1 << (sector % 64);
+            }
+        }
+        self.set(start, count, true);
     }
 
     pub(super) fn set(&mut self, start: u32, count: u32, used: bool) {
         for sector in start..start + count {
             let word = sector as usize / 64;
-            if word >= self.0.len() {
+            if word >= self.words.len() {
                 if !used {
                     return;
                 }
-                self.0.resize(word + 1, 0);
+                self.words.resize(word + 1, 0);
             }
             if used {
-                self.0[word] |= 1 << (sector % 64);
-            } else {
-                self.0[word] &= !(1 << (sector % 64));
+                self.words[word] |= 1 << (sector % 64);
+            } else if self
+                .shared
+                .get(word)
+                .is_none_or(|bits| bits & (1 << (sector % 64)) == 0)
+            {
+                self.words[word] &= !(1 << (sector % 64));
             }
         }
     }
 
     /// One past the last used sector.
     pub(super) fn end(&self) -> u32 {
-        self.0
+        self.words
             .iter()
             .rposition(|word| *word != 0)
             .map_or(0, |index| {
-                index as u32 * 64 + 64 - self.0[index].leading_zeros()
+                index as u32 * 64 + (64 - self.words[index].leading_zeros())
             })
     }
 
     /// The first sector from `sector` on whose used flag is not `used`, or `end`.
     fn run_end(&self, mut sector: u32, used: bool, end: u32) -> u32 {
         while sector < end {
-            let word = self.0[sector as usize / 64];
+            let word = self.words[sector as usize / 64];
             let differing = if used { !word } else { word } >> (sector % 64);
             if differing != 0 {
                 return (sector + differing.trailing_zeros()).min(end);
             }
-            sector = (sector / 64 + 1) * 64;
+            sector = (sector | 63).saturating_add(1);
         }
         end
     }
@@ -377,6 +399,18 @@ pub(super) struct FreeRuns {
 }
 
 impl FreeRuns {
+    fn allocate_anvil(&mut self, count: u32) -> std::io::Result<u32> {
+        // Anvil stores the offset in the upper 24 bits of a location.
+        let offset = self.allocate(count);
+        if offset > u32::MAX >> 8 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Region sector offset does not fit the location table",
+            ));
+        }
+        Ok(offset)
+    }
+
     /// Takes the lowest of the smallest runs that fit `count` sectors, or appends after the last
     /// used sector. Best fit leaves about half the holes first fit does once chunks keep
     /// changing size.
@@ -424,6 +458,10 @@ pub struct AnvilRegion {
     file_len: u64,
     locations: Box<[u32]>,
     timestamps: Box<[u32]>,
+    // Retain damaged sectors. A zero length keeps an out-of-file pointer
+    // invalid even after a neighboring write extends the file.
+    pending_header_rewrite: bool,
+    invalid_entries: FxHashMap<usize, (u32, u32)>,
     used_sectors: SectorBitmap,
     staged: FxHashMap<usize, AnvilChunkData>,
     pending_external_deletes: Vec<PathBuf>,
@@ -431,6 +469,26 @@ pub struct AnvilRegion {
 }
 
 impl AnvilRegion {
+    // Validate the entire batch before touching the header or external payloads.
+    fn plan_locations(&self) -> std::io::Result<Vec<(usize, u32)>> {
+        let mut free = self.used_sectors.free_runs();
+        let mut indices: Vec<_> = self.staged.keys().copied().collect();
+        indices.sort_unstable();
+        indices
+            .into_iter()
+            .map(|index| {
+                let sectors = self.staged[&index].sector_count();
+                let count = if sectors >= EXTERNAL_CHUNK_THRESHOLD {
+                    1
+                } else {
+                    sectors
+                };
+                let offset = free.allocate_anvil(count)?;
+                Ok((index, (offset << 8) | count))
+            })
+            .collect()
+    }
+
     fn flush_with_sync(
         &mut self,
         sync: bool,
@@ -441,16 +499,22 @@ impl AnvilRegion {
                 && self.unsynced
                 && let Some(file) = &self.file
             {
+                if self.pending_header_rewrite {
+                    write_all_at(file, &self.header_bytes(), 0)?;
+                }
                 sync_file(file)?;
+                self.pending_header_rewrite = false;
                 self.unsynced = false;
                 self.remove_pending_external_deletes();
             }
             return Ok(());
         }
 
-        // Plan on copies so a failed write leaves the region as it was, staged chunks included.
+        let planned = self.plan_locations()?;
+        self.persist_pending_header(&sync_file)?;
+
+        // Plan on copies so failed writes keep staged chunks available for retry.
         let mut used_sectors = self.used_sectors.clone();
-        let mut free_runs = self.used_sectors.free_runs();
         let mut locations = self.locations.clone();
         let mut timestamps = self.timestamps.clone();
         let mut freed = Vec::new();
@@ -458,10 +522,9 @@ impl AnvilRegion {
         let mut writes = Vec::with_capacity(self.staged.len());
         let now = epoch_seconds();
 
-        let mut staged: Vec<_> = self.staged.iter().collect();
-        staged.sort_unstable_by_key(|(index, _)| **index);
-        for (&index, chunk) in staged {
-            let (record, count) = if chunk.sector_count() >= EXTERNAL_CHUNK_THRESHOLD {
+        for (index, location) in planned {
+            let chunk = &self.staged[&index];
+            let record = if chunk.sector_count() >= EXTERNAL_CHUNK_THRESHOLD {
                 let path = self.external_path(index);
                 // A later region sync only has the .mca handle, not this external payload.
                 write_file_atomically(&path, &chunk.compressed_data, true)?;
@@ -475,20 +538,20 @@ impl AnvilRegion {
                         | EXTERNAL_STREAM_FLAG,
                 );
                 stub.resize(SECTOR_BYTES, 0);
-                (stub, 1)
+                stub
             } else {
                 if self.is_external_stub(locations[index])? {
                     stale_external.push(self.external_path(index));
                 }
-                (chunk.to_record(), chunk.sector_count())
+                chunk.to_record()
             };
 
-            let offset = free_runs.allocate(count);
-            used_sectors.set(offset, count, true);
+            let offset = sector_offset(location);
+            used_sectors.set(offset, sector_count(location), true);
             if locations[index] != 0 {
                 freed.push(locations[index]);
             }
-            locations[index] = (offset << 8) | count;
+            locations[index] = location;
             timestamps[index] = now;
             writes.push((offset, record));
         }
@@ -517,9 +580,7 @@ impl AnvilRegion {
 
         let old_locations = std::mem::replace(&mut self.locations, locations);
         let old_timestamps = std::mem::replace(&mut self.timestamps, timestamps);
-        let header = self.header_bytes();
-        let file = self.file()?;
-        if let Err(err) = write_all_at(file, &header, 0) {
+        if let Err(err) = self.publish_header() {
             self.locations = old_locations;
             self.timestamps = old_timestamps;
             return Err(err);
@@ -527,10 +588,13 @@ impl AnvilRegion {
         for location in freed {
             used_sectors.set(sector_offset(location), sector_count(location), false);
         }
+        // A later sync failure leaves the replacement header visible.
+        for index in self.staged.keys() {
+            self.invalid_entries.remove(index);
+        }
         self.file_len = self.file_len.max(file_end).max(HEADER_BYTES as u64);
         self.used_sectors = used_sectors;
         self.pending_external_deletes = stale_external;
-        self.unsynced = true;
         if sync && let Some(file) = &self.file {
             sync_file(file)?;
             self.unsynced = false;
@@ -538,6 +602,40 @@ impl AnvilRegion {
         }
         self.truncate_unused_tail();
         self.staged.clear();
+        Ok(())
+    }
+
+    // A final sector may omit padding. Only the declared inline bytes must
+    // exist before a neighboring write can extend the file with zeros.
+    fn truncated_inline(
+        file: &File,
+        start: u64,
+        count: u32,
+        file_len: u64,
+    ) -> std::io::Result<bool> {
+        let available = file_len.saturating_sub(start);
+        if available < 5 || available >= u64::from(count) * SECTOR_BYTES as u64 {
+            return Ok(false);
+        }
+        let mut header = [0; 5];
+        read_exact_at(file, &mut header, start)?;
+        let declared = (&header[..]).get_u32();
+        Ok(header[4] & EXTERNAL_STREAM_FLAG == 0 && u64::from(declared) + 4 > available)
+    }
+
+    fn persist_pending_header(
+        &mut self,
+        sync_file: impl FnOnce(&File) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        if self.pending_header_rewrite {
+            // Persist the markers before any payload write can make the old
+            // pointers readable, even if publishing the final header fails.
+            let header = self.header_bytes();
+            let file = self.file()?;
+            write_all_at(file, &header, 0)?;
+            sync_file(file)?;
+            self.pending_header_rewrite = false;
+        }
         Ok(())
     }
 
@@ -598,6 +696,17 @@ impl AnvilRegion {
         }
     }
 
+    fn publish_header(&mut self) -> std::io::Result<()> {
+        let header = self.header_bytes();
+        let file = self.file()?;
+        let result = write_all_at(file, &header, 0);
+        // A failed write may have published a prefix. The caller rolls back
+        // the tables, so the next sync must rewrite them even without payloads.
+        self.unsynced = true;
+        self.pending_header_rewrite |= result.is_err();
+        result
+    }
+
     fn header_bytes(&self) -> Vec<u8> {
         let mut header = Vec::with_capacity(HEADER_BYTES);
         for location in &self.locations {
@@ -605,6 +714,14 @@ impl AnvilRegion {
         }
         for timestamp in &self.timestamps {
             header.put_u32(*timestamp);
+        }
+        for (&index, &(location, timestamp)) in &self.invalid_entries {
+            if self.locations[index] == 0 {
+                let start = 4 * index;
+                header[start..start + 4].copy_from_slice(&location.to_be_bytes());
+                let start = start + SECTOR_BYTES;
+                header[start..start + 4].copy_from_slice(&timestamp.to_be_bytes());
+            }
         }
         header
     }
@@ -650,6 +767,8 @@ impl RegionFile for AnvilRegion {
             file_len: 0,
             locations: vec![0; CHUNK_COUNT].into_boxed_slice(),
             timestamps: vec![0; CHUNK_COUNT].into_boxed_slice(),
+            pending_header_rewrite: false,
+            invalid_entries: FxHashMap::default(),
             used_sectors: SectorBitmap::default(),
             staged: FxHashMap::default(),
             pending_external_deletes: Vec::new(),
@@ -682,19 +801,36 @@ impl RegionFile for AnvilRegion {
             }
             let offset = sector_offset(location);
             let count = sector_count(location);
-            // The same checks vanilla's RegionFile runs when it opens a file.
-            if offset < 2 || count == 0 || u64::from(offset) * SECTOR_BYTES as u64 > file_len {
+            let start = u64::from(offset) * SECTOR_BYTES as u64;
+            if offset < 2
+                || count == 0
+                || start > file_len
+                || Self::truncated_inline(&file, start, count, file_len)
+                    .map_err(ChunkReadingError::IoError)?
+            {
                 warn!(
                     "Region file {} has an invalid sector at index {index}: offset {offset}, count {count}",
                     path.display()
                 );
+                let marker = if offset >= 2 && count != 0 {
+                    this.pending_header_rewrite = true;
+                    offset << 8
+                } else {
+                    location
+                };
+                this.invalid_entries.insert(index, (marker, timestamp));
                 continue;
             }
             this.locations[index] = location;
             this.timestamps[index] = timestamp;
-            this.used_sectors.set(offset, count, true);
+            this.used_sectors.claim_record(offset, count);
         }
 
+        if !this.invalid_entries.is_empty() {
+            let sectors = u32::try_from(file_len.div_ceil(SECTOR_BYTES as u64))
+                .map_err(|_| ChunkReadingError::RegionIsInvalid)?;
+            this.used_sectors.set(0, sectors, true);
+        }
         this.file = Some(file);
         this.file_len = file_len;
         Ok(this)
@@ -705,10 +841,17 @@ impl RegionFile for AnvilRegion {
     }
 
     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool> {
-        let was_staged = self.staged.remove(&index).is_some();
+        if let Some(entry) = self.invalid_entries.remove(&index) {
+            if let Err(error) = self.publish_header() {
+                self.invalid_entries.insert(index, entry);
+                return Err(error);
+            }
+            self.staged.remove(&index);
+            return Ok(true);
+        }
         let location = self.locations[index];
         if location == 0 {
-            return Ok(was_staged);
+            return Ok(self.staged.remove(&index).is_some());
         }
 
         let is_external = self.is_external_stub(location)?;
@@ -718,9 +861,7 @@ impl RegionFile for AnvilRegion {
         self.timestamps[index] = 0;
 
         if self.file.is_some() {
-            let header = self.header_bytes();
-            let file = self.file()?;
-            if let Err(err) = write_all_at(file, &header, 0) {
+            if let Err(err) = self.publish_header() {
                 self.locations[index] = old_location;
                 self.timestamps[index] = old_timestamp;
                 return Err(err);
@@ -736,18 +877,25 @@ impl RegionFile for AnvilRegion {
                 }
             }
             self.truncate_unused_tail();
-            self.unsynced = true;
         } else {
             self.used_sectors
                 .set(sector_offset(location), sector_count(location), false);
         }
 
+        self.staged.remove(&index);
         Ok(true)
     }
 
     fn read_chunk(&self, index: usize) -> Result<Option<AnvilChunkData>, ChunkReadingError> {
         if let Some(staged) = self.staged.get(&index) {
             return Ok(Some(staged.clone()));
+        }
+        if self
+            .invalid_entries
+            .get(&index)
+            .is_some_and(|&(marker, _)| sector_offset(marker) >= 2)
+        {
+            return Err(ChunkReadingError::RegionIsInvalid);
         }
         let location = self.locations[index];
         let Some(file) = &self.file else {
@@ -792,6 +940,20 @@ impl RegionFile for AnvilRegion {
         }
 
         AnvilChunkData::from_bytes(record.into()).map(Some)
+    }
+
+    fn read_entity_chunk(&self, index: usize) -> Result<Option<Self::Raw>, ChunkReadingError> {
+        if self.invalid_entries.contains_key(&index) && !self.staged.contains_key(&index) {
+            return Err(ChunkReadingError::RegionIsInvalid);
+        }
+        // A missing external payload is a broken reference, not a missing
+        // region. Other access failures can still be retried.
+        match self.read_chunk(index) {
+            Err(ChunkReadingError::IoError(err)) if err.kind() == std::io::ErrorKind::NotFound => {
+                Err(ChunkReadingError::RegionIsInvalid)
+            }
+            result => result,
+        }
     }
 
     fn decode_chunk(raw: AnvilChunkData) -> Result<Bytes, ChunkReadingError> {
@@ -977,6 +1139,18 @@ mod tests {
     }
 
     #[test]
+    fn anvil_allocation_rejects_offset_truncation() {
+        let last = 0x00ff_ffff;
+        let mut runs = super::FreeRuns {
+            runs: Vec::new(),
+            end: last,
+        };
+        let offset = runs.allocate_anvil(1).unwrap();
+        assert_eq!(sector_offset((offset << 8) | 1), last);
+        assert!(runs.allocate_anvil(1).is_err());
+    }
+
+    #[test]
     fn allocation_takes_the_smallest_hole_that_fits() {
         let mut bitmap = SectorBitmap::default();
         // Used 0..2, hole of 3 at 2..5, used 5..6, hole of 1 at 6, used 7..8, then a used
@@ -1141,5 +1315,219 @@ mod tests {
         let record = chunk.to_record();
         assert_eq!(record.len(), SECTOR_BYTES);
         assert_eq!(&record[..8], &[0, 0, 0, 4, 2, 1, 2, 3]);
+    }
+
+    #[test]
+    fn sync_restores_partial_delete_header_without_staged_chunks() {
+        for invalid in [true, false] {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("r.0.0.mca");
+            let open = || AnvilRegion::open(&path, Vector2::new(0, 0)).unwrap();
+            let encode = |value| {
+                AnvilRegion::encode_chunk(Bytes::from(vec![value]), &AnvilChunkConfig::default())
+                    .unwrap()
+            };
+            let mut region = open();
+            region.stage_chunk(0, encode(1));
+            region.flush(true).unwrap();
+            drop(region);
+            let mut original = std::fs::read(&path).unwrap();
+            let start = 0;
+            if invalid {
+                original[start..start + 4].copy_from_slice(&1u32.to_be_bytes());
+                std::fs::write(&path, &original).unwrap();
+            }
+            let mut region = open();
+            // Model a prefix reaching disk before the rest of the header write fails.
+            let writable = region
+                .file
+                .replace(std::fs::File::open(&path).unwrap())
+                .unwrap();
+            super::write_all_at(&writable, &[0; 4], start as u64).unwrap();
+            assert!(region.delete_chunk(0).is_err());
+            let check = |file: &AnvilRegion| {
+                let result = file.read_entity_chunk(0);
+                if invalid {
+                    assert!(result.is_err());
+                } else {
+                    let raw = result.unwrap().unwrap();
+                    assert_eq!(AnvilRegion::decode_chunk(raw).unwrap().as_ref(), &[1]);
+                }
+            };
+            check(&region);
+            region.file = Some(writable);
+            region.flush(true).unwrap();
+            drop(region);
+            check(&open());
+        }
+    }
+
+    #[test]
+    fn failed_delete_keeps_the_staged_replacement() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("r.0.0.mca");
+        let open = || AnvilRegion::open(&path, Vector2::new(0, 0)).unwrap();
+        let encode = |value| {
+            AnvilRegion::encode_chunk(Bytes::from(vec![value]), &AnvilChunkConfig::default())
+                .unwrap()
+        };
+        let mut region = open();
+        region.stage_chunk(0, encode(1));
+        region.flush(true).unwrap();
+        region.stage_chunk(0, encode(2));
+        let writable = region.file.replace(std::fs::File::open(&path).unwrap());
+        assert!(region.flush(true).is_err());
+        assert!(region.delete_chunk(0).is_err());
+        let check = |file: &AnvilRegion| {
+            let raw = file.read_entity_chunk(0).unwrap().unwrap();
+            assert_eq!(AnvilRegion::decode_chunk(raw).unwrap().as_ref(), &[2]);
+        };
+        check(&region);
+        region.file = writable;
+        region.flush(true).unwrap();
+        drop(region);
+        check(&open());
+    }
+
+    #[test]
+    fn overlapping_entries_keep_the_surviving_record() {
+        for delete in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("r.0.0.mca");
+            let open = || AnvilRegion::open(&path, Vector2::new(0, 0)).unwrap();
+            let encode = |value| {
+                AnvilRegion::encode_chunk(Bytes::from(vec![value]), &AnvilChunkConfig::default())
+                    .unwrap()
+            };
+            let mut initial = open();
+            initial.stage_chunk(0, encode(1));
+            initial.flush(true).unwrap();
+            drop(initial);
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes.copy_within(0..4, 4);
+            std::fs::write(&path, bytes).unwrap();
+            let mut region = open();
+            assert!(region.read_entity_chunk(1).unwrap().is_some());
+            if delete {
+                assert!(region.delete_chunk(1).unwrap());
+            } else {
+                region.stage_chunk(1, encode(2));
+                region.flush(true).unwrap();
+            }
+            region.stage_chunk(2, encode(3));
+            region.flush(true).unwrap();
+            drop(region);
+            let reopened = open();
+            let raw = reopened.read_entity_chunk(0).unwrap().unwrap();
+            assert_eq!(AnvilRegion::decode_chunk(raw).unwrap().as_ref(), &[1]);
+            assert_eq!(reopened.read_entity_chunk(1).unwrap().is_none(), delete);
+        }
+    }
+
+    #[test]
+    fn growth_does_not_complete_truncated_inline_records() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("r.0.0.mca");
+        let open = || AnvilRegion::open(&path, Vector2::new(0, 0)).unwrap();
+        // Empty compound list followed by the root end tag. Missing count
+        // bytes would look identical to a valid empty list after zero fill.
+        let payload = b"\x0a\0\0\x09\0\x08Entities\x0a\0\0\0\0\0";
+        for missing in [0, 5] {
+            let mut bytes = vec![0; super::HEADER_BYTES];
+            bytes[..4].copy_from_slice(&((2u32 << 8) | 1).to_be_bytes());
+            bytes.put_u32(payload.len() as u32 + 1);
+            bytes.put_u8(Compression::NO_COMPRESSION_ID);
+            bytes.extend_from_slice(&payload[..payload.len() - missing]);
+            std::fs::write(&path, bytes).unwrap();
+            let check = |region: &AnvilRegion| {
+                let read = region.read_entity_chunk(0);
+                if missing == 0 {
+                    let raw = read.unwrap().unwrap();
+                    assert_eq!(AnvilRegion::decode_chunk(raw).unwrap().as_ref(), payload);
+                } else {
+                    assert!(read.is_err());
+                }
+            };
+            let mut region = open();
+            check(&region);
+            let neighbor =
+                AnvilRegion::encode_chunk(Bytes::from_static(&[1]), &AnvilChunkConfig::default())
+                    .unwrap();
+            region.stage_chunk(1, neighbor);
+            region.flush(true).unwrap();
+            drop(region);
+            check(&open());
+        }
+    }
+
+    #[test]
+    fn growth_never_revives_a_malformed_sibling() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("r.0.0.mca");
+        let open = || AnvilRegion::open(&path, Vector2::new(0, 0)).unwrap();
+        let payload = Bytes::from_static(&[1, 2, 3]);
+        let encoded =
+            AnvilRegion::encode_chunk(payload.clone(), &AnvilChunkConfig::default()).unwrap();
+        let mut header = vec![0; super::HEADER_BYTES];
+        // Sector 3 is beyond the two-sector header until both chunks are saved.
+        header[..4].copy_from_slice(&((3u32 << 8) | 1).to_be_bytes());
+        std::fs::write(&path, header).unwrap();
+        let mut region = open();
+        assert!(region.read_entity_chunk(0).is_err());
+        region.stage_chunk(1, encoded.clone());
+        region.stage_chunk(2, encoded);
+        region.flush(true).unwrap();
+        drop(region);
+        let mut reopened = open();
+        assert!(reopened.read_entity_chunk(0).is_err());
+        assert!(reopened.delete_chunk(0).unwrap());
+        reopened.stage_chunk(
+            3,
+            AnvilRegion::encode_chunk(Bytes::from_static(&[4]), &AnvilChunkConfig::default())
+                .unwrap(),
+        );
+        reopened.flush(true).unwrap();
+        drop(reopened);
+        let saved = open();
+        assert!(saved.read_entity_chunk(0).unwrap().is_none());
+        for index in [1, 2] {
+            let raw = saved.read_entity_chunk(index).unwrap().unwrap();
+            assert_eq!(AnvilRegion::decode_chunk(raw).unwrap(), payload);
+        }
+    }
+
+    #[test]
+    fn malformed_entry_retirement() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("r.0.0.mca");
+        let mut header = vec![0; SECTOR_BYTES * 2];
+        for entry in header.as_chunks_mut::<4>().0.iter_mut().take(3) {
+            entry.copy_from_slice(&257u32.to_be_bytes());
+        }
+        std::fs::write(&path, header).unwrap();
+        let open = || AnvilRegion::open(&path, Vector2::new(0, 0)).unwrap();
+        let mut region = open();
+        assert!(region.read_entity_chunk(0).is_err());
+        region.stage_chunk(
+            0,
+            AnvilRegion::encode_chunk(Bytes::from_static(&[1, 2, 3]), &AnvilChunkConfig::default())
+                .unwrap(),
+        );
+        let staged = region.read_entity_chunk(0).unwrap().unwrap();
+        assert_eq!(
+            AnvilRegion::decode_chunk(staged).unwrap().as_ref(),
+            &[1, 2, 3]
+        );
+        assert!(region.read_entity_chunk(1).is_err());
+        region.flush(false).unwrap();
+        assert!(region.read_entity_chunk(0).unwrap().is_some());
+        assert!(region.delete_chunk(0).unwrap());
+        assert!(region.delete_chunk(1).unwrap());
+        drop(region);
+        let reopened = open();
+        for i in [0, 1] {
+            assert!(reopened.read_entity_chunk(i).unwrap().is_none());
+        }
+        assert!(reopened.read_entity_chunk(2).is_err());
     }
 }

@@ -149,7 +149,7 @@ impl Level {
 
     async fn generation_destination(&self, pos: Vector2<i32>) -> io::Result<SyncEntityChunk> {
         match self.load_single_entity_chunk(pos).await {
-            Ok((chunk, _)) => Ok(chunk),
+            Ok(chunk) => Ok(chunk),
             Err(crate::chunk::ChunkReadingError::ChunkNotExist) => Ok(Arc::new(ChunkEntityData {
                 x: pos.x,
                 z: pos.y,

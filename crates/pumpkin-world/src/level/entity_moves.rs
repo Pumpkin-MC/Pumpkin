@@ -137,7 +137,7 @@ impl Level {
                         if let std::collections::hash_map::Entry::Vacant(entry) = chunks.entry(pos)
                         {
                             let chunk = match self.load_single_entity_chunk(pos).await {
-                                Ok((chunk, _)) => Some(chunk),
+                                Ok(chunk) => Some(chunk),
                                 Err(ChunkReadingError::ChunkNotExist) => None,
                                 Err(err) => return Err(err),
                             };

@@ -55,7 +55,7 @@ impl World {
         );
     }
 
-    pub(in crate::world) fn broadcast_bedrock_grouped<'a, P: BClientPacket>(
+    pub(crate) fn broadcast_bedrock_grouped<'a, P: BClientPacket>(
         packet: &P,
         recipients: impl Iterator<Item = &'a Arc<BedrockClient>>,
     ) {

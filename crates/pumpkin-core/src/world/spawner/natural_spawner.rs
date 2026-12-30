@@ -27,9 +27,10 @@ use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::world::BlockAccessor;
 use rand::seq::IndexedRandom;
 use rand::{RngExt, rng};
+use rustc_hash::FxHashMap;
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 const MAGIC_NUMBER: i32 = 17 * 17;
@@ -366,7 +367,16 @@ impl PotentialCalculator {
     }
 }
 
+// Movement, boarding and dismounting can change eligibility and location
+// between a recount and removal. Reverse only what this state counted.
+#[derive(Clone, Debug)]
+struct SpawnContribution {
+    local_chunk: Option<Vector2<i32>>,
+    charge: Option<PointCharge>,
+}
+
 pub struct SpawnState {
+    contributions: Mutex<FxHashMap<i32, SpawnContribution>>,
     spawnable_chunk_count: i32,
     pub mob_category_counts: MobCounts,
     spawn_potential: PotentialCalculator,
@@ -376,6 +386,12 @@ pub struct SpawnState {
 impl Clone for SpawnState {
     fn clone(&self) -> Self {
         Self {
+            contributions: Mutex::new(
+                self.contributions
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            ),
             spawnable_chunk_count: self.spawnable_chunk_count,
             mob_category_counts: self.mob_category_counts.clone(),
             spawn_potential: self.spawn_potential.clone(),
@@ -387,6 +403,7 @@ impl Clone for SpawnState {
 impl fmt::Debug for SpawnState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SpawnState")
+            .field("contributions", &self.contributions)
             .field("spawnable_chunk_count", &self.spawnable_chunk_count)
             .field("mob_category_counts", &self.mob_category_counts)
             .field("spawn_potential", &self.spawn_potential)
@@ -408,6 +425,7 @@ impl SpawnState {
     #[must_use]
     pub fn empty() -> Self {
         Self {
+            contributions: Mutex::default(),
             spawnable_chunk_count: 0,
             mob_category_counts: MobCounts::default(),
             spawn_potential: PotentialCalculator::default(),
@@ -420,61 +438,64 @@ impl SpawnState {
     }
 
     pub fn add_entity(&self, world: &World, entity: &dyn EntityBase) {
-        if let Some(mob) = entity.get_mob()
+        let base = entity.get_entity();
+        let kind = base.entity_type;
+        if kind.category == &MobCategory::MISC {
+            return;
+        }
+        let mob = entity.get_mob();
+        if let Some(mob) = mob
             && (mob.get_mob_entity().persistence_required.load(Relaxed)
                 || mob.requires_custom_persistence())
         {
             return;
         }
-        let base_entity = entity.get_entity();
-        let entity_type = base_entity.entity_type;
-        if entity_type.category == &MobCategory::MISC {
-            return;
-        }
-        let entity_pos = base_entity.block_pos.load();
-        if let Some(cost) = world
+        let pos = base.block_pos.load();
+        let charge = world
             .environment_attributes()
-            .get_natural_mob_spawn_cost(entity_type, &entity_pos)
-        {
-            self.spawn_potential.add_charge(&entity_pos, cost.charge);
+            .get_natural_mob_spawn_cost(kind, &pos)
+            .map(|cost| PointCharge(pos, cost.charge));
+        let local_chunk = (mob.is_some() || kind.mob).then(|| base.chunk_pos.load());
+        let mut contributions = self
+            .contributions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let std::collections::hash_map::Entry::Vacant(entry) = contributions.entry(base.entity_id)
+        else {
+            return;
+        };
+        if let Some(point) = &charge {
+            self.spawn_potential.add_charge(&point.0, point.1);
         }
-        if entity.get_mob().is_some() || entity_type.mob {
-            self.local_mob_cap_calculator.add_mob(
-                base_entity.chunk_pos.load(),
-                world,
-                entity_type.category,
-            );
+        if let Some(chunk) = local_chunk {
+            self.local_mob_cap_calculator
+                .add_mob(chunk, world, kind.category);
         }
-        self.mob_category_counts.add(entity_type.category);
+        self.mob_category_counts.add(kind.category);
+        entry.insert(SpawnContribution {
+            local_chunk,
+            charge,
+        });
     }
 
     pub fn remove_entity(&self, world: &World, entity: &dyn EntityBase) {
-        if let Some(mob) = entity.get_mob()
-            && (mob.get_mob_entity().persistence_required.load(Relaxed)
-                || mob.requires_custom_persistence())
-        {
+        let base = entity.get_entity();
+        let mut contributions = self
+            .contributions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(counted) = contributions.remove(&base.entity_id) else {
             return;
+        };
+        let category = base.entity_type.category;
+        if let Some(point) = counted.charge {
+            self.spawn_potential.remove_charge(&point.0, point.1);
         }
-        let base_entity = entity.get_entity();
-        let entity_type = base_entity.entity_type;
-        if entity_type.category == &MobCategory::MISC {
-            return;
+        if let Some(chunk) = counted.local_chunk {
+            self.local_mob_cap_calculator
+                .remove_mob(chunk, world, category);
         }
-        let entity_pos = base_entity.block_pos.load();
-        if let Some(cost) = world
-            .environment_attributes()
-            .get_natural_mob_spawn_cost(entity_type, &entity_pos)
-        {
-            self.spawn_potential.remove_charge(&entity_pos, cost.charge);
-        }
-        if entity.get_mob().is_some() || entity_type.mob {
-            self.local_mob_cap_calculator.remove_mob(
-                base_entity.chunk_pos.load(),
-                world,
-                entity_type.category,
-            );
-        }
-        self.mob_category_counts.remove(entity_type.category);
+        self.mob_category_counts.remove(category);
     }
 
     pub fn new(
@@ -482,40 +503,17 @@ impl SpawnState {
         entities: &ArcSwap<Vec<Arc<dyn EntityBase>>>,
         world: &World,
     ) -> Self {
-        let potential = PotentialCalculator::default();
-        let local_mob_cap = LocalMobCapCalculator::for_world(world);
-        let counter = MobCounts::default();
-        for entity in entities.load().iter() {
-            if let Some(mob) = entity.get_mob()
-                && (mob.get_mob_entity().persistence_required.load(Relaxed)
-                    || mob.requires_custom_persistence())
-            {
-                continue;
-            }
-            let base_entity = entity.get_entity();
-            let entity_type = base_entity.entity_type;
-            if entity_type.category == &MobCategory::MISC {
-                continue;
-            }
-            let chunk_pos = base_entity.chunk_pos.load();
-            let entity_pos = base_entity.block_pos.load();
-            if let Some(cost) = world
-                .environment_attributes()
-                .get_natural_mob_spawn_cost(entity_type, &entity_pos)
-            {
-                potential.add_charge(&entity_pos, cost.charge);
-            }
-            if entity.get_mob().is_some() || entity_type.mob {
-                local_mob_cap.add_mob(chunk_pos, world, entity_type.category);
-            }
-            counter.add(entity_type.category);
-        }
-        Self {
+        let state = Self {
             spawnable_chunk_count: chunk_count,
-            mob_category_counts: counter,
-            spawn_potential: potential,
-            local_mob_cap_calculator: local_mob_cap,
+            local_mob_cap_calculator: LocalMobCapCalculator::for_world(world),
+            contributions: Mutex::default(),
+            mob_category_counts: MobCounts::default(),
+            spawn_potential: PotentialCalculator::default(),
+        };
+        for entity in entities.load().iter() {
+            state.add_entity(world, entity.as_ref());
         }
+        state
     }
 
     #[inline]
@@ -979,7 +977,7 @@ pub fn spawn_category_for_position(
                             .get_mob()
                             .is_some_and(|mob| mob.is_max_group_size_reached(group_size));
                         entity.init_data_tracker();
-                        world.track_spawned_entity(&entity, Some(spawn_state));
+                        world.add_entity_with(entity, || true, Some(spawn_state));
                         if cluster_size >= entity_type.limit_per_chunk {
                             return;
                         }

@@ -263,6 +263,31 @@ pub struct Server {
     world_info_writer: Arc<dyn WorldInfoWriter>,
 }
 
+/// Break the provisional client/player cycle on rejection or cancellation.
+struct ProvisionalClientPlayer(Option<Arc<Player>>);
+
+impl Drop for ProvisionalClientPlayer {
+    fn drop(&mut self) {
+        let Some(player) = self.0.take() else {
+            return;
+        };
+        let slot = match player.client.as_ref() {
+            ClientPlatform::Java(client) => &client.player,
+            ClientPlatform::Bedrock(client) => &client.player,
+            ClientPlatform::SimulatedPlayer(_) => return,
+        };
+        // A late cancellation must not clear a replacement session.
+        let current = slot.load();
+        if current
+            .as_ref()
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, &player))
+        {
+            slot.compare_and_swap(&current, Arc::new(None));
+        }
+    }
+}
+
 /// Unload events can reenter the guest that requested the unload. Poll them
 /// in the caller's task so they inherit its admission. If the caller leaves,
 /// the server finishes the same tracked future instead of restarting cleanup.
@@ -406,6 +431,7 @@ impl Server {
             Duration::from_secs(advanced_config.player_data.save_player_cron_interval),
             advanced_config.player_data.save_player_data,
         );
+        player_data_storage.index_vehicle_owners()?;
         let advancement_manager = Arc::new(AdvancementManager::new(
             players_dir.clone(),
             advanced_config.advancement.enabled,
@@ -1046,6 +1072,15 @@ impl Server {
             return Err("Cannot unload the primary/default world".to_string());
         }
 
+        // A transfer callback can request unload synchronously. In that case
+        // reject the unload rather than waiting on its own publication.
+        let mut admission = world_to_unload
+            .transfers_open
+            .try_write()
+            .map_err(|_| format!("Cannot unload world '{name}' during a transfer"))?;
+        if !*admission {
+            return Err(format!("World '{name}' is already unloading"));
+        }
         let player_count =
             world_to_unload.players.load().len() + world_to_unload.players_in_credits.load().len();
         if player_count > 0 {
@@ -1063,6 +1098,8 @@ impl Server {
         // Closing storage retires owners permanently. Once started, finish removing
         // the world even if the command or plugin waiting for it is cancelled.
         let server = world_to_unload.server.upgrade().ok_or("Server stopped")?;
+        *admission = false;
+        drop(admission);
         let unload = self
             .tasks
             .track_future(async move { server.finish_unload(world_to_unload).await });
@@ -1088,6 +1125,8 @@ impl Server {
         world_to_unload.unload().await;
         // Unload handlers can reopen regions after shutdown flushed them.
         world_to_unload.level.flush_all_regions().await;
+        self.player_data_storage
+            .close_vehicle_dimension(&world_to_unload);
         if !Arc::ptr_eq(&world_to_unload.level_info, &self.level_info)
             && let Err(err) = self.save_world_spawn(&world_to_unload)
         {
@@ -1277,6 +1316,9 @@ impl Server {
             }
         }
 
+        if let Err(error) = self.player_data_storage.settle_departures(self).await {
+            result = Err(error);
+        }
         if let Err(err) = self.player_data_storage.save_all_players(self) {
             error!("Failed to save player data: {err}");
             result = result.and(Err(format!("Failed to save player data: {err}")));
@@ -1346,12 +1388,26 @@ impl Server {
     fn load_player_world(
         &self,
         id: &uuid::Uuid,
+        client: &ClientPlatform,
     ) -> Option<(Arc<World>, Option<pumpkin_nbt::compound::NbtCompound>)> {
         if self.worlds.load().is_empty() {
             return None;
         }
         let respawn_world = self.find_respawn_dimension();
-        let Ok(Some(data)) = self.player_data_storage.load_data(id) else {
+        // An unreadable recovery marker leaves vehicle ownership undecided.
+        let Some(data) = self
+            .player_data_storage
+            .load_data(id)
+            .map_err(|_| {
+                client.try_kick(
+                    DisconnectReason::Kicked,
+                    &pumpkin_util::text::TextComponent::text(
+                        "Could not load your saved player data. Please try again later.",
+                    ),
+                );
+            })
+            .ok()?
+        else {
             return Some((respawn_world, None));
         };
         let Some(dimension_key) = data.get_string("Dimension") else {
@@ -1364,7 +1420,7 @@ impl Server {
         Some((self.get_world_from_dimension(dimension), Some(data)))
     }
 
-    pub fn add_player(
+    pub async fn add_player(
         self: &Arc<Self>,
         client: Arc<ClientPlatform>,
         profile: GameProfile,
@@ -1376,7 +1432,28 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .gamemode;
 
-        let (world, nbt) = self.load_player_world(&profile.id)?;
+        let _login = self.player_data_storage.begin_login(profile.id)?;
+        if self.get_player_by_uuid(profile.id).is_some()
+            || self.player_data_storage.is_departing(profile.id)
+        {
+            return None;
+        }
+        if let Err(error) = self
+            .player_data_storage
+            .settle_departure(self, profile.id)
+            .await
+        {
+            error!(
+                "Failed to settle previous vehicle for {}: {error}",
+                profile.id
+            );
+            client.try_kick(
+                DisconnectReason::Kicked,
+                &TextComponent::text("Could not restore your vehicle. Please try again later."),
+            );
+            return None;
+        }
+        let (world, nbt) = self.load_player_world(&profile.id, &client)?;
 
         let mut player = Player::new(
             client,
@@ -1388,6 +1465,7 @@ impl Server {
 
         if let Some(mut nbt_data) = nbt {
             player.read_nbt(&mut nbt_data);
+
             // The data file itself proves this is a returning player. Older Bedrock
             // sessions could persist HasPlayedBefore as false and mask a valid Pos.
             player.has_played_before.store(true, Ordering::Relaxed);
@@ -1397,6 +1475,7 @@ impl Server {
         let player = Arc::new(player);
         // Joining already sends play packets, which must reach `PacketSentEvent` for translation.
         player.client.set_player(player.clone());
+        let mut pending = ProvisionalClientPlayer(Some(player.clone()));
         let player_clone = player.clone();
         self.spawn_task(async move {
             let properties = player_clone.gameprofile.properties.load().clone();
@@ -1420,10 +1499,12 @@ impl Server {
             advancements.player = Arc::downgrade(&player);
         };
 
-        self.admit_new_player(player, world, config)
+        let admitted = self.admit_new_player(player, world, config).await?;
+        pending.0 = None;
+        Some(admitted)
     }
 
-    fn admit_new_player(
+    async fn admit_new_player(
         self: &Arc<Self>,
         player: Arc<Player>,
         world: Arc<World>,
@@ -1433,12 +1514,26 @@ impl Server {
             self;
             &mut PlayerLoginEvent::new(player.clone(), TextComponent::text("You have been kicked from the server"));
             'after: {
+                // Login listeners can unload or replace the selected world.
+                // Keep the embedded tree in player storage until it is safe to publish.
+                let Some(admission) = world.player_admission().await.filter(|_| {
+                    self.worlds.load().iter().any(|active| Arc::ptr_eq(active, &world))
+                        && Arc::ptr_eq(&player.world(), &world)
+                }) else {
+                    player.kick(DisconnectReason::Kicked, &TextComponent::text("World unavailable. Please try again later."));
+                    return None;
+                };
+                if let Err(error) = world.hand_back_vehicle(&player, &self.player_data_storage).await {
+                    error!("Failed to restore vehicle for {}: {error}", player.gameprofile.id);
+                    player.kick(DisconnectReason::Kicked, &TextComponent::text("Could not restore your vehicle. Please try again later."));
+                    return None;
+                }
                 player.screen_handler_sync_handler.store_player(player.clone());
                 if !self.admit_player(&world, &player) {
                     player.kick(DisconnectReason::Shutdown, &TextComponent::text("Server stopped"));
-                    player.client.clear_player();
                     return None;
                 }
+                drop(admission);
                 Some({
                     if player.client.should_persist_player_data() {
                         let mut user_cache = self
@@ -1477,7 +1572,6 @@ impl Server {
 
             'cancelled: {
                 player.kick(DisconnectReason::Kicked, &event.kick_message);
-                player.client.clear_player();
                 None
             }
         }}
@@ -1512,19 +1606,12 @@ impl Server {
             .await
     }
 
-    /// Admits a simulated player with the given spawn options.
-    pub async fn spawn_simulated_player_with_options(
-        self: &Arc<Self>,
+    fn validate_simulated_spawn(
+        &self,
         world: &Arc<World>,
         name: &str,
         position: Vector3<f64>,
-        gamemode: GameMode,
-        options: SimulatedPlayerOptions,
-    ) -> Result<Arc<SimulatedPlayer>, String> {
-        let SimulatedPlayerOptions {
-            persistent,
-            counts_toward_sleep,
-        } = options;
+    ) -> Result<(), String> {
         if name.is_empty() || name.len() > 16 || name.chars().any(char::is_control) {
             return Err("Invalid simulated player name".to_string());
         }
@@ -1539,6 +1626,23 @@ impl Server {
         {
             return Err("Simulated player world is not loaded by this server".to_string());
         }
+        Ok(())
+    }
+
+    /// Admits a simulated player with the given spawn options.
+    pub async fn spawn_simulated_player_with_options(
+        self: &Arc<Self>,
+        world: &Arc<World>,
+        name: &str,
+        position: Vector3<f64>,
+        gamemode: GameMode,
+        options: SimulatedPlayerOptions,
+    ) -> Result<Arc<SimulatedPlayer>, String> {
+        let SimulatedPlayerOptions {
+            persistent,
+            counts_toward_sleep,
+        } = options;
+        self.validate_simulated_spawn(world, name, position)?;
         let id = if persistent {
             uuid::Uuid::new_v3(
                 &uuid::Uuid::NAMESPACE_OID,
@@ -1547,6 +1651,19 @@ impl Server {
         } else {
             uuid::Uuid::new_v4()
         };
+        let _login = self
+            .player_data_storage
+            .begin_login(id)
+            .ok_or("Player login already in progress")?;
+        if self.get_player_by_uuid(id).is_some() || self.player_data_storage.is_departing(id) {
+            return Err("The previous player session is still saving".to_owned());
+        }
+        if persistent {
+            self.player_data_storage
+                .settle_departure(self, id)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
         let profile = GameProfile {
             id,
             name: name.to_string(),
@@ -1569,7 +1686,11 @@ impl Server {
             player = self
                 .runtime
                 .spawn_blocking(move || {
-                    if let Ok(Some(mut data)) = server.player_data_storage.load_data(&id) {
+                    if let Some(mut data) = server
+                        .player_data_storage
+                        .load_data(&id)
+                        .map_err(|error| error.to_string())?
+                    {
                         player.read_nbt(&mut data);
                     }
                     let mut advancements = player
@@ -1580,10 +1701,10 @@ impl Server {
                         warn!("Error loading player {id}: {error}");
                     }
                     drop(advancements);
-                    player
+                    Ok::<_, String>(player)
                 })
                 .await
-                .map_err(|error| format!("Failed to load simulated player: {error}"))?;
+                .map_err(|error| format!("Failed to load simulated player: {error}"))??;
         }
         if self.get_player_by_name(name).is_some() {
             return Err(format!("Player '{name}' is already online"));
@@ -1602,7 +1723,9 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .player = Arc::downgrade(&player);
 
-        let Some((player, world)) = self.admit_new_player(player, world.clone(), Some(config))
+        let Some((player, world)) = self
+            .admit_new_player(player, world.clone(), Some(config))
+            .await
         else {
             return Err("Simulated player login was cancelled".to_string());
         };
@@ -1720,10 +1843,23 @@ impl Server {
         self.tasks.wait().await;
         debug!("Done awaiting tasks for server");
 
-        info!("Starting worlds");
-        for world in self.worlds.load().iter() {
-            if let Err(err) = world.shutdown().await {
+        if let Err(error) = self.player_data_storage.settle_departures(self).await {
+            error!("Incomplete shutdown: {error}");
+        }
+        // A vehicle may have crossed dimensions. Its destination must be
+        // able to retire the previous checkpoint before either store closes.
+        let worlds = self.worlds.load_full();
+        for world in worlds.iter() {
+            *world.transfers_open.write().await = false;
+        }
+        for world in worlds.iter() {
+            if let Err(err) = world.save_for_shutdown().await {
                 error!("Failed to save dimension during shutdown: {err}");
+            }
+        }
+        for world in worlds.iter() {
+            if let Err(err) = world.close_storage().await {
+                error!("Failed to close dimension storage during shutdown: {err}");
             }
         }
         let map_manager = self.map_manager.clone();
@@ -2253,6 +2389,9 @@ impl Server {
                 world.finish_regional_ticks().await?;
                 world.maintain_regions().await?;
                 world.flush_tick_blocks().await?;
+                // Commands still run while simulation and ordinary portals are frozen.
+                world.drain_command_transfers().await?;
+                let rides = world.capture_vehicle_rides(&world.players.load());
                 world.process_player_packets(self).await?;
                 let ticking_server = self.clone();
                 world
@@ -2261,6 +2400,7 @@ impl Server {
                         move |_, player| player.tick(&ticking_server),
                     )
                     .await?;
+                world.record_vehicle_rides(rides);
                 world.maintain_regions().await?;
                 Ok(())
             }

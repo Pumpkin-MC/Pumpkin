@@ -1,6 +1,7 @@
 use crate::block::blocks::chests::chest_container;
 use crate::block::blocks::composter::ComposterBlock;
 use crate::block::entities::BlockEntity;
+use crate::block::entities::jukebox::JukeboxBlockEntity;
 use crate::entity::EntityBase;
 use crate::entity::item::ItemEntity;
 use crate::plugin::api::events::inventory::hopper_inventory_search::HopperInventorySearchEvent;
@@ -373,14 +374,57 @@ impl HopperBlockEntity {
         into: &dyn Inventory,
         source: &dyn Inventory,
     ) -> Result<bool, ItemStack> {
+        Self::try_take_from_source_if(into, source, || true)
+    }
+
+    /// A source can reject fuel without ever reading destination slots.
+    /// Check readiness after source permission and again after the debit, which
+    /// may invoke listeners and invalidate the destination.
+    pub(crate) fn try_take_from_source_if(
+        into: &dyn Inventory,
+        source: &dyn Inventory,
+        ready: impl Fn() -> bool,
+    ) -> Result<bool, ItemStack> {
+        Self::take_from_live_source(into, source, ready, || true)
+    }
+
+    pub(crate) fn source_liveness<'a>(
+        world: &'a World,
+        pos: BlockPos,
+        source: &dyn Inventory,
+    ) -> impl Fn() -> bool + 'a {
+        // Direct block inventories can be replaced by a callback during the debit.
+        let original = world
+            .get_live_block_entity(&pos)
+            .filter(|block| std::ptr::addr_eq(block.as_any(), source.as_any()));
+        move || {
+            original.as_ref().is_none_or(|original| {
+                world
+                    .get_live_block_entity(&pos)
+                    .is_some_and(|live| Arc::ptr_eq(&live, original))
+            })
+        }
+    }
+
+    pub(crate) fn take_from_live_source(
+        into: &dyn Inventory,
+        source: &dyn Inventory,
+        ready: impl Fn() -> bool,
+        source_is_live: impl Fn() -> bool,
+    ) -> Result<bool, ItemStack> {
         let direction = BlockDirection::Down;
         for n in 0..Self::slot_count(source, direction) {
             let slot = Self::slot_at(source, direction, n);
             let item = source.get_stack(slot);
-            if !item.is_empty()
-                && Self::can_take_item_from_container(into, source, &item, slot, direction)
-                && Self::transfer_one(source, slot, &item, into)?
+            if item.is_empty()
+                || !Self::can_take_item_from_container(into, source, &item, slot, direction)
             {
+                continue;
+            }
+            if !ready() || !source_is_live() {
+                return Ok(false);
+            }
+            if Self::transfer_one(source, slot, &item, into, &ready, &source_is_live)? {
                 return Ok(true);
             }
         }
@@ -393,16 +437,34 @@ impl HopperBlockEntity {
         slot: usize,
         approved: &ItemStack,
         into: &dyn Inventory,
+        ready: impl Fn() -> bool,
+        source_is_live: impl Fn() -> bool,
     ) -> Result<bool, ItemStack> {
+        if let Some(jukebox) = source.as_any().downcast_ref::<JukeboxBlockEntity>() {
+            return jukebox.transfer_record(approved, |disc| {
+                if ready() {
+                    Self::add_item(Some(source), into, disc, None)
+                } else {
+                    disc
+                }
+            });
+        }
         let Some(taken) = Self::take_one(source, slot, approved) else {
             return Ok(false);
         };
         let count = taken.item_count;
-        let leftover = Self::add_item(Some(source), into, taken, None);
+        let leftover = if ready() {
+            Self::add_item(Some(source), into, taken, None)
+        } else {
+            taken
+        };
         if leftover.is_empty() {
             // Furnace XP stays stored: vanilla only pays it out to a player or on break.
             source.mark_dirty();
             return Ok(true);
+        }
+        if !source_is_live() {
+            return Err(leftover);
         }
         let moved = leftover.item_count < count;
         Self::put_back(source, slot, leftover).map_or(Ok(moved), Err)
@@ -443,6 +505,7 @@ impl HopperBlockEntity {
             if container.is_empty() {
                 return false;
             }
+            let source_is_live = Self::source_liveness(world, *pos_up, container.as_ref());
             let direction = BlockDirection::Down;
             for n in 0..Self::slot_count(container.as_ref(), direction) {
                 let i = Self::slot_at(container.as_ref(), direction, n);
@@ -480,7 +543,17 @@ impl HopperBlockEntity {
                 ) {
                     continue;
                 }
-                match Self::transfer_one(container.as_ref(), i, &item, self) {
+                if !source_is_live() {
+                    return false;
+                }
+                match Self::transfer_one(
+                    container.as_ref(),
+                    i,
+                    &item,
+                    self,
+                    || true,
+                    &source_is_live,
+                ) {
                     Ok(true) => return true,
                     Ok(false) => {}
                     Err(leftover) => {
@@ -681,6 +754,16 @@ impl HopperBlockEntity {
         if !Self::can_place_item_in_container(to, stack, slot, direction) {
             return;
         }
+        // A jukebox removes its entire stack, including oversized RecordItem
+        // data. Java assigns it to the first empty slot and limits it there.
+        let mut insert = |dst: &mut ItemStack, limit: u8| {
+            if dst.is_empty()
+                && from.is_some_and(|source| source.as_any().is::<JukeboxBlockEntity>())
+            {
+                stack.item_count = stack.item_count.min(limit).min(stack.get_max_stack_size());
+            }
+            Self::merge_into_slot(dst, stack, limit)
+        };
         // Vanilla `wasEmpty` only matters for a hopper target. Read under the same lock as the
         // insert and the cooldown, so two sources filling one empty hopper can't both see it empty.
         if let Some(hopper) = to.as_any().downcast_ref::<Self>() {
@@ -689,15 +772,13 @@ impl HopperBlockEntity {
             let Some(dst) = items.get_mut(slot) else {
                 return;
             };
-            if !Self::merge_into_slot(dst, stack, hopper.get_max_count_per_stack()) {
+            if !insert(dst, hopper.get_max_count_per_stack()) {
                 return;
             }
             if was_empty {
                 hopper.set_cooldown_after_insert(from);
             }
-        } else if !to.update_stack(slot, &mut |dst| {
-            Self::merge_into_slot(dst, stack, to.get_max_count_per_stack())
-        }) {
+        } else if !to.update_stack(slot, &mut |dst| insert(dst, to.get_max_count_per_stack())) {
             // One lock for read and write: a parallel write would otherwise be overwritten by a stale copy.
             return;
         }
@@ -879,6 +960,32 @@ mod tests {
         let hopper = HopperBlockEntity::new(BlockPos::new(0, 0, 0));
         hopper.set_stack(0, stack);
         hopper
+    }
+
+    #[test]
+    fn hopper_cart_destination_lost_after_debit_restores_the_source() {
+        let source = hopper_holding(diamond());
+        let target = hopper_holding(ItemStack::EMPTY.clone());
+        let result =
+            HopperBlockEntity::try_take_from_source_if(&target, &source, || !source.is_empty());
+        assert!(matches!(result, Ok(false)));
+        assert_eq!(source.get_stack(0).item_count, 1);
+        assert!(target.is_empty());
+    }
+
+    #[test]
+    fn hopper_cart_returns_the_debit_when_both_inventories_retire() {
+        let source = hopper_holding(diamond());
+        let target = hopper_holding(ItemStack::EMPTY.clone());
+        let result = HopperBlockEntity::take_from_live_source(
+            &target,
+            &source,
+            || !source.is_empty(),
+            || !source.is_empty(),
+        );
+        assert!(matches!(result, Err(item) if item.item == &Item::DIAMOND && item.item_count == 1));
+        assert!(source.is_empty());
+        assert!(target.is_empty());
     }
 
     #[test]

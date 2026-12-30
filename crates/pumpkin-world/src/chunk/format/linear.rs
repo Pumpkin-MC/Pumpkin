@@ -1,4 +1,4 @@
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -125,7 +125,6 @@ impl ChunkBitmap {
         }
     }
 
-    #[allow(dead_code)]
     const fn get(&self, index: usize) -> bool {
         let byte = index / 8;
         let bit = index % 8;
@@ -228,6 +227,7 @@ impl BucketSizeEntry {
 /// A bucket's data as stored in the file, with the hash its size entry records.
 #[derive(Clone, PartialEq, Debug)]
 struct CompressedBucket {
+    decoded_len: usize,
     data: Box<[u8]>,
     compression_level: i8,
     xxhash: u64,
@@ -299,6 +299,19 @@ impl BucketChunkEntry {
 // Main LinearV2File struct
 // ---------------------------------------------------------------------------
 
+// A hash failure makes every slot unreadable. Keep the original bucket until
+// explicit writes cover every apparent record, including bitmap-only hints.
+struct DamagedBucket {
+    required: FxHashSet<usize>,
+    replaced: FxHashSet<usize>,
+}
+
+impl DamagedBucket {
+    fn complete(&self) -> bool {
+        !self.replaced.is_empty() && self.required.is_subset(&self.replaced)
+    }
+}
+
 pub struct LinearV2File {
     path: PathBuf,
 
@@ -318,6 +331,7 @@ pub struct LinearV2File {
     /// The compressed bytes, compression level and xxhash64 of each bucket as last compressed.
     /// `None` marks a bucket with staged chunks, the only ones a flush compresses again.
     buckets: Vec<Option<CompressedBucket>>,
+    damaged: FxHashMap<usize, DamagedBucket>,
     staged: bool,
     /// The file was written without a sync since the last sync.
     unsynced: bool,
@@ -333,6 +347,7 @@ impl LinearV2File {
             timestamps: vec![0; CHUNK_COUNT].into_boxed_slice(),
             chunks_data: vec![None; CHUNK_COUNT].into_boxed_slice(),
             buckets: vec![None; Self::bucket_count(DEFAULT_GRID_SIZE)],
+            damaged: FxHashMap::default(),
             staged: false,
             unsynced: false,
         }
@@ -384,6 +399,106 @@ impl LinearV2File {
         (cz / stride) * grid_size as usize + (cx / stride)
     }
 
+    // Never load payloads from a damaged bucket. Its layout can only add
+    // occupancy hints, and cannot reveal records concealed by corrupt lengths.
+    fn repair_slots(
+        compressed: &[u8],
+        budget: &mut usize,
+        bitmap: &ChunkBitmap,
+        bucket: usize,
+        grid: u8,
+    ) -> FxHashSet<usize> {
+        let indices = (0..Self::chunks_per_bucket(grid))
+            .map(|local| Self::global_chunk_index(bucket, local, grid));
+        let mut scan = || {
+            // A failed decompression may have used the whole remaining allowance.
+            let limit = std::mem::take(budget);
+            let mut raw = Bytes::from(zrip::decompress_with_limit(compressed, limit).ok()?);
+            *budget = limit - raw.len();
+            let mut occupied = FxHashSet::default();
+            for index in indices.clone() {
+                let entry = BucketChunkEntry::read_from(&mut raw).ok()?;
+                if entry.data.is_some() || bitmap.get(index) {
+                    occupied.insert(index);
+                }
+            }
+            raw.is_empty().then_some(occupied)
+        };
+        scan().unwrap_or_else(|| indices.collect())
+    }
+
+    fn mark_changed(&mut self, index: usize) {
+        let bucket = Self::chunk_bucket_index(index, self.grid_size);
+        if let Some(repair) = self.damaged.get_mut(&bucket) {
+            repair.replaced.insert(index);
+            if !repair.complete() {
+                return;
+            }
+        }
+        self.buckets[bucket] = None;
+        self.staged = true;
+    }
+
+    fn pending_repair(&self) -> bool {
+        self.damaged
+            .values()
+            .any(|repair| !repair.replaced.is_empty())
+    }
+
+    fn check_repairs(&self, indices: Option<&[usize]>) -> std::io::Result<()> {
+        let incomplete = indices.map_or_else(
+            || self.pending_repair(),
+            |indices| {
+                indices.iter().any(|&index| {
+                    self.damaged
+                        .contains_key(&Self::chunk_bucket_index(index, self.grid_size))
+                })
+            },
+        );
+        if incomplete {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidData,
+                "Incomplete replacement of a damaged Linear bucket",
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_bucket_table(
+        buf: &mut Bytes,
+        bucket_count: usize,
+    ) -> Result<Vec<BucketSizeEntry>, ChunkReadingError> {
+        let total_bucket_meta = bucket_count * BucketSizeEntry::SIZE;
+        if buf.remaining() < total_bucket_meta {
+            return Err(ChunkReadingError::IoError(std::io::Error::from(
+                ErrorKind::UnexpectedEof,
+            )));
+        }
+        let mut bucket_entries: Vec<BucketSizeEntry> = Vec::with_capacity(bucket_count);
+        for _ in 0..bucket_count {
+            bucket_entries.push(BucketSizeEntry::from_bytes(buf)?);
+        }
+
+        // Work out where the footer starts so we can validate it without
+        // consuming the bucket data bytes yet.
+        let total_compressed: usize = bucket_entries.iter().map(|e| e.size as usize).sum();
+        if buf.remaining() < total_compressed + SIGNATURE.len() {
+            return Err(ChunkReadingError::IoError(std::io::Error::from(
+                ErrorKind::UnexpectedEof,
+            )));
+        }
+        let footer_offset = total_compressed;
+        {
+            let footer = &buf[footer_offset..footer_offset + SIGNATURE.len()];
+            if footer != SIGNATURE {
+                error!("Linear v2: invalid footer signature");
+                return Err(ChunkReadingError::InvalidHeader);
+            }
+        }
+
+        Ok(bucket_entries)
+    }
+
     fn parse(raw_file: Bytes, path: &Path) -> Result<Self, ChunkReadingError> {
         let mut buf = raw_file;
 
@@ -407,41 +522,17 @@ impl LinearV2File {
         // the per-chunk size field inside each bucket.
         let mut bitmap_raw = [0u8; ChunkBitmap::SIZE];
         bitmap_raw.copy_from_slice(&buf.split_to(ChunkBitmap::SIZE));
-        //let _bitmap = ChunkBitmap(bitmap_raw);
+        let bitmap = ChunkBitmap(bitmap_raw);
 
         let _features = NbtFeatures::from_bytes(&mut buf)?;
 
-        let total_bucket_meta = bucket_count * BucketSizeEntry::SIZE;
-        if buf.remaining() < total_bucket_meta {
-            return Err(ChunkReadingError::IoError(std::io::Error::from(
-                ErrorKind::UnexpectedEof,
-            )));
-        }
-        let mut bucket_entries: Vec<BucketSizeEntry> = Vec::with_capacity(bucket_count);
-        for _ in 0..bucket_count {
-            bucket_entries.push(BucketSizeEntry::from_bytes(&mut buf)?);
-        }
-
-        // Work out where the footer starts so we can validate it without
-        // consuming the bucket data bytes yet.
-        let total_compressed: usize = bucket_entries.iter().map(|e| e.size as usize).sum();
-        if buf.remaining() < total_compressed + SIGNATURE.len() {
-            return Err(ChunkReadingError::IoError(std::io::Error::from(
-                ErrorKind::UnexpectedEof,
-            )));
-        }
-        let footer_offset = total_compressed;
-        {
-            let footer = &buf[footer_offset..footer_offset + SIGNATURE.len()];
-            if footer != SIGNATURE {
-                error!("Linear v2: invalid footer signature");
-                return Err(ChunkReadingError::InvalidHeader);
-            }
-        }
+        let bucket_entries = Self::read_bucket_table(&mut buf, bucket_count)?;
 
         let mut timestamps = vec![0u64; CHUNK_COUNT].into_boxed_slice();
         let mut chunks_data: Box<[Option<Bytes>]> = vec![None; CHUNK_COUNT].into_boxed_slice();
         let mut buckets = vec![None; bucket_count];
+        let mut damaged = FxHashMap::default();
+        let mut recovery_budget = MAX_DECOMPRESSED_REGION_BYTES;
         let mut decompressed_budget = MAX_DECOMPRESSED_REGION_BYTES;
 
         for (bucket_idx, entry) in bucket_entries.iter().enumerate() {
@@ -449,8 +540,9 @@ impl LinearV2File {
 
             let compressed_slice = &buf[..compressed_size];
             // A corrupt bucket keeps its bytes and stored hash, so a flush writes it back
-            // unchanged until one of its chunks is saved.
+            // unchanged until all apparent records have replacements.
             buckets[bucket_idx] = Some(CompressedBucket {
+                decoded_len: 0,
                 data: Box::from(compressed_slice),
                 compression_level: entry.compression_level,
                 xxhash: entry.xxhash,
@@ -459,6 +551,19 @@ impl LinearV2File {
             // xxhash64 integrity check.
             let actual_hash = xxh64(compressed_slice, 0);
             if actual_hash != entry.xxhash {
+                damaged.insert(
+                    bucket_idx,
+                    DamagedBucket {
+                        required: Self::repair_slots(
+                            compressed_slice,
+                            &mut recovery_budget,
+                            &bitmap,
+                            bucket_idx,
+                            grid_size,
+                        ),
+                        replaced: FxHashSet::default(),
+                    },
+                );
                 error!(
                     "Linear v2: xxhash mismatch for bucket {bucket_idx} \
                      (expected {:#x}, got {:#x})",
@@ -473,6 +578,9 @@ impl LinearV2File {
             let decompressed = zrip::decompress_with_limit(compressed_slice, decompressed_budget)
                 .map_err(|_| ChunkReadingError::RegionIsInvalid)?;
             decompressed_budget -= decompressed.len();
+            if let Some(bucket) = &mut buckets[bucket_idx] {
+                bucket.decoded_len = decompressed.len();
+            }
             buf.advance(compressed_size);
 
             let mut bucket_buf: Bytes = decompressed.into();
@@ -494,6 +602,7 @@ impl LinearV2File {
             timestamps,
             chunks_data,
             buckets,
+            damaged,
             staged: false,
             unsynced: false,
         })
@@ -528,20 +637,35 @@ impl RegionFile for LinearV2File {
     }
 
     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool> {
-        let Some(chunk) = self.chunks_data[index].take() else {
-            return Ok(false);
-        };
-        let timestamp = std::mem::take(&mut self.timestamps[index]);
+        let chunk = self.chunks_data[index].take();
         let bucket_index = Self::chunk_bucket_index(index, self.grid_size);
+        let repair = self.damaged.get(&bucket_index);
+        let replaced = repair.is_some_and(|repair| repair.replaced.contains(&index));
+        if chunk.is_none()
+            && !repair.is_some_and(|repair| repair.required.contains(&index) && !replaced)
+        {
+            return Ok(false);
+        }
+        let timestamp = std::mem::take(&mut self.timestamps[index]);
+        let staged = self.staged;
+        // An incomplete repair keeps its compressed bucket until every required
+        // slot is settled. Other buckets can still be flushed independently.
+        if let Some(repair) = self.damaged.get_mut(&bucket_index) {
+            repair.replaced.insert(index);
+            if !repair.complete() {
+                return Ok(true);
+            }
+        }
         let bucket = self.buckets[bucket_index].take();
-        let staged = std::mem::replace(&mut self.staged, true);
-
-        // A failed reset restores the entity receipt. A later flush must keep its terrain.
-        if let Err(err) = self.flush(true) {
-            self.chunks_data[index] = Some(chunk);
+        self.staged = true;
+        if let Err(err) = self.persist(true, MAX_DECOMPRESSED_REGION_BYTES) {
+            self.chunks_data[index] = chunk;
             self.timestamps[index] = timestamp;
             self.buckets[bucket_index] = bucket;
             self.staged = staged;
+            if !replaced && let Some(repair) = self.damaged.get_mut(&bucket_index) {
+                repair.replaced.remove(&index);
+            }
             return Err(err);
         }
         Ok(true)
@@ -549,6 +673,17 @@ impl RegionFile for LinearV2File {
 
     fn read_chunk(&self, index: usize) -> Result<Option<Bytes>, ChunkReadingError> {
         Ok(self.chunks_data[index].clone())
+    }
+
+    fn read_entity_chunk(&self, index: usize) -> Result<Option<Bytes>, ChunkReadingError> {
+        if let Some(repair) = self
+            .damaged
+            .get(&Self::chunk_bucket_index(index, self.grid_size))
+            && !repair.replaced.contains(&index)
+        {
+            return Err(ChunkReadingError::RegionIsInvalid);
+        }
+        self.read_chunk(index)
     }
 
     fn decode_chunk(raw: Bytes) -> Result<Bytes, ChunkReadingError> {
@@ -564,15 +699,30 @@ impl RegionFile for LinearV2File {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         self.chunks_data[index] = Some(chunk);
-        self.buckets[Self::chunk_bucket_index(index, self.grid_size)] = None;
-        self.staged = true;
+        self.mark_changed(index);
     }
 
     fn has_staged(&self) -> bool {
-        self.staged
+        self.staged || self.pending_repair()
     }
 
     fn flush(&mut self, sync: bool) -> std::io::Result<()> {
+        self.flush_with_limit(sync, MAX_DECOMPRESSED_REGION_BYTES)
+    }
+
+    fn sync_chunks(&mut self, indices: &[usize]) -> std::io::Result<()> {
+        self.persist(true, MAX_DECOMPRESSED_REGION_BYTES)?;
+        self.check_repairs(Some(indices))
+    }
+}
+
+impl LinearV2File {
+    fn flush_with_limit(&mut self, sync: bool, limit: usize) -> std::io::Result<()> {
+        self.persist(sync, limit)?;
+        self.check_repairs(None)
+    }
+
+    fn persist(&mut self, sync: bool, limit: usize) -> std::io::Result<()> {
         if !self.staged {
             if sync && self.unsynced {
                 sync_file(&self.path)?;
@@ -580,6 +730,7 @@ impl RegionFile for LinearV2File {
             }
             return Ok(());
         }
+        let mut remaining = limit;
         for bucket_idx in 0..self.buckets.len() {
             if self.buckets[bucket_idx].is_none() {
                 let raw = self.serialise_bucket(bucket_idx);
@@ -589,9 +740,18 @@ impl RegionFile for LinearV2File {
                 let xxhash = xxh64(&data, 0);
                 self.buckets[bucket_idx] = Some(CompressedBucket {
                     data,
+                    decoded_len: raw.len(),
                     compression_level: 1,
                     xxhash,
                 });
+            }
+            if let Some(bucket) = &self.buckets[bucket_idx] {
+                remaining = remaining.checked_sub(bucket.decoded_len).ok_or_else(|| {
+                    std::io::Error::new(
+                        ErrorKind::InvalidData,
+                        "Linear region exceeds decoded size limit",
+                    )
+                })?;
             }
         }
 
@@ -603,8 +763,16 @@ impl RegionFile for LinearV2File {
         };
         let mut bitmap = ChunkBitmap::new();
         for (index, chunk) in self.chunks_data.iter().enumerate() {
-            if chunk.is_some() {
-                bitmap.set(index, true);
+            bitmap.set(index, chunk.is_some());
+        }
+        for repair in self.damaged.values() {
+            if !repair.complete() {
+                for &index in &repair.replaced {
+                    bitmap.set(index, false);
+                }
+                for &index in &repair.required {
+                    bitmap.set(index, true);
+                }
             }
         }
 
@@ -628,6 +796,7 @@ impl RegionFile for LinearV2File {
         write_file_atomically(&self.path, &out, sync)?;
         self.staged = false;
         self.unsynced = !sync;
+        self.damaged.retain(|_, repair| !repair.complete());
         Ok(())
     }
 }
@@ -690,6 +859,57 @@ mod tests {
         assert_eq!(reopened.read_chunk(0).unwrap().unwrap(), fake_nbt(2));
     }
 
+    #[tokio::test]
+    async fn checkpoint_only_requires_repairs_in_requested_buckets() {
+        use crate::{
+            chunk::{
+                ChunkEntityData,
+                io::{
+                    FileIO,
+                    file_manager::{ChunkFileManager, LevelFileIO},
+                },
+            },
+            level::LevelFolder,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let folder = LevelFolder {
+            root_folder: root.into(),
+            dim_folder: root.into(),
+            region_folder: root.join("region"),
+            entities_folder: root.join("entities"),
+            poi_folder: root.join("poi"),
+        };
+        let damaged = Vector2::new(0, 0);
+        let healthy = Vector2::new(31, 31);
+        let path = folder
+            .entities_folder
+            .join(LinearV2File::file_name(damaged));
+        let open = || LinearV2File::open(&path, damaged).unwrap();
+        let mut file = open();
+        for index in [0, 1, CHUNK_COUNT - 1] {
+            file.stage_chunk(index, fake_nbt(1));
+        }
+        file.flush(true).unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[LinearV2Superblock::SIZE + ChunkBitmap::SIZE + 6] ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+        assert!(open().read_entity_chunk(0).is_err());
+        let manager = LevelFileIO::<ChunkEntityData>::Linear(ChunkFileManager::new(()));
+        assert!(manager.delete_chunk(&folder, damaged).await);
+        assert!(manager.delete_chunk(&folder, healthy).await);
+        manager.sync_regions(&[healthy]).await.unwrap();
+        assert!(open().read_entity_chunk(CHUNK_COUNT - 1).unwrap().is_none());
+        assert!(open().read_entity_chunk(0).is_err());
+        for positions in [[healthy, damaged], [damaged, healthy]] {
+            assert!(manager.sync_regions(&positions).await.is_err());
+        }
+        manager.sync_regions(&[healthy]).await.unwrap();
+        assert!(manager.delete_chunk(&folder, Vector2::new(1, 0)).await);
+        manager.sync_regions(&[damaged]).await.unwrap();
+        assert!(open().read_entity_chunk(0).unwrap().is_none());
+    }
+
     #[test]
     fn failed_delete_preserves_the_chunk_across_later_flushes() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -717,6 +937,7 @@ mod tests {
         let path = dir.path().join("r.0.0.linear");
         let mut file = LinearV2File::open(&path, Vector2::new(0, 0)).unwrap();
         file.stage_chunk(0, fake_nbt(1));
+        file.stage_chunk(1, fake_nbt(4));
         file.stage_chunk(CHUNK_COUNT - 1, fake_nbt(2));
         file.flush(true).unwrap();
 
@@ -724,6 +945,8 @@ mod tests {
         // features dictionary (1 byte) and the bucket's size and compression level (5 bytes).
         let hash_offset = LinearV2Superblock::SIZE + ChunkBitmap::SIZE + 1 + 5;
         let mut bytes = std::fs::read(&path).unwrap();
+        // A bitmap-only hint must survive unrelated writes and partial repairs.
+        bytes[LinearV2Superblock::SIZE] |= 1 << 2;
         let hash_bytes = &mut bytes[hash_offset..hash_offset + 8];
         let stored_hash: [u8; 8] = hash_bytes.try_into().unwrap();
         hash_bytes.copy_from_slice(&0u64.to_be_bytes());
@@ -737,15 +960,67 @@ mod tests {
 
         file.stage_chunk(CHUNK_COUNT - 1, fake_nbt(3));
         file.flush(true).unwrap();
+        let mut repair = LinearV2File::open(&path, Vector2::new(0, 0)).unwrap();
+        repair.stage_chunk(0, fake_nbt(5));
+        assert_eq!(repair.read_entity_chunk(0).unwrap(), Some(fake_nbt(5)));
+        assert!(repair.read_entity_chunk(1).is_err());
+        repair.stage_chunk(CHUNK_COUNT - 1, fake_nbt(7));
+        assert!(repair.flush(true).is_err());
+        assert!(repair.has_staged());
+        let partial = LinearV2File::open(&path, Vector2::new(0, 0)).unwrap();
+        assert_eq!(
+            partial.read_entity_chunk(CHUNK_COUNT - 1).unwrap(),
+            Some(fake_nbt(7))
+        );
+        assert!(partial.read_entity_chunk(0).is_err());
+        assert_eq!(repair.read_entity_chunk(0).unwrap(), Some(fake_nbt(5)));
+        assert!(repair.read_entity_chunk(1).is_err());
         let mut bytes = std::fs::read(&path).unwrap();
         bytes[hash_offset..hash_offset + 8].copy_from_slice(&stored_hash);
-        std::fs::write(&path, &bytes).unwrap();
+        let recovered = dir.path().join("r.1.0.linear");
+        std::fs::write(&recovered, &bytes).unwrap();
 
-        let file = LinearV2File::open(&path, Vector2::new(0, 0)).unwrap();
+        let file = LinearV2File::open(&recovered, Vector2::new(0, 0)).unwrap();
         assert_eq!(file.read_chunk(0).unwrap().unwrap(), fake_nbt(1));
         assert_eq!(
             file.read_chunk(CHUNK_COUNT - 1).unwrap().unwrap(),
-            fake_nbt(3)
+            fake_nbt(7)
+        );
+        assert_eq!(file.read_entity_chunk(1).unwrap(), Some(fake_nbt(4)));
+        let mut partial = partial;
+        partial.stage_chunk(0, fake_nbt(8));
+        assert!(partial.delete_chunk(0).unwrap());
+        assert!(partial.read_entity_chunk(0).unwrap().is_none());
+        assert!(partial.delete_chunk(1).unwrap());
+        assert!(!partial.delete_chunk(1).unwrap());
+        assert!(partial.read_entity_chunk(1).unwrap().is_none());
+        assert!(partial.flush(true).is_err());
+        let unchanged = LinearV2File::open(&path, Vector2::new(0, 0)).unwrap();
+        assert!(unchanged.read_entity_chunk(1).is_err());
+        assert!(partial.flush(true).is_err());
+        assert!(repair.delete_chunk(2).unwrap());
+        assert!(!repair.delete_chunk(2).unwrap());
+        assert!(repair.read_entity_chunk(2).unwrap().is_none());
+        let limit = CHUNK_COUNT * BucketChunkEntry::FIXED_SIZE + 3 * fake_nbt(1).len();
+        repair.stage_chunk(1, Bytes::from(vec![6; 65]));
+        assert!(repair.flush_with_limit(true, limit).is_err());
+        assert!(repair.has_staged());
+        assert!(
+            LinearV2File::open(&path, Vector2::new(0, 0))
+                .unwrap()
+                .read_entity_chunk(1)
+                .is_err()
+        );
+        repair.stage_chunk(1, fake_nbt(6));
+        repair.flush_with_limit(true, limit).unwrap();
+        assert_eq!(repair.read_entity_chunk(0).unwrap(), Some(fake_nbt(5)));
+        let reopened = LinearV2File::open(&path, Vector2::new(0, 0)).unwrap();
+        assert_eq!(reopened.read_entity_chunk(0).unwrap(), Some(fake_nbt(5)));
+        assert!(reopened.read_entity_chunk(2).unwrap().is_none());
+        assert_eq!(reopened.read_entity_chunk(1).unwrap(), Some(fake_nbt(6)));
+        assert_eq!(
+            reopened.read_entity_chunk(CHUNK_COUNT - 1).unwrap(),
+            Some(fake_nbt(7))
         );
     }
 

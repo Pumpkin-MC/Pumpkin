@@ -793,7 +793,11 @@ impl NetherPortal {
         }
     }
 
-    fn build_portal_frame(world: &Arc<World>, lower_corner: BlockPos, axis: HorizontalAxis) {
+    pub(in crate::world) fn build_portal_frame(
+        world: &Arc<World>,
+        lower_corner: BlockPos,
+        axis: HorizontalAxis,
+    ) {
         let (direction, _) = Self::frame_directions(axis);
         for width in -1..3 {
             for height in -1..4 {

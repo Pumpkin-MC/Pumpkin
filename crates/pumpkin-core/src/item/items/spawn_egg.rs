@@ -29,7 +29,6 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_data::translation;
 use pumpkin_data::{Block, BlockDirection};
-use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -239,7 +238,13 @@ impl ItemBehaviour for SpawnEggItem {
     }
 
     fn normal_use_with_hand(&self, item: &Item, player: &Player, yaw: f32, pitch: f32, hand: Hand) {
-        let mut stack = player.inventory.get_stack_in_hand(hand);
+        let Some(slot) = player
+            .inventory
+            .equipment_slot_index(&crate::entity::hand_equipment_slot(hand))
+        else {
+            return;
+        };
+        let mut stack = player.inventory.get_slot(slot);
         if stack.is_empty() || stack.item.id != item.id {
             return;
         }
@@ -282,21 +287,9 @@ impl ItemBehaviour for SpawnEggItem {
                 crate::entity::mob::spawn::EntitySpawnReason::SpawnItemUse,
                 Some(player),
             );
-            if !world.spawn_creature(
-                mob,
-                CreatureSpawnReason::SpawnerEgg,
-                world.get_player_by_uuid(player.gameprofile.id),
-            ) {
+            if !Self::spawn_egg(&world, mob, player, &mut stack, Some((hand, slot))) {
                 return;
             }
-
-            stack.decrement_unless_creative(player.gamemode.load(), 1);
-            player.inventory.set_stack_in_hand(hand, stack.clone());
-            let slot_index = match hand {
-                Hand::Right => player.inventory.get_selected_slot() as usize,
-                Hand::Left => PlayerInventory::OFF_HAND_SLOT,
-            };
-            player.sync_hand_slot(slot_index, stack);
             world.game_event(
                 Some(player),
                 GameEvent::EntityPlace,
@@ -315,6 +308,110 @@ impl ItemBehaviour for SpawnEggItem {
         _cursor_pos: Vector3<f32>,
         _block: &Block,
         _server: &Server,
+    ) -> BlockActionResult {
+        Self::use_egg_on_block(item, player, location, face, None)
+    }
+
+    fn use_on_entity(
+        &self,
+        item: &mut ItemStack,
+        player: &Player,
+        entity: Arc<dyn EntityBase>,
+    ) -> bool {
+        if let Some(entity_type) = entity_type_from_spawn_egg_stack(item)
+            && entity.get_entity().entity_type.id == entity_type.id
+        {
+            let world = player.world();
+            if is_disallowed_in_peaceful(entity_type, &world) {
+                return false;
+            }
+            let pos = entity.get_entity().pos.load();
+            // Vanilla `spawnOffspringFromSpawnEgg`: the clicked animal is both parents, so the
+            // baby gets its variant and attributes.
+            let mob = entity
+                .get_mob()
+                .and_then(crate::entity::mob::Mob::as_animal)
+                .map_or_else(
+                    || from_type(entity_type, pos, &world, Uuid::new_v4()),
+                    |animal| animal.get_breed_offspring(entity.as_ref()),
+                );
+            // no baby form, no offspring.
+            if !mob
+                .get_mob()
+                .is_some_and(crate::entity::mob::Mob::spawn_as_baby)
+            {
+                return false;
+            }
+            mob.get_entity()
+                .set_rotation(rand::random::<f32>() * 360.0, 0.0);
+            apply_entity_variant(item, mob.as_ref(), Some(player));
+            if world.spawn_creature(
+                mob.clone(),
+                CreatureSpawnReason::SpawnerEgg,
+                world.get_player_by_uuid(player.gameprofile.id),
+            ) {
+                item.decrement_unless_creative(player.gamemode.load(), 1);
+                if let (Some(parent), Some(offspring)) = (entity.get_mob(), mob.get_mob()) {
+                    parent.on_offspring_spawned_from_egg(player, offspring);
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+impl SpawnEggItem {
+    fn spawn_egg(
+        world: &Arc<World>,
+        mob: Arc<dyn EntityBase>,
+        player: &Player,
+        stack: &mut ItemStack,
+        source: Option<(Hand, usize)>,
+    ) -> bool {
+        let mode = player.gamemode.load();
+        let owner = world.get_player_by_uuid(player.gameprofile.id);
+        let Some((hand, slot)) = source else {
+            if !world.spawn_creature(mob, CreatureSpawnReason::SpawnerEgg, owner) {
+                return false;
+            }
+            stack.decrement_unless_creative(mode, 1);
+            return true;
+        };
+        let inventory = player.inventory();
+        let equipment = crate::entity::hand_equipment_slot(hand);
+        let spawned =
+            world.spawn_creature_with(mob, CreatureSpawnReason::SpawnerEgg, owner, || {
+                inventory.update_slot_if_same(slot, stack, |current| {
+                    if current.is_empty()
+                        || mode == pumpkin_util::GameMode::Spectator
+                        || player.gamemode.load() != mode
+                        || !Arc::ptr_eq(world, &player.world())
+                        || !super::vehicle_placement::placement_session_active(player)
+                        || inventory.equipment_slot_index(&equipment) != Some(slot)
+                    {
+                        return false;
+                    }
+                    current.decrement_unless_creative(mode, 1);
+                    true
+                })
+            });
+        // The live slot owns the debit. Leave the caller's copy unchanged so
+        // generic item writeback cannot charge it again or replace plugin edits.
+        player.sync_hand_slot(slot, inventory.get_slot(slot));
+        spawned
+    }
+
+    pub(crate) fn use_egg_on_block(
+        item: &mut ItemStack,
+        player: &Player,
+        location: BlockPos,
+        face: BlockDirection,
+        source: Option<(Hand, usize)>,
     ) -> BlockActionResult {
         if let Some(entity_type) = entity_type_from_spawn_egg_stack(item) {
             let world = player.world();
@@ -399,73 +496,17 @@ impl ItemBehaviour for SpawnEggItem {
                 Some(player),
             );
 
-            if world.spawn_creature(
-                mob,
-                CreatureSpawnReason::SpawnerEgg,
-                world.get_player_by_uuid(player.gameprofile.id),
-            ) {
-                item.decrement_unless_creative(player.gamemode.load(), 1);
-                world.game_event(
-                    Some(player),
-                    GameEvent::EntityPlace,
-                    spawn_block_pos.to_centered_f64(),
-                );
+            if !Self::spawn_egg(&world, mob, player, item, source) {
+                return BlockActionResult::Fail;
             }
+            world.game_event(
+                Some(player),
+                GameEvent::EntityPlace,
+                spawn_block_pos.to_centered_f64(),
+            );
             BlockActionResult::Success
         } else {
             BlockActionResult::Pass
         }
-    }
-
-    fn use_on_entity(
-        &self,
-        item: &mut ItemStack,
-        player: &Player,
-        entity: Arc<dyn EntityBase>,
-    ) -> bool {
-        if let Some(entity_type) = entity_type_from_spawn_egg_stack(item)
-            && entity.get_entity().entity_type.id == entity_type.id
-        {
-            let world = player.world();
-            if is_disallowed_in_peaceful(entity_type, &world) {
-                return false;
-            }
-            let pos = entity.get_entity().pos.load();
-            // Vanilla `spawnOffspringFromSpawnEgg`: the clicked animal is both parents, so the
-            // baby gets its variant and attributes.
-            let mob = entity
-                .get_mob()
-                .and_then(crate::entity::mob::Mob::as_animal)
-                .map_or_else(
-                    || from_type(entity_type, pos, &world, Uuid::new_v4()),
-                    |animal| animal.get_breed_offspring(entity.as_ref()),
-                );
-            // no baby form, no offspring.
-            if !mob
-                .get_mob()
-                .is_some_and(crate::entity::mob::Mob::spawn_as_baby)
-            {
-                return false;
-            }
-            mob.get_entity()
-                .set_rotation(rand::random::<f32>() * 360.0, 0.0);
-            apply_entity_variant(item, mob.as_ref(), Some(player));
-            if world.spawn_creature(
-                mob.clone(),
-                CreatureSpawnReason::SpawnerEgg,
-                world.get_player_by_uuid(player.gameprofile.id),
-            ) {
-                item.decrement_unless_creative(player.gamemode.load(), 1);
-                if let (Some(parent), Some(offspring)) = (entity.get_mob(), mob.get_mob()) {
-                    parent.on_offspring_spawned_from_egg(player, offspring);
-                }
-                return true;
-            }
-        }
-        false
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
 }

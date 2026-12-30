@@ -43,6 +43,22 @@ pub enum ChunkReadingError {
 }
 
 impl ChunkReadingError {
+    /// Malformed stored data cannot be recovered by retrying the same read.
+    #[must_use]
+    pub fn is_invalid_chunk_data(&self) -> bool {
+        match self {
+            Self::IoError(err) => matches!(
+                err.kind(),
+                std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof
+            ),
+            Self::ChunkNotExist => false,
+            Self::InvalidHeader
+            | Self::RegionIsInvalid
+            | Self::Compression(_)
+            | Self::ParsingError(_) => true,
+        }
+    }
+
     #[must_use]
     /// The chunk was saved in a version this build can't read, so it must stay untouched.
     pub const fn is_unsupported_version(&self) -> bool {

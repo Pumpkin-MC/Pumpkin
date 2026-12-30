@@ -16,7 +16,6 @@ use pumpkin_data::{
     block_properties::ChiseledBookshelfLikeProperties,
     game_event::GameEvent,
     item::Item,
-    item_stack::ItemStack,
     sound::{Sound, SoundCategory},
     statistic::StatisticCategory,
 };
@@ -66,39 +65,20 @@ impl BlockBehaviour for ChiseledBookshelfBlock {
         BlockActionResult::Success
     }
 
-    fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
-        let Some(entity) = args.world.get_block_entity(args.position) else {
-            return BlockActionResult::Pass;
-        };
-        let Some(bookshelf) = entity
-            .as_any()
-            .downcast_ref::<ChiseledBookshelfBlockEntity>()
-        else {
-            return BlockActionResult::Pass;
-        };
-        if !ChiseledBookshelfBlockEntity::accepts_item_type(args.item_stack) {
-            return BlockActionResult::PassToDefaultBlockAction;
-        }
-        let state = args.world.get_block_state(args.position);
-        let properties = ChiseledBookshelfLikeProperties::from_state_id(state.id);
-        let Some(slot) = args
-            .hit
-            .get_hit_slot(properties.facing, Self::ROWS, Self::COLUMNS)
-        else {
-            return BlockActionResult::Pass;
-        };
-        if Self::is_slot_used(properties, slot) {
-            return BlockActionResult::PassToDefaultBlockAction;
-        }
-        Self::add_book(
-            args.world,
-            args.player,
-            args.position,
-            bookshelf,
-            slot,
-            args.item_stack,
-        );
-        BlockActionResult::Success
+    fn use_with_item(&self, mut args: UseWithItemArgs<'_>) -> BlockActionResult {
+        Self::insert_from_hand(&mut args, None)
+    }
+
+    fn requires_physical_item_source(&self) -> bool {
+        true
+    }
+
+    fn use_with_item_from_slot(
+        &self,
+        mut args: UseWithItemArgs<'_>,
+        source_slot: usize,
+    ) -> BlockActionResult {
+        Self::insert_from_hand(&mut args, Some(source_slot))
     }
 
     fn on_state_replaced(&self, args: OnStateReplacedArgs<'_>) {
@@ -122,26 +102,74 @@ impl BlockBehaviour for ChiseledBookshelfBlock {
 }
 
 impl ChiseledBookshelfBlock {
-    fn add_book(
-        world: &Arc<World>,
-        player: &Player,
-        position: &BlockPos,
-        entity: &ChiseledBookshelfBlockEntity,
-        slot: usize,
-        item: &mut ItemStack,
-    ) {
-        let used_item_id = item.item.id;
-        player.increment_stat(StatisticCategory::Used, i32::from(used_item_id), 1);
-
-        let sound = if item.get_item() == &Item::ENCHANTED_BOOK {
+    fn insert_from_hand(
+        args: &mut UseWithItemArgs<'_>,
+        source_slot: Option<usize>,
+    ) -> BlockActionResult {
+        let Some(entity) = args.world.get_block_entity(args.position) else {
+            return BlockActionResult::Pass;
+        };
+        let Some(bookshelf) = entity
+            .as_any()
+            .downcast_ref::<ChiseledBookshelfBlockEntity>()
+        else {
+            return BlockActionResult::Pass;
+        };
+        if !ChiseledBookshelfBlockEntity::accepts_item_type(args.item_stack) {
+            return BlockActionResult::PassToDefaultBlockAction;
+        }
+        let state = args.world.get_block_state(args.position);
+        let properties = ChiseledBookshelfLikeProperties::from_state_id(state.id);
+        let Some(slot) = args
+            .hit
+            .get_hit_slot(properties.facing, Self::ROWS, Self::COLUMNS)
+        else {
+            return BlockActionResult::Pass;
+        };
+        if Self::is_slot_used(properties, slot) {
+            return BlockActionResult::PassToDefaultBlockAction;
+        }
+        let used_item_id = args.item_stack.item.id;
+        let sound = if args.item_stack.get_item() == &Item::ENCHANTED_BOOK {
             Sound::BlockChiseledBookshelfInsertEnchanted
         } else {
             Sound::BlockChiseledBookshelfInsert
         };
-
-        entity.set_stack(slot, item.split_unless_creative(player.gamemode.load(), 1));
-
-        world.play_sound(sound, SoundCategory::Blocks, &position.to_centered_f64());
+        let mode = args.player.gamemode.load();
+        let inserted = bookshelf.update_stack(slot, &mut |current| {
+            if !current.is_empty() || args.item_stack.is_empty() {
+                return false;
+            }
+            let mut remaining = args.item_stack.clone();
+            let book = remaining.split_unless_creative(mode, 1);
+            if let Some(source) = source_slot {
+                if remaining.is_empty() {
+                    remaining.clear();
+                }
+                if !args.commit_source(source, mode, remaining) {
+                    return false;
+                }
+            } else {
+                *args.item_stack = remaining;
+            }
+            *current = book;
+            true
+        });
+        if !inserted {
+            return BlockActionResult::Consume;
+        }
+        args.player
+            .increment_stat(StatisticCategory::Used, i32::from(used_item_id), 1);
+        args.world.play_sound(
+            sound,
+            SoundCategory::Blocks,
+            &args.position.to_centered_f64(),
+        );
+        if let Some(source) = source_slot {
+            args.player
+                .sync_hand_slot(source, args.player.inventory().get_slot(source));
+        }
+        BlockActionResult::Success
     }
 
     fn remove_book(
@@ -198,7 +226,7 @@ mod tests {
         },
         server::Server,
     };
-    use pumpkin_data::dimension::Dimension;
+    use pumpkin_data::{dimension::Dimension, item_stack::ItemStack};
     use pumpkin_inventory::player::player_inventory::PlayerInventory;
     use pumpkin_nbt::compound::NbtCompound;
 

@@ -80,6 +80,7 @@ impl JavaClient {
         let world = player.world();
         let config = &server.advanced_config.pvp;
         if !super::interact::valid_target(player, original_id, &target)
+            || !player.can_interact_with_entity(target.as_ref(), 1.0)
             || is_invalid_attack_target(player, target.as_ref())
         {
             return;

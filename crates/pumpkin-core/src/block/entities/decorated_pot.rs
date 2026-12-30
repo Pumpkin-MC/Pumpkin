@@ -25,6 +25,8 @@ pub struct DecoratedPotBlockEntity {
     rolling_loot: AtomicBool,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
+    // Transitions under the item lock before replacement scatters the contents.
+    retiring: AtomicBool,
 }
 
 impl BlockEntity for DecoratedPotBlockEntity {
@@ -182,6 +184,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
     }
 
     fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, _position: &BlockPos) {
+        self.retire();
         self.unpack_loot_table_in(world);
         self.scatter_contents(world);
     }
@@ -227,6 +230,7 @@ impl DecoratedPotBlockEntity {
             rolling_loot: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
+            retiring: AtomicBool::new(false),
         }
     }
 
@@ -341,6 +345,79 @@ impl DecoratedPotBlockEntity {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    pub(crate) fn get_item(&self) -> Option<ItemStack> {
+        let stack = self.get_stack(0);
+        (!stack.is_empty()).then_some(stack)
+    }
+
+    fn retire(&self) {
+        let _items = self.items.write().unwrap_or_else(PoisonError::into_inner);
+        self.retiring.store(true, Ordering::Relaxed);
+    }
+
+    /// Commits a physical source slot only while this pot still accepts transfers.
+    pub(crate) fn try_insert_item_from_slot(
+        &self,
+        world: &World,
+        stack: &mut ItemStack,
+        count: u8,
+        commit_source: impl FnOnce() -> bool,
+    ) -> Option<(u8, u8)> {
+        // Keep the mapping stable through the slot commit. A pot can still be mapped
+        // while replacement scatters its contents, so also check retirement under its lock.
+        let entities = world.block_entities.get(&self.position.chunk_position())?;
+        let current = entities
+            .get(&self.position)?
+            .as_any()
+            .downcast_ref::<Self>()?;
+        if !std::ptr::eq(current, self) {
+            return None;
+        }
+        self.try_insert_item_with_commit(stack, count, || {
+            !self.retiring.load(Ordering::Relaxed) && commit_source()
+        })
+    }
+
+    /// Commits the source after checking capacity and before inserting under the pot lock.
+    pub(crate) fn try_insert_item_with_commit(
+        &self,
+        stack: &mut ItemStack,
+        count: u8,
+        commit_source: impl FnOnce() -> bool,
+    ) -> Option<(u8, u8)> {
+        if stack.is_empty() || count == 0 {
+            return None;
+        }
+        let mut items = self.items.write().unwrap_or_else(PoisonError::into_inner);
+        let item = &mut items[0];
+        let existing = (!item.is_empty()).then_some(&mut *item);
+        let (filled, capacity) = if let Some(existing) = &existing {
+            if !existing.are_items_and_components_equal(stack) {
+                return None;
+            }
+            (existing.item_count, existing.get_max_stack_size())
+        } else {
+            (0, stack.get_max_stack_size())
+        };
+        let add = count
+            .min(stack.item_count)
+            .min(capacity.saturating_sub(filled));
+        if add == 0 || !commit_source() {
+            return None;
+        }
+        if let Some(existing) = existing {
+            existing.item_count += add;
+        } else {
+            let mut inserted = stack.clone();
+            inserted.item_count = add;
+            *item = inserted;
+        }
+        stack.item_count -= add;
+        drop(items);
+        self.mark_dirty();
+        Some((filled + add, capacity))
     }
 }
 

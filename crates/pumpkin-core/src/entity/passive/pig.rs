@@ -234,18 +234,27 @@ impl Mob for PigEntity {
         self.select_spawn_variants(biome);
     }
 
-    fn mob_ai_step(&self) {
-        if let Some(rider) = self.mob_controlling_passenger()
-            && let Some(player) = rider.get_player()
-        {
-            let entity = player.get_entity();
-            let yaw = entity.yaw.load();
-            self.get_entity()
-                .set_rotation(yaw, entity.pitch.load() * 0.5);
-            self.get_entity().body_yaw.store(yaw);
-            self.get_entity().head_yaw.store(yaw);
-            self.steering.tick_boost(self.get_entity());
-        }
+    fn ridden_input(
+        &self,
+        _controller: &Player,
+        _flags: i8,
+    ) -> Option<pumpkin_util::math::vector3::Vector3<f64>> {
+        Some(pumpkin_util::math::vector3::Vector3::new(0.0, 0.0, 1.0))
+    }
+
+    fn ridden_speed(&self, _controller: &Player) -> f32 {
+        let speed = self
+            .mob_entity
+            .living_entity
+            .get_attribute_value(&pumpkin_data::attributes::Attributes::MOVEMENT_SPEED)
+            * 0.225
+            * f64::from(self.steering.boost_factor());
+        speed as f32
+    }
+
+    fn tick_ridden(&self, controller: &Player) {
+        self.get_entity().follow_rider_rotation(controller);
+        self.steering.tick_boost(self.get_entity());
     }
 
     fn has_audited_tick(&self) -> bool {
@@ -368,13 +377,8 @@ impl Mob for PigEntity {
             && !self.get_entity().has_passengers()
             && !player.get_entity().is_sneaking()
         {
-            let world = player.world();
-            if let Some(vehicle) = world.get_entity_by_id(self.get_entity().entity_id)
-                && let Some(passenger) = world.get_player_by_id(player.entity_id())
-            {
-                self.get_entity()
-                    .add_passenger(vehicle, passenger as Arc<dyn EntityBase>);
-            }
+            self.get_entity()
+                .mount_vehicle_by_interaction(player, || self.is_saddled());
             return true;
         }
         if self.animal_interact(player, item_stack) {

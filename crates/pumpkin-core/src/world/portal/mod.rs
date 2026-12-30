@@ -24,7 +24,26 @@ pub enum PortalType {
 
 pub(crate) enum PortalDestination {
     Ready(TeleportTransition),
+    Retry {
+        transition: TeleportTransition,
+        revision: u64,
+        epoch: u64,
+        stage: RetryStage,
+    },
     Gateway(Arc<()>, Option<GatewayExit>),
+}
+
+#[derive(Clone)]
+pub(crate) enum RetryStage {
+    // Wait before platform creation and the entity-specific teleport hook.
+    AwaitAdmission,
+    // These absolute destinations have already passed the teleport event.
+    // Only cross-world commands detach and transfer the riders.
+    Command(Option<crate::entity::PassengerTeleports>),
+    Cargo {
+        passengers: crate::entity::PassengerTeleports,
+        role: crate::entity::TransferRole,
+    },
 }
 
 impl PortalType {

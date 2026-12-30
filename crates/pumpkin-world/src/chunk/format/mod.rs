@@ -1989,6 +1989,8 @@ impl ChunkData {
 }
 
 impl PathFromLevelFolder for ChunkEntityData {
+    const ENTITY_STORAGE: bool = true;
+
     #[inline]
     fn file_path(folder: &LevelFolder, file_name: &str) -> PathBuf {
         folder.entities_folder.join(file_name)

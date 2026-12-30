@@ -63,10 +63,7 @@ use tracing::{debug, error, info, trace, warn};
 // use tokio::runtime::Handle;
 use tokio::{
     select,
-    sync::{
-        mpsc::{self, Receiver},
-        oneshot,
-    },
+    sync::mpsc::{self, Receiver},
     task::JoinHandle,
 };
 use tokio_util::task::TaskTracker;
@@ -76,6 +73,39 @@ const ENTITY_CHUNK_CHANNEL_CAPACITY: usize = 64;
 pub type SyncChunk = Arc<ChunkData>;
 pub(crate) type ScheduledChunks = Arc<Mutex<FxHashSet<Vector2<i32>>>>;
 pub type SyncEntityChunk = Arc<ChunkEntityData>;
+
+#[cfg(test)]
+type EntityReadPause = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
+/// Prevent cache eviction between validating destinations and installing a snapshot.
+pub struct EntityChunkDestinations<'a> {
+    level: &'a Level,
+    _read: tokio::sync::RwLockReadGuard<'a, ()>,
+    _writes: tokio::sync::MutexGuard<'a, u64>,
+}
+
+impl EntityChunkDestinations<'_> {
+    /// Activation may have consumed the in-memory records. Read the previous
+    /// snapshot under the same exclusion as the pending replacement.
+    pub async fn stored_chunk(
+        &self,
+        pos: Vector2<i32>,
+    ) -> Result<Option<SyncEntityChunk>, ChunkReadingError> {
+        match self.level.load_single_entity_chunk(pos).await {
+            Ok(chunk) => Ok(Some(chunk)),
+            Err(ChunkReadingError::ChunkNotExist) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    #[must_use]
+    pub fn chunk(&self, pos: &Vector2<i32>) -> Option<SyncEntityChunk> {
+        self.level.get_entity_chunk_sync(pos)
+    }
+}
 
 /// Flushes world-owned chunk state (such as live block entities) into `chunk`
 /// immediately before it is persisted or unloaded.
@@ -173,6 +203,11 @@ pub struct Level {
 
     pub chunk_saver: Arc<ChunkSaver>,
     entity_saver: Arc<EntitySaver>,
+    #[cfg(test)]
+    before_entity_publication: Mutex<Option<EntityReadPause>>,
+    entity_writes: tokio::sync::Mutex<u64>,
+    /// Like Java's pending reads, malformed chunks stay unavailable until reload.
+    refused_entity_chunks: dashmap::DashSet<Vector2<i32>>,
     generation_saves: Mutex<generation_saves::PendingBatches>,
 
     pub(crate) coordinator: WorldCoordinator,
@@ -453,6 +488,14 @@ pub struct FetchTicket {
     pos: Vector2<i32>,
 }
 
+impl FetchTicket {
+    /// A portal exit can move to another chunk after a plugin callback.
+    #[must_use]
+    pub fn retains(&self, level: &Arc<Level>, pos: Vector2<i32>) -> bool {
+        Arc::ptr_eq(&self.level, level) && self.pos == pos
+    }
+}
+
 impl Drop for FetchTicket {
     fn drop(&mut self) {
         {
@@ -649,6 +692,10 @@ impl Level {
             light_engine: DynamicLightEngine::new(),
             chunk_saver,
             entity_saver,
+            #[cfg(test)]
+            before_entity_publication: Mutex::default(),
+            entity_writes: tokio::sync::Mutex::new(0),
+            refused_entity_chunks: dashmap::DashSet::new(),
             generation_saves: Mutex::default(),
             schedule_tick_counts: AtomicU64::new(0),
             tick_clock: AtomicI64::new(0),
@@ -919,6 +966,14 @@ impl Level {
             .iter()
             .map(|chunk| (*chunk.key(), chunk.value().clone()))
             .collect::<Vec<_>>();
+        // A newly activated batch may still need its origin receipt even
+        // when there is no final live vehicle snapshot to write.
+        if let Err(error) = self
+            .sync_generated_entities(chunks_to_write.iter().map(|(_, chunk)| chunk))
+            .await
+        {
+            error!("Failed saving generated entities during shutdown: {error}");
+        }
         self.loaded_entity_chunks.clear();
 
         self.write_entity_chunks(chunks_to_write).await;
@@ -1042,7 +1097,24 @@ impl Level {
         let level = self.clone();
         self.spawn_task(async move {
             debug!("Writing {} entity chunks to disk", chunks_to_process.len());
-            level.write_entity_chunks(chunks_to_process.clone()).await;
+            let _read = level.entity_reads.read().await;
+            let _writes = level.begin_entity_write().await;
+            let current = chunks_to_process
+                .iter()
+                .filter(|(pos, chunk)| {
+                    level
+                        .get_entity_chunk_sync(pos)
+                        .is_some_and(|cached| Arc::ptr_eq(&cached, chunk))
+                })
+                .cloned()
+                .collect();
+            if let Err(error) = level
+                .write_frozen_entities(current, &FxHashSet::default())
+                .await
+            {
+                error!("Failed to save dormant entity chunks: {error}");
+                return;
+            }
 
             for (pos, saved_chunk) in chunks_to_process {
                 let watchers = level.chunk_watchers.entry(pos);
@@ -1771,7 +1843,7 @@ impl Level {
     // the terrain file can no longer replay its generation batch.
     async fn reset_chunk_files(&self, pos: Vector2<i32>) -> std::io::Result<bool> {
         let backup = match self.load_single_entity_chunk(pos).await {
-            Ok((chunk, _)) => {
+            Ok(chunk) => {
                 self.backup_entity_chunk(chunk.clone()).await?;
                 chunk
             }
@@ -1973,17 +2045,61 @@ impl Level {
         Some((chunk, ticket))
     }
 
+    // A read can finish after a newer write and eviction. Checking the cache
+    // alone cannot distinguish that case from a first load.
+    async fn begin_entity_write(&self) -> tokio::sync::MutexGuard<'_, u64> {
+        let mut revision = self.entity_writes.lock().await;
+        *revision = revision.wrapping_add(1);
+        revision
+    }
+
+    async fn publish_entity_read(
+        &self,
+        pos: Vector2<i32>,
+        revision: u64,
+        result: Result<SyncEntityChunk, ChunkReadingError>,
+    ) -> Result<SyncEntityChunk, ChunkReadingError> {
+        let current = self.entity_writes.lock().await;
+        if let Some(chunk) = self.get_entity_chunk_sync(&pos) {
+            return Ok(chunk);
+        }
+        let result = if revision == *current {
+            result
+        } else {
+            // Retry once under exclusion so a busy writer cannot starve this read.
+            self.load_single_entity_chunk(pos).await
+        };
+        self.install_entity_read(pos, result)
+    }
+
+    fn install_entity_read(
+        &self,
+        pos: Vector2<i32>,
+        result: Result<SyncEntityChunk, ChunkReadingError>,
+    ) -> Result<SyncEntityChunk, ChunkReadingError> {
+        match result {
+            Ok(chunk) => Ok(self.cache_entity_chunk(pos, chunk)),
+            Err(ChunkReadingError::ChunkNotExist) => Ok(self.empty_entity_chunk(pos)),
+            Err(err) => {
+                if err.is_invalid_chunk_data() {
+                    self.refused_entity_chunks.insert(pos);
+                }
+                Err(err)
+            }
+        }
+    }
+
     async fn load_single_entity_chunk(
         &self,
         pos: Vector2<i32>,
-    ) -> Result<(SyncEntityChunk, bool), ChunkReadingError> {
+    ) -> Result<SyncEntityChunk, ChunkReadingError> {
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         self.entity_saver
             .fetch_chunks(&self.level_folder, &[pos], tx)
             .await;
 
         match rx.recv().await {
-            Some(LoadedData::Loaded(chunk)) => Ok((chunk, false)),
+            Some(LoadedData::Loaded(chunk)) => Ok(chunk),
             Some(LoadedData::Error((_, err))) => Err(err),
             Some(LoadedData::Missing(_)) => Err(ChunkReadingError::ChunkNotExist),
             None => Err(ChunkReadingError::IoError(std::io::Error::other(
@@ -1997,6 +2113,15 @@ impl Level {
             .entry(pos)
             .or_insert(chunk)
             .clone()
+    }
+
+    #[cfg(test)]
+    async fn pause_entity_publication(&self) {
+        let hook = self.before_entity_publication.lock().unwrap().take();
+        if let Some((paused, resume)) = hook {
+            paused.send(()).unwrap();
+            resume.await.unwrap();
+        }
     }
 
     pub fn receive_entity_chunks(
@@ -2015,7 +2140,7 @@ impl Level {
                 for pos in chunks {
                     if let Some(chunk) = level.get_entity_chunk_sync(&pos) {
                         cached.push(Arc::downgrade(&chunk));
-                    } else {
+                    } else if !level.refused_entity_chunks.contains(&pos) {
                         to_fetch.push(pos);
                     }
                 }
@@ -2059,23 +2184,24 @@ impl Level {
             error!("Could not recover entity moves before loading chunks: {err}");
             return Vec::new();
         }
+        let revision = *self.entity_writes.lock().await;
         let (tx, mut rx) = mpsc::channel(positions.len());
         self.entity_saver
             .fetch_chunks(&self.level_folder, positions, tx)
             .await;
+        #[cfg(test)]
+        self.pause_entity_publication().await;
         let mut chunks = Vec::with_capacity(positions.len());
         while let Some(data) = rx.recv().await {
-            let chunk = match data {
-                LoadedData::Loaded(chunk) => {
-                    self.cache_entity_chunk(Vector2::new(chunk.x, chunk.z), chunk)
-                }
-                LoadedData::Missing(pos) => self.empty_entity_chunk(pos),
-                LoadedData::Error((pos, err)) => {
-                    error!("Refusing to replace unreadable entity chunk {pos:?}: {err}");
-                    continue;
-                }
+            let (pos, result) = match data {
+                LoadedData::Loaded(chunk) => (Vector2::new(chunk.x, chunk.z), Ok(chunk)),
+                LoadedData::Missing(pos) => (pos, Err(ChunkReadingError::ChunkNotExist)),
+                LoadedData::Error((pos, err)) => (pos, Err(err)),
             };
-            chunks.push(Arc::downgrade(&chunk));
+            match self.publish_entity_read(pos, revision, result).await {
+                Ok(chunk) => chunks.push(Arc::downgrade(&chunk)),
+                Err(err) => error!("Refusing to replace unreadable entity chunk {pos:?}: {err}"),
+            }
         }
         chunks
     }
@@ -2091,11 +2217,14 @@ impl Level {
         if let Some(chunk) = self.loaded_entity_chunks.get(&pos) {
             return Ok(chunk.clone());
         }
-        match self.load_single_entity_chunk(pos).await {
-            Ok((chunk, _)) => Ok(self.cache_entity_chunk(pos, chunk)),
-            Err(ChunkReadingError::ChunkNotExist) => Ok(self.empty_entity_chunk(pos)),
-            Err(err) => Err(err),
+        if self.refused_entity_chunks.contains(&pos) {
+            return Err(ChunkReadingError::RegionIsInvalid);
         }
+        let revision = *self.entity_writes.lock().await;
+        let result = self.load_single_entity_chunk(pos).await;
+        #[cfg(test)]
+        self.pause_entity_publication().await;
+        self.publish_entity_read(pos, revision, result).await
     }
 
     pub async fn get_entity_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> SyncEntityChunk {
@@ -2108,6 +2237,11 @@ impl Level {
                 ..Default::default()
             })
         })
+    }
+
+    #[must_use]
+    pub fn is_entity_chunk_refused(&self, pos: Vector2<i32>) -> bool {
+        self.refused_entity_chunks.contains(&pos)
     }
 
     #[must_use]
@@ -2190,10 +2324,9 @@ impl Level {
         }
         self.save_terrain_chunks(terrain).await?;
         self.chunk_saver.sync_regions(positions).await?;
-        self.entity_saver
-            .save_chunks(&self.level_folder, entities)
-            .await?;
-        self.entity_saver.sync_regions(positions).await
+        let _writes = self.begin_entity_write().await;
+        self.write_frozen_entities(entities, &positions.iter().copied().collect())
+            .await
     }
 
     pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) {
@@ -2207,9 +2340,208 @@ impl Level {
         }
     }
 
-    pub async fn write_entity_chunks(&self, chunks: Vec<(Vector2<i32>, SyncEntityChunk)>) {
-        if let Err(error) = self.save_entity_chunks(chunks).await {
-            error!("Failed writing entity chunks to disk: {error}");
+    /// Keep destinations cached until the caller has installed the entire snapshot.
+    /// Only a missing chunk can be created. A failed read must preserve the previous copy.
+    pub async fn prepare_entity_chunks(
+        self: &Arc<Self>,
+        positions: Vec<Vector2<i32>>,
+        refused: &mut FxHashSet<Vector2<i32>>,
+    ) -> EntityChunkDestinations<'_> {
+        let read = self.entity_reads.read().await;
+        let recovery = self.recover_entity_moves().await;
+        let writes = self.begin_entity_write().await;
+        for pos in positions {
+            if recovery.is_err() {
+                refused.insert(pos);
+                continue;
+            }
+            if self.get_entity_chunk_sync(&pos).is_some() {
+                continue;
+            }
+            if self.refused_entity_chunks.contains(&pos) {
+                refused.insert(pos);
+                continue;
+            }
+            let result = self.load_single_entity_chunk(pos).await;
+            if self.install_entity_read(pos, result).is_err() {
+                refused.insert(pos);
+            }
+        }
+        EntityChunkDestinations {
+            level: self,
+            _read: read,
+            _writes: writes,
+        }
+    }
+
+    /// Complete a full save before reporting success to the caller.
+    pub async fn sync_entity_snapshots(
+        &self,
+        positions: &[Vector2<i32>],
+    ) -> Result<(), crate::chunk::ChunkWritingError> {
+        let _writes = self.begin_entity_write().await;
+        let captured = positions.iter().copied().collect();
+        let chunks = self
+            .loaded_entity_chunks
+            .iter()
+            .filter(|entry| entry.is_dirty())
+            .map(|entry| (*entry.key(), entry.value().clone()))
+            .collect();
+        self.write_frozen_entities(chunks, &captured).await
+    }
+
+    // Activation consumes the cached NBT. Neither the encoder nor a deferred
+    // retry may observe that mutation after a dormant record was selected.
+    async fn write_frozen_entities(
+        &self,
+        chunks: Vec<(Vector2<i32>, SyncEntityChunk)>,
+        captured: &rustc_hash::FxHashSet<Vector2<i32>>,
+    ) -> Result<(), crate::chunk::ChunkWritingError> {
+        // A cancelled save must leave its inputs eligible for another attempt.
+        struct Retry<'a> {
+            level: &'a Level,
+            sources: Vec<(Vector2<i32>, SyncEntityChunk)>,
+        }
+        impl Drop for Retry<'_> {
+            fn drop(&mut self) {
+                for (pos, chunk) in &self.sources {
+                    self.level.entity_saver.forget_chunk_hash(*pos);
+                    chunk.mark_dirty(true);
+                }
+            }
+        }
+        let mut frozen = Vec::new();
+        let mut retry = Retry {
+            level: self,
+            sources: Vec::new(),
+        };
+
+        for (pos, chunk) in chunks {
+            let data = chunk
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !chunk.is_dirty() || (chunk.live.load(Ordering::Acquire) && !captured.contains(&pos))
+            {
+                continue;
+            }
+            frozen.push((
+                pos,
+                Arc::new(ChunkEntityData {
+                    x: pos.x,
+                    z: pos.y,
+                    data: std::sync::Mutex::new(data.clone()),
+                    applied_generation: std::sync::atomic::AtomicU64::new(
+                        chunk.applied_generation.load(Ordering::Acquire),
+                    ),
+                    dirty: AtomicBool::new(true),
+                    ..Default::default()
+                }),
+            ));
+            chunk.mark_dirty(false);
+            drop(data);
+            retry.sources.push((pos, chunk));
+        }
+        // An uncached checkpoint may still have staged bytes after a failed flush.
+        let mut positions: Vec<_> = captured.iter().copied().collect();
+        positions.extend(
+            retry
+                .sources
+                .iter()
+                .map(|(pos, _)| *pos)
+                .filter(|pos| !captured.contains(pos)),
+        );
+        if positions.is_empty() {
+            return Ok(());
+        }
+        if !frozen.is_empty() {
+            self.entity_saver
+                .save_chunks(&self.level_folder, frozen)
+                .await?;
+        }
+        self.entity_saver.sync_regions(&positions).await?;
+        #[cfg(unix)]
+        std::fs::File::open(&self.level_folder.entities_folder)
+            .and_then(|dir| dir.sync_all())
+            .map_err(crate::chunk::ChunkWritingError::IoError)?;
+        retry.sources.clear();
+        Ok(())
+    }
+
+    /// Checkpoint a returning vehicle without activating or reserializing other entities.
+    /// The caller excludes dimension captures until the graph has been registered.
+    pub async fn checkpoint_vehicle(
+        &self,
+        pos: Vector2<i32>,
+        merge: impl Fn(&mut Vec<pumpkin_nbt::compound::NbtCompound>),
+    ) -> Result<(), ChunkReadingError> {
+        let _read = self.entity_reads.read().await;
+        self.recover_entity_moves().await?;
+        let _writes = self.begin_entity_write().await;
+        let io = |error: crate::chunk::ChunkWritingError| {
+            ChunkReadingError::IoError(std::io::Error::other(error))
+        };
+        self.entity_saver.sync_regions(&[pos]).await.map_err(io)?;
+        let chunk = match self.load_single_entity_chunk(pos).await {
+            Ok(chunk) => chunk,
+            Err(ChunkReadingError::ChunkNotExist) => Arc::new(ChunkEntityData {
+                x: pos.x,
+                z: pos.y,
+                data: std::sync::Mutex::default(),
+                dirty: AtomicBool::new(true),
+                ..Default::default()
+            }),
+            Err(error) => {
+                if error.is_invalid_chunk_data() {
+                    self.refused_entity_chunks.insert(pos);
+                }
+                return Err(error);
+            }
+        };
+        merge(
+            &mut chunk
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        chunk.mark_dirty(true);
+        // save_chunks can retain a pending write even when its immediate flush
+        // fails. Merge before yielding so a queued cleanup or retry cannot
+        // replace it with an older cached graph.
+        if let Some(cached) = self.get_entity_chunk_sync(&pos) {
+            merge(
+                &mut cached
+                    .data
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            cached.mark_dirty(true);
+        }
+        // A previous attempt may have staged the same bytes but failed to sync.
+        self.entity_saver.forget_chunk_hash(pos);
+        self.entity_saver
+            .save_chunks(&self.level_folder, vec![(pos, chunk)])
+            .await
+            .map_err(io)?;
+        self.entity_saver.sync_regions(&[pos]).await.map_err(io)?;
+        #[cfg(unix)]
+        std::fs::File::open(&self.level_folder.entities_folder)
+            .and_then(|dir| dir.sync_all())
+            .map_err(ChunkReadingError::IoError)?;
+        Ok(())
+    }
+
+    pub async fn write_entity_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncEntityChunk)>) {
+        if chunks_to_write.is_empty() {
+            return;
+        }
+
+        let _writes = self.begin_entity_write().await;
+        if let Err(error) = self
+            .write_frozen_entities(chunks_to_write, &FxHashSet::default())
+            .await
+        {
+            error!("Failed writing entity chunks: {error}");
         }
     }
 
@@ -2219,6 +2551,7 @@ impl Level {
         &self,
         chunks: impl Iterator<Item = &'a SyncEntityChunk>,
     ) -> Result<(), crate::chunk::ChunkWritingError> {
+        let _writes = self.begin_entity_write().await;
         let pending = chunks
             .filter(|chunk| chunk.generation_pending_sync.load(Ordering::Acquire))
             .map(|chunk| (Vector2::new(chunk.x, chunk.z), chunk.clone()))
@@ -2231,6 +2564,7 @@ impl Level {
         &self,
         chunks: &[(Vector2<i32>, SyncEntityChunk)],
     ) -> Result<(), crate::chunk::ChunkWritingError> {
+        let _writes = self.begin_entity_write().await;
         let positions = chunks.iter().map(|(pos, _)| *pos).collect::<Vec<_>>();
         self.entity_saver
             .save_chunks(&self.level_folder, chunks.to_vec())
@@ -3033,6 +3367,244 @@ mod tests {
         }
         level.shutdown().await;
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn delayed_entity_read_keeps_newer_boat_cargo_after_eviction() {
+        use pumpkin_nbt::tag::NbtTag;
+        let boat = |item: &str| {
+            let mut cargo = NbtCompound::new();
+            cargo.put_string("id", item.into());
+            cargo.put_int("count", 1);
+            cargo.put_byte("Slot", 0);
+            let mut record = NbtCompound::new();
+            record.put_string("id", "minecraft:oak_chest_boat".into());
+            record.put_list("Items", vec![NbtTag::Compound(cargo)]);
+            record
+        };
+        let pos = Vector2::new(0, 0);
+        let mut stale = Vec::new();
+        for (bulk, missing) in [(true, false), (true, true), (false, false), (false, true)] {
+            let folder = TempDir::new().unwrap();
+            let open = || {
+                Level::from_root_folder(
+                    &LevelConfig::default(),
+                    folder.path().to_path_buf(),
+                    0,
+                    Dimension::OVERWORLD,
+                )
+                .unwrap()
+            };
+            let level = open();
+            if !missing {
+                level
+                    .checkpoint_vehicle(pos, |records| records.push(boat("minecraft:diamond")))
+                    .await
+                    .unwrap();
+            }
+            let (paused, ready) = tokio::sync::oneshot::channel();
+            let (release, resume) = tokio::sync::oneshot::channel();
+            *level.before_entity_publication.lock().unwrap() = Some((paused, resume));
+            let reader = level.clone();
+            let delayed = tokio::spawn(async move {
+                if bulk {
+                    reader
+                        .receive_entity_chunks(vec![pos])
+                        .recv()
+                        .await
+                        .unwrap()
+                        .0
+                        .upgrade()
+                        .unwrap()
+                } else {
+                    reader.load_entity_chunk(pos).await.unwrap()
+                }
+            });
+            ready.await.unwrap();
+            let newer = level.load_entity_chunk(pos).await.unwrap();
+            let expected = vec![boat("minecraft:emerald")];
+            *newer.data.lock().unwrap() = expected.clone();
+            newer.mark_dirty(true);
+            level.clean_entity_chunks([pos]);
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while level.get_entity_chunk_sync(&pos).is_some() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            release.send(()).unwrap();
+            let loaded = delayed.await.unwrap();
+            let current = *loaded.data.lock().unwrap() == expected;
+            loaded.mark_dirty(true);
+            level.sync_entity_snapshots(&[]).await.unwrap();
+            level.shutdown().await;
+            let reopened = open();
+            let saved = reopened.load_entity_chunk(pos).await.unwrap();
+            if !current || *saved.data.lock().unwrap() != expected {
+                stale.push((bulk, missing));
+            }
+            reopened.shutdown().await;
+        }
+        assert!(stale.is_empty(), "stale (bulk, missing) reads: {stale:?}");
+    }
+
+    #[tokio::test]
+    async fn checkpoint_retries_staged_vehicle_with_dirty_cached_records() {
+        let chunk = ChunkConfig::Anvil(pumpkin_config::chunk::AnvilChunkConfig::default());
+        let folder = TempDir::new().unwrap();
+        let config = LevelConfig {
+            chunk,
+            ..LevelConfig::default()
+        };
+        let open = || {
+            Level::from_root_folder(
+                &config,
+                folder.path().to_path_buf(),
+                0,
+                Dimension::OVERWORLD,
+            )
+            .unwrap()
+        };
+        let level = open();
+        let pos = Vector2::new(0, 0);
+        let cached = level.get_entity_chunk(pos).await;
+        let mut other = NbtCompound::new();
+        other.put_string("id", "example:unknown".into());
+        cached.data.lock().unwrap().push(other.clone());
+        cached.mark_dirty(true);
+        let mut vehicle = NbtCompound::new();
+        vehicle.put_string("id", "minecraft:oak_boat".into());
+        // Block file creation only after the region is open.
+        let blocker = level.level_folder.entities_folder.join("r.0.0.mca");
+        std::fs::create_dir_all(&blocker).unwrap();
+        let merged = std::cell::Cell::new(false);
+        assert!(
+            level
+                .checkpoint_vehicle(pos, |records| {
+                    merged.set(true);
+                    records.push(vehicle.clone());
+                })
+                .await
+                .is_err()
+        );
+        assert!(merged.get());
+        std::fs::remove_dir(blocker).unwrap();
+        level.sync_entity_snapshots(&[pos]).await.unwrap();
+        let reopened = open();
+        assert_eq!(
+            *reopened.get_entity_chunk(pos).await.data.lock().unwrap(),
+            vec![other, vehicle]
+        );
+        reopened.shutdown().await;
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn retry_uncached_vehicle_checkpoint_with_and_without_dirty_chunks() {
+        let folder = TempDir::new().unwrap();
+        let config = LevelConfig {
+            chunk: ChunkConfig::Linear,
+            ..LevelConfig::default()
+        };
+        let open = || {
+            Level::from_root_folder(
+                &config,
+                folder.path().to_path_buf(),
+                0,
+                Dimension::OVERWORLD,
+            )
+            .unwrap()
+        };
+        let level = open();
+        for region in 0..3 {
+            let pos = Vector2::new(region * 32, 0);
+            if region == 2 {
+                level.get_entity_chunk(pos).await.mark_dirty(true);
+            }
+            let blocker = level
+                .level_folder
+                .entities_folder
+                .join(format!("r.{region}.0.tmp"));
+            std::fs::create_dir_all(&blocker).unwrap();
+            let mut vehicle = NbtCompound::new();
+            vehicle.put_string("id", "minecraft:oak_boat".into());
+            assert!(
+                level
+                    .checkpoint_vehicle(pos, |records| records.push(vehicle.clone()))
+                    .await
+                    .is_err()
+            );
+            assert_eq!(level.loaded_entity_chunks.contains_key(&pos), region == 2);
+            if region == 1 {
+                level
+                    .get_entity_chunk(Vector2::new(96, 0))
+                    .await
+                    .mark_dirty(true);
+            }
+            assert!(level.sync_entity_snapshots(&[pos]).await.is_err());
+            std::fs::remove_dir(blocker).unwrap();
+            level.sync_entity_snapshots(&[pos]).await.unwrap();
+            let reopened = open();
+            assert_eq!(
+                *reopened.get_entity_chunk(pos).await.data.lock().unwrap(),
+                vec![vehicle]
+            );
+            reopened.shutdown().await;
+        }
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn vehicle_checkpoint_preserves_unknown_entities_and_delayed_cleanup() {
+        let folder = TempDir::new().unwrap();
+        let open = || {
+            Level::from_root_folder(
+                &LevelConfig::default(),
+                folder.path().to_path_buf(),
+                0,
+                Dimension::OVERWORLD,
+            )
+            .unwrap()
+        };
+        let level = open();
+        let pos = Vector2::new(0, 0);
+        let chunk = level.get_entity_chunk(pos).await;
+        let mut unknown = NbtCompound::new();
+        unknown.put_string("id", "example:unknown".into());
+        unknown.put_list(
+            "Passengers",
+            vec![pumpkin_nbt::tag::NbtTag::Compound(unknown.clone())],
+        );
+        chunk.data.lock().unwrap().push(unknown.clone());
+        chunk.mark_dirty(true);
+        level.sync_entity_snapshots(&[]).await.unwrap();
+        let mut vehicle = NbtCompound::new();
+        vehicle.put_string("id", "minecraft:oak_boat".into());
+        level
+            .checkpoint_vehicle(pos, |records| records.push(vehicle.clone()))
+            .await
+            .unwrap();
+        chunk.mark_dirty(true);
+        level.write_entity_chunks(vec![(pos, chunk.clone())]).await;
+        let reopened = open();
+        let expected = vec![unknown, vehicle];
+        assert_eq!(
+            *reopened.get_entity_chunk(pos).await.data.lock().unwrap(),
+            expected
+        );
+        // An incomplete live capture must never flush the empty activated cache.
+        chunk.live.store(true, std::sync::atomic::Ordering::Release);
+        chunk.data.lock().unwrap().clear();
+        chunk.mark_dirty(true);
+        level.shutdown().await;
+        let again = open();
+        assert_eq!(
+            *again.get_entity_chunk(pos).await.data.lock().unwrap(),
+            expected
+        );
+        again.shutdown().await;
+        reopened.shutdown().await;
     }
 
     #[tokio::test]
@@ -3863,7 +4435,7 @@ mod tests {
         level.sync_entity_chunks(&[(pos, entity)]).await?;
 
         let read = level.entity_reads.read().await;
-        let (decoded, _) = level.load_single_entity_chunk(pos).await?;
+        let decoded = level.load_single_entity_chunk(pos).await?;
         let mut deletion = std::pin::pin!(level.delete_stored_chunk(pos));
         assert!(futures::poll!(&mut deletion).is_pending());
         drop(level.cache_entity_chunk(pos, decoded));
@@ -3932,7 +4504,7 @@ mod tests {
         for _ in 0..2 {
             assert!(!level.delete_chunk(pos).await);
             assert!(!level.level_folder.reset_file().try_exists()?);
-            let (saved, _) = level.load_single_entity_chunk(pos).await?;
+            let saved = level.load_single_entity_chunk(pos).await?;
             assert_eq!(saved.applied_generation.load(Ordering::Acquire), 7);
             assert_eq!(saved.data.lock().unwrap().len(), 1);
         }
