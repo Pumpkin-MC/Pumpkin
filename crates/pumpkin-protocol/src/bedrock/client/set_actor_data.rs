@@ -222,7 +222,7 @@ impl PacketWrite for CCreakingPropertySchema {
         let mut root = NbtCompound::new();
         root.put_string("type", "minecraft:creaking".into());
         root.put_list("properties", properties.into());
-        Nbt::from(root).write_to_writer_bedrock(writer)
+        Nbt::from(root).write_to_writer_bedrock_network(writer)
     }
 }
 
@@ -540,14 +540,14 @@ mod tests {
     fn creaking_property_schema_matches_actor_indices() -> Result<(), Box<dyn std::error::Error>> {
         use super::{CCreakingPropertySchema, CreakingState, PropertySyncData};
         use crate::{Packet, serial::PacketWrite};
-        use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperBedrock, tag::NbtTag};
+        use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperBedrockNetwork, tag::NbtTag};
 
         assert_eq!(CCreakingPropertySchema::PACKET_ID, 165);
         let mut bytes = Vec::new();
         CCreakingPropertySchema.write(&mut bytes)?;
         assert_eq!(&bytes[..2], &[10, 0]);
         let mut input = std::io::Cursor::new(bytes.as_slice());
-        let schema = Nbt::read(&mut NbtReadHelperBedrock::new(&mut input))?;
+        let schema = Nbt::read(&mut NbtReadHelperBedrockNetwork::new(&mut input))?;
         assert_eq!(input.position() as usize, bytes.len());
         assert_eq!(
             schema.root_tag.get_string("type"),
