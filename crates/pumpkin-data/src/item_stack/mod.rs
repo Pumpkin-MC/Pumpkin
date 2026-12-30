@@ -47,7 +47,7 @@ pub struct ItemStack {
     pub uid: NonZero<i32>,
     // Preserved across copies (`clone`, `copy_with_count`, `transmute_copy`) to identify
     // stacks derived from an event drop.
-    lineage: Option<NonZero<u16>>,
+    lineage: Option<NonZero<u64>>,
 }
 
 // impl Hash for ItemStack {
@@ -153,12 +153,12 @@ impl ItemStack {
 
     /// Returns the lineage tag propagated across copies of this stack.
     #[must_use]
-    pub const fn lineage(&self) -> Option<NonZero<u16>> {
+    pub const fn lineage(&self) -> Option<NonZero<u64>> {
         self.lineage
     }
 
     /// Sets or clears the lineage tag propagated across copies of this stack.
-    pub const fn set_lineage(&mut self, lineage: Option<NonZero<u16>>) {
+    pub const fn set_lineage(&mut self, lineage: Option<NonZero<u64>>) {
         self.lineage = lineage;
     }
 

@@ -12,7 +12,7 @@ use crate::world::loot::LootContextParameters;
 use std::cmp::Reverse;
 use std::num::NonZero;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub mod blocks;
 pub mod entities;
@@ -669,8 +669,8 @@ pub(crate) fn finish_creative_hive_drop(
     )
 }
 
-fn next_drop_lineage() -> NonZero<u16> {
-    static NEXT: AtomicU16 = AtomicU16::new(1);
+fn next_drop_lineage() -> NonZero<u64> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
     loop {
         if let Some(id) = NonZero::new(NEXT.fetch_add(1, Ordering::Relaxed)) {
             return id;
@@ -783,7 +783,7 @@ impl BlockData {
         items: &mut Vec<ItemStack>,
         budget: u32,
         given: &[ItemStack],
-        lineage: NonZero<u16>,
+        lineage: NonZero<u64>,
         takes_data: impl Fn(&ItemStack) -> bool,
     ) {
         if self.ids.is_empty() {
