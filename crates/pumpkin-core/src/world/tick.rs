@@ -1206,7 +1206,7 @@ impl World {
                         if !Arc::ptr_eq(&player.world(), &world) {
                             continue;
                         }
-                        let active_spear_use = player
+                        let active_world_item_use = player
                             .living_entity
                             .item_use_time
                             .load(std::sync::atomic::Ordering::Relaxed)
@@ -1218,10 +1218,31 @@ impl World {
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                                 .as_ref()
                                 .is_some_and(|stack| {
-                                    stack
-                                        .get_data_component::<pumpkin_data::data_component_impl::KineticWeaponImpl>()
-                                        .is_some()
+                                    stack.item == &pumpkin_data::item::Item::BRUSH
+                                        || stack
+                                            .get_data_component::<pumpkin_data::data_component_impl::KineticWeaponImpl>()
+                                            .is_some()
                                 });
+                        let has_world_effect = {
+                            let effects = player
+                                .living_entity
+                                .active_effects
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            !effects.is_empty()
+                                && (effects.contains_key(&pumpkin_data::effect::StatusEffect::RAID_OMEN)
+                                    || effects
+                                        .contains_key(&pumpkin_data::effect::StatusEffect::BAD_OMEN)
+                                    || effects.contains_key(
+                                        &pumpkin_data::effect::StatusEffect::WIND_CHARGED,
+                                    )
+                                    || effects
+                                        .contains_key(&pumpkin_data::effect::StatusEffect::WEAVING)
+                                    || effects
+                                        .contains_key(&pumpkin_data::effect::StatusEffect::OOZING)
+                                    || effects
+                                        .contains_key(&pumpkin_data::effect::StatusEffect::INFESTED))
+                        };
                         let is_mining = player.mining.load(std::sync::atomic::Ordering::Relaxed);
                         let is_delayed_destroy = player
                             .has_delayed_destroy
@@ -1235,13 +1256,8 @@ impl World {
                                 .auto_spin_attack_ticks
                                 .load(std::sync::atomic::Ordering::Relaxed)
                                 > 0
-                            || active_spear_use
-                            || player
-                                .living_entity
-                                .has_effect(&pumpkin_data::effect::StatusEffect::RAID_OMEN)
-                            || player
-                                .living_entity
-                                .has_effect(&pumpkin_data::effect::StatusEffect::BAD_OMEN)
+                            || active_world_item_use
+                            || has_world_effect
                             || !entity_islands::links_of(player.as_ref()).is_empty();
                         if has_cross_chunk_side_effects {
                             let c = player.get_entity().chunk_pos.load();

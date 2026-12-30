@@ -3944,8 +3944,7 @@ impl LivingEntity {
                 self.entity_equipment
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .equipment
-                    .insert(slot.clone(), updated_stack.clone());
+                    .put(&slot, updated_stack.clone());
                 self.sync_equipment_mutation(&slot, updated_stack);
                 self.set_health(1.0);
             }
