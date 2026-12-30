@@ -920,6 +920,7 @@ impl TrackedEntity {
         region_radius: i32,
         chunk_changed: bool,
     ) {
+        const INLINE_VIEWER_CAP: usize = 16;
         if snapshots.is_empty() {
             return;
         }
@@ -941,47 +942,65 @@ impl TrackedEntity {
         }
 
         // First re-check existing viewers that appear in `snapshots` (no Arc clones, release lock first).
-        let existing_indices: Vec<usize> = {
+        // Use a stack buffer for the common <= 16 viewer case to avoid per-entity heap allocations.
+        let mut inline_buf = [0usize; INLINE_VIEWER_CAP];
+        let mut inline_len = 0usize;
+        let mut spilled: Vec<usize> = Vec::new();
+        {
             let seen_by = self
                 .seen_by
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if seen_by.is_empty() {
-                Vec::new()
-            } else {
-                seen_by
-                    .keys()
-                    .filter_map(|uuid| snapshot_by_uuid.get(uuid).copied())
-                    .collect()
+            for uuid in seen_by.keys() {
+                if let Some(&idx) = snapshot_by_uuid.get(uuid) {
+                    if !spilled.is_empty() {
+                        spilled.push(idx);
+                    } else if inline_len < INLINE_VIEWER_CAP {
+                        inline_buf[inline_len] = idx;
+                        inline_len += 1;
+                    } else {
+                        spilled.reserve(seen_by.len());
+                        spilled.extend_from_slice(&inline_buf);
+                        spilled.push(idx);
+                    }
+                }
             }
-        };
-        let mut checked_existing: Option<FxHashSet<usize>> = if existing_indices.is_empty() {
+        }
+
+        let checked_set: Option<FxHashSet<usize>> = if spilled.is_empty() {
+            for &idx in &inline_buf[..inline_len] {
+                self.update_snapshot_viewer(
+                    &snapshots[idx],
+                    entity_chunk,
+                    chunk_changed,
+                    true,
+                    &mut lazy_state,
+                );
+            }
             None
         } else {
-            Some(FxHashSet::with_capacity_and_hasher(
-                existing_indices.len(),
-                rustc_hash::FxBuildHasher,
-            ))
-        };
-        for idx in existing_indices {
-            if let Some(checked) = checked_existing.as_mut() {
-                checked.insert(idx);
+            let mut set =
+                FxHashSet::with_capacity_and_hasher(spilled.len(), rustc_hash::FxBuildHasher);
+            for idx in spilled {
+                set.insert(idx);
+                self.update_snapshot_viewer(
+                    &snapshots[idx],
+                    entity_chunk,
+                    chunk_changed,
+                    true,
+                    &mut lazy_state,
+                );
             }
-            self.update_snapshot_viewer(
-                &snapshots[idx],
-                entity_chunk,
-                chunk_changed,
-                true,
-                &mut lazy_state,
-            );
-        }
+            Some(set)
+        };
+        let inline_checked = &inline_buf[..inline_len];
 
         // Next check nearby players in `snapshots` for new pairings.
         let mut check_candidate = |idx: usize| {
-            if checked_existing
+            let already_checked = checked_set
                 .as_ref()
-                .is_some_and(|checked| checked.contains(&idx))
-            {
+                .map_or_else(|| inline_checked.contains(&idx), |set| set.contains(&idx));
+            if already_checked {
                 return;
             }
             self.update_snapshot_viewer(

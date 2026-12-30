@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use crate::world::player_search::{MIN_PLAYERS_TO_SORT, PlayerPositions};
@@ -28,6 +29,23 @@ const MAX_ENTITY_CELLS: u64 = 64;
 const MAX_ENTITY_COLUMNS: u64 = 64;
 const SMALL_QUERY_CELL_LIMIT: u64 = 32;
 const COMPACT_MIN_SLOTS: usize = 256;
+const SPATIAL_SHARDS: usize = 64;
+const SLOT_LOCKS: usize = 64;
+
+#[inline]
+const fn cell_shard(cell: Cell) -> usize {
+    let h = (cell[0].cast_unsigned() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (cell[1].cast_unsigned() as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+        ^ (cell[2].cast_unsigned() as u64).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((h >> 58) as usize) & (SPATIAL_SHARDS - 1)
+}
+
+#[inline]
+const fn column_shard(col: Column) -> usize {
+    let h = (col[0].cast_unsigned() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (col[1].cast_unsigned() as u64).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((h >> 58) as usize) & (SPATIAL_SHARDS - 1)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct CellRange {
@@ -66,6 +84,15 @@ impl CellRange {
             (self.min[1]..=self.max[1])
                 .flat_map(move |y| (self.min[2]..=self.max[2]).map(move |z| [x, y, z]))
         })
+    }
+
+    const fn contains(self, cell: Cell) -> bool {
+        self.min[0] <= cell[0]
+            && cell[0] <= self.max[0]
+            && self.min[1] <= cell[1]
+            && cell[1] <= self.max[1]
+            && self.min[2] <= cell[2]
+            && cell[2] <= self.max[2]
     }
 }
 
@@ -118,7 +145,6 @@ impl ColumnRange {
     }
 }
 
-#[derive(Default)]
 struct Index {
     synced_gen: u64,
     /// Monotonically-ordered tombstoned slots matching registry list order.
@@ -127,20 +153,56 @@ struct Index {
     slots: FxHashMap<i32, usize>,
     uuids: FxHashMap<Uuid, usize>,
     duplicate_uuids: FxHashMap<Uuid, BTreeSet<usize>>,
-    ranges: Vec<Option<CellRange>>,
-    column_ranges: Vec<Option<ColumnRange>>,
+    ranges: Vec<AtomicCell<Option<CellRange>>>,
+    column_ranges: Vec<AtomicCell<Option<ColumnRange>>>,
     /// Copy of each entity's bounds, so exact tests skip the entity itself.
     bounds: Vec<AtomicCell<BoundingBox>>,
+    /// Per-slot seqlock version (odd while a slow-path spatial move is active).
+    slot_versions: Vec<AtomicU32>,
     types: Vec<&'static EntityType>,
     /// Mobs with game event listeners, in list order.
     listeners: Vec<usize>,
     // Parts can extend beyond the parent box. Keep them out of ticking and saving.
     // Stored as `(owner_entity_id, part)` so removing an owner drops its parts immediately.
     parts: Vec<(i32, Weak<dyn EntityBase>)>,
-    cells: FxHashMap<Cell, Vec<usize>>,
-    oversized: Vec<usize>,
-    columns: FxHashMap<Column, Vec<usize>>,
-    column_oversized: Vec<usize>,
+    cell_shards: [RwLock<FxHashMap<Cell, Vec<usize>>>; SPATIAL_SHARDS],
+    cell_count: AtomicUsize,
+    oversized: RwLock<Vec<usize>>,
+    oversized_len: AtomicUsize,
+    column_shards: [RwLock<FxHashMap<Column, Vec<usize>>>; SPATIAL_SHARDS],
+    column_count: AtomicUsize,
+    column_oversized: RwLock<Vec<usize>>,
+    column_oversized_len: AtomicUsize,
+    slot_locks: [Mutex<()>; SLOT_LOCKS],
+}
+
+impl Default for Index {
+    fn default() -> Self {
+        Self {
+            synced_gen: 0,
+            entities: Vec::new(),
+            tombstones: 0,
+            slots: FxHashMap::default(),
+            uuids: FxHashMap::default(),
+            duplicate_uuids: FxHashMap::default(),
+            ranges: Vec::new(),
+            column_ranges: Vec::new(),
+            bounds: Vec::new(),
+            slot_versions: Vec::new(),
+            types: Vec::new(),
+            listeners: Vec::new(),
+            parts: Vec::new(),
+            cell_shards: std::array::from_fn(|_| RwLock::default()),
+            cell_count: AtomicUsize::new(0),
+            oversized: RwLock::default(),
+            oversized_len: AtomicUsize::new(0),
+            column_shards: std::array::from_fn(|_| RwLock::default()),
+            column_count: AtomicUsize::new(0),
+            column_oversized: RwLock::default(),
+            column_oversized_len: AtomicUsize::new(0),
+            slot_locks: std::array::from_fn(|_| Mutex::new(())),
+        }
+    }
 }
 
 impl Index {
@@ -152,12 +214,33 @@ impl Index {
         self.duplicate_uuids.clear();
         self.ranges.clear();
         self.column_ranges.clear();
-        self.cells.clear();
-        self.oversized.clear();
-        self.columns.clear();
-        self.column_oversized.clear();
+        for shard in &mut self.cell_shards {
+            shard
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+        }
+        *self.cell_count.get_mut() = 0;
+        self.oversized
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        *self.oversized_len.get_mut() = 0;
+        for shard in &mut self.column_shards {
+            shard
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+        }
+        *self.column_count.get_mut() = 0;
+        self.column_oversized
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        *self.column_oversized_len.get_mut() = 0;
         self.types.clear();
         self.bounds.clear();
+        self.slot_versions.clear();
         self.listeners.clear();
         self.parts.clear();
     }
@@ -213,12 +296,13 @@ impl Index {
         }
         let bounds = entity.bounding_box.load();
         self.bounds.push(AtomicCell::new(bounds));
+        self.slot_versions.push(AtomicU32::new(0));
         let range = Self::entity_range(&bounds);
-        self.ranges.push(range);
-        self.insert_cell(slot, range);
+        self.ranges.push(AtomicCell::new(range));
+        self.insert_cell_mut(slot, range);
         let col_range = Self::entity_column_range(&bounds);
-        self.column_ranges.push(col_range);
-        self.insert_column(slot, col_range);
+        self.column_ranges.push(AtomicCell::new(col_range));
+        self.insert_column_mut(slot, col_range);
     }
 
     fn push_entity(&mut self, registered: &Arc<dyn EntityBase>) {
@@ -258,10 +342,10 @@ impl Index {
             self.uuids.remove(&uuid);
         }
         self.tombstones += 1;
-        let range = self.ranges[slot].take();
-        self.remove_cell(slot, range);
-        let col_range = self.column_ranges[slot].take();
-        self.remove_column(slot, col_range);
+        let range = self.ranges[slot].swap(None);
+        self.remove_cell_mut(slot, range);
+        let col_range = self.column_ranges[slot].swap(None);
+        self.remove_column_mut(slot, col_range);
         if !self.listeners.is_empty() {
             self.listeners.retain(|&s| s != slot);
         }
@@ -279,79 +363,297 @@ impl Index {
         ColumnRange::of(area, COLUMN_SIZE).filter(|range| range.count() <= MAX_ENTITY_COLUMNS)
     }
 
-    fn insert_cell(&mut self, slot: usize, range: Option<CellRange>) {
+    fn insert_cell_mut(&mut self, slot: usize, range: Option<CellRange>) {
         if let Some(range) = range {
             for cell in range.cells() {
-                self.cells.entry(cell).or_default().push(slot);
+                let map = self.cell_shards[cell_shard(cell)]
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match map.entry(cell) {
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(vec![slot]);
+                        *self.cell_count.get_mut() += 1;
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut entry) => {
+                        entry.get_mut().push(slot);
+                    }
+                }
             }
         } else {
-            self.oversized.push(slot);
+            self.oversized
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(slot);
+            *self.oversized_len.get_mut() += 1;
         }
     }
 
-    fn remove_cell(&mut self, slot: usize, previous: Option<CellRange>) {
+    fn remove_cell_mut(&mut self, slot: usize, previous: Option<CellRange>) {
         if let Some(previous) = previous {
             for cell in previous.cells() {
-                if let std::collections::hash_map::Entry::Occupied(mut entry) =
-                    self.cells.entry(cell)
-                {
+                let map = self.cell_shards[cell_shard(cell)]
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let std::collections::hash_map::Entry::Occupied(mut entry) = map.entry(cell) {
                     entry.get_mut().retain(|member| *member != slot);
                     if entry.get().is_empty() {
                         entry.remove();
+                        let count = self.cell_count.get_mut();
+                        *count = count.saturating_sub(1);
                     }
                 }
             }
         } else {
-            self.oversized.retain(|member| *member != slot);
+            let oversized = self
+                .oversized
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            oversized.retain(|member| *member != slot);
+            *self.oversized_len.get_mut() = oversized.len();
         }
     }
 
-    fn insert_column(&mut self, slot: usize, range: Option<ColumnRange>) {
+    fn insert_column_mut(&mut self, slot: usize, range: Option<ColumnRange>) {
         if let Some(range) = range {
             for col in range.columns() {
-                self.columns.entry(col).or_default().push(slot);
-            }
-        } else {
-            self.column_oversized.push(slot);
-        }
-    }
-
-    fn remove_column(&mut self, slot: usize, previous: Option<ColumnRange>) {
-        if let Some(previous) = previous {
-            for col in previous.columns() {
-                if let std::collections::hash_map::Entry::Occupied(mut entry) =
-                    self.columns.entry(col)
-                {
-                    entry.get_mut().retain(|member| *member != slot);
-                    if entry.get().is_empty() {
-                        entry.remove();
+                let map = self.column_shards[column_shard(col)]
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match map.entry(col) {
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(vec![slot]);
+                        *self.column_count.get_mut() += 1;
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut entry) => {
+                        entry.get_mut().push(slot);
                     }
                 }
             }
         } else {
-            self.column_oversized.retain(|member| *member != slot);
+            self.column_oversized
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(slot);
+            *self.column_oversized_len.get_mut() += 1;
         }
     }
 
-    fn update(&mut self, entity_id: i32, area: &BoundingBox) {
+    fn remove_column_mut(&mut self, slot: usize, previous: Option<ColumnRange>) {
+        if let Some(previous) = previous {
+            for col in previous.columns() {
+                let map = self.column_shards[column_shard(col)]
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let std::collections::hash_map::Entry::Occupied(mut entry) = map.entry(col) {
+                    entry.get_mut().retain(|member| *member != slot);
+                    if entry.get().is_empty() {
+                        entry.remove();
+                        let count = self.column_count.get_mut();
+                        *count = count.saturating_sub(1);
+                    }
+                }
+            }
+        } else {
+            let oversized = self
+                .column_oversized
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            oversized.retain(|member| *member != slot);
+            *self.column_oversized_len.get_mut() = oversized.len();
+        }
+    }
+
+    fn insert_cell_concurrent(
+        &self,
+        slot: usize,
+        next: Option<CellRange>,
+        skip: Option<CellRange>,
+    ) {
+        if let Some(next) = next {
+            for cell in next.cells() {
+                if skip.is_some_and(|prev| prev.contains(cell)) {
+                    continue;
+                }
+                let mut map = self.cell_shards[cell_shard(cell)]
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match map.entry(cell) {
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(vec![slot]);
+                        self.cell_count.fetch_add(1, Ordering::Relaxed);
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut entry) => {
+                        entry.get_mut().push(slot);
+                    }
+                }
+            }
+        } else if skip.is_some() {
+            let mut oversized = self
+                .oversized
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            oversized.push(slot);
+            self.oversized_len.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    fn remove_cell_concurrent(
+        &self,
+        slot: usize,
+        previous: Option<CellRange>,
+        keep: Option<CellRange>,
+    ) {
+        if let Some(previous) = previous {
+            for cell in previous.cells() {
+                if keep.is_some_and(|next| next.contains(cell)) {
+                    continue;
+                }
+                let mut map = self.cell_shards[cell_shard(cell)]
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let std::collections::hash_map::Entry::Occupied(mut entry) = map.entry(cell) {
+                    entry.get_mut().retain(|member| *member != slot);
+                    if entry.get().is_empty() {
+                        entry.remove();
+                        self.cell_count.fetch_sub(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        } else if keep.is_some() {
+            let mut oversized = self
+                .oversized
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let before = oversized.len();
+            oversized.retain(|member| *member != slot);
+            let removed = before - oversized.len();
+            if removed > 0 {
+                self.oversized_len.fetch_sub(removed, Ordering::Release);
+            }
+        }
+    }
+
+    fn insert_column_concurrent(
+        &self,
+        slot: usize,
+        next: Option<ColumnRange>,
+        skip: Option<ColumnRange>,
+    ) {
+        if let Some(next) = next {
+            for col in next.columns() {
+                if skip.is_some_and(|prev| prev.contains(col)) {
+                    continue;
+                }
+                let mut map = self.column_shards[column_shard(col)]
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match map.entry(col) {
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(vec![slot]);
+                        self.column_count.fetch_add(1, Ordering::Relaxed);
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut entry) => {
+                        entry.get_mut().push(slot);
+                    }
+                }
+            }
+        } else if skip.is_some() {
+            let mut oversized = self
+                .column_oversized
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            oversized.push(slot);
+            self.column_oversized_len.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    fn remove_column_concurrent(
+        &self,
+        slot: usize,
+        previous: Option<ColumnRange>,
+        keep: Option<ColumnRange>,
+    ) {
+        if let Some(previous) = previous {
+            for col in previous.columns() {
+                if keep.is_some_and(|next| next.contains(col)) {
+                    continue;
+                }
+                let mut map = self.column_shards[column_shard(col)]
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let std::collections::hash_map::Entry::Occupied(mut entry) = map.entry(col) {
+                    entry.get_mut().retain(|member| *member != slot);
+                    if entry.get().is_empty() {
+                        entry.remove();
+                        self.column_count.fetch_sub(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        } else if keep.is_some() {
+            let mut oversized = self
+                .column_oversized
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let before = oversized.len();
+            oversized.retain(|member| *member != slot);
+            let removed = before - oversized.len();
+            if removed > 0 {
+                self.column_oversized_len
+                    .fetch_sub(removed, Ordering::Release);
+            }
+        }
+    }
+
+    fn update_bounds(&self, entity_id: i32, bounds: &AtomicCell<BoundingBox>, area: BoundingBox) {
         let Some(&slot) = self.slots.get(&entity_id) else {
+            bounds.store(area);
             return;
         };
-        self.bounds[slot].store(*area);
-        let next = Self::entity_range(area);
-        let previous = self.ranges[slot];
+        let next = Self::entity_range(&area);
+        let next_col = Self::entity_column_range(&area);
+
+        // Lock-free fast path when ranges are unchanged and no slow-path move is active.
+        let v1 = self.slot_versions[slot].load(Ordering::Acquire);
+        if v1 & 1 == 0
+            && self.ranges[slot].load() == next
+            && self.column_ranges[slot].load() == next_col
+        {
+            self.bounds[slot].store(area);
+            bounds.store(area);
+            if self.slot_versions[slot].load(Ordering::Acquire) == v1 {
+                return;
+            }
+        }
+
+        // Slow path: insert-before-remove under a per-slot lock so concurrent readers never miss
+        // a moving entity and `EntityIndex::inner` never takes a global write lock.
+        let _slot_guard = self.slot_locks[slot & (SLOT_LOCKS - 1)]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.slot_versions[slot].fetch_add(1, Ordering::AcqRel);
+
+        let previous = self.ranges[slot].load();
+        let prev_col = self.column_ranges[slot].load();
         if previous != next {
-            self.remove_cell(slot, previous);
-            self.ranges[slot] = next;
-            self.insert_cell(slot, next);
+            self.insert_cell_concurrent(slot, next, previous);
+            self.ranges[slot].store(next);
         }
-        let next_col = Self::entity_column_range(area);
-        let prev_col = self.column_ranges[slot];
         if prev_col != next_col {
-            self.remove_column(slot, prev_col);
-            self.column_ranges[slot] = next_col;
-            self.insert_column(slot, next_col);
+            self.insert_column_concurrent(slot, next_col, prev_col);
+            self.column_ranges[slot].store(next_col);
         }
+
+        self.bounds[slot].store(area);
+        bounds.store(area);
+
+        if previous != next {
+            self.remove_cell_concurrent(slot, previous, next);
+        }
+        if prev_col != next_col {
+            self.remove_column_concurrent(slot, prev_col, next_col);
+        }
+
+        self.slot_versions[slot].fetch_add(1, Ordering::Release);
     }
 
     fn intersects(&self, slot: usize, area: &BoundingBox) -> bool {
@@ -382,32 +684,58 @@ impl Index {
             return (0..self.entities.len()).filter(matches).collect();
         };
         let mut slots = if range.count() <= SMALL_QUERY_CELL_LIMIT
-            && range.count() <= self.cells.len() as u64
+            && range.count() <= self.cell_count.load(Ordering::Relaxed) as u64
         {
-            let mut slots: Vec<usize> = self.oversized.iter().copied().filter(matches).collect();
+            let mut slots: Vec<usize> = if self.oversized_len.load(Ordering::Acquire) > 0 {
+                self.oversized
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .copied()
+                    .filter(matches)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             for cell in range.cells() {
-                if let Some(members) = self.cells.get(&cell) {
+                let shard = self.cell_shards[cell_shard(cell)]
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(members) = shard.get(&cell) {
                     slots.extend(members.iter().copied().filter(matches));
                 }
             }
             slots
         } else if let Some(col_range) = ColumnRange::of(area, COLUMN_SIZE) {
-            let mut slots: Vec<usize> = self
-                .column_oversized
-                .iter()
-                .copied()
-                .filter(matches)
-                .collect();
-            if col_range.count() <= self.columns.len() as u64 {
+            let mut slots: Vec<usize> = if self.column_oversized_len.load(Ordering::Acquire) > 0 {
+                self.column_oversized
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .copied()
+                    .filter(matches)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if col_range.count() <= self.column_count.load(Ordering::Relaxed) as u64 {
                 for col in col_range.columns() {
-                    if let Some(members) = self.columns.get(&col) {
+                    let shard = self.column_shards[column_shard(col)]
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(members) = shard.get(&col) {
                         slots.extend(members.iter().copied().filter(matches));
                     }
                 }
             } else {
-                for (&col, members) in &self.columns {
-                    if col_range.contains(col) {
-                        slots.extend(members.iter().copied().filter(matches));
+                for shard_lock in &self.column_shards {
+                    let shard = shard_lock
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for (&col, members) in shard.iter() {
+                        if col_range.contains(col) {
+                            slots.extend(members.iter().copied().filter(matches));
+                        }
                     }
                 }
             }
@@ -422,9 +750,20 @@ impl Index {
     }
 
     fn entities_in_chunks(&self, chunks: &FxHashSet<Vector2<i32>>) -> Vec<Arc<dyn EntityBase>> {
-        let mut slots: Vec<usize> = self.column_oversized.clone();
+        let mut slots: Vec<usize> = if self.column_oversized_len.load(Ordering::Acquire) > 0 {
+            self.column_oversized
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        } else {
+            Vec::new()
+        };
         for chunk in chunks {
-            if let Some(members) = self.columns.get(&[chunk.x, chunk.y]) {
+            let col = [chunk.x, chunk.y];
+            let shard = self.column_shards[column_shard(col)]
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(members) = shard.get(&col) {
                 slots.extend(members.iter().copied());
             }
         }
@@ -1216,27 +1555,7 @@ impl EntityIndex {
             .inner
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let next = Index::entity_range(&area);
-        let next_col = Index::entity_column_range(&area);
-        match index.slots.get(&entity_id) {
-            None => {
-                bounds.store(area);
-                return;
-            }
-            Some(&slot) if index.ranges[slot] == next && index.column_ranges[slot] == next_col => {
-                index.bounds[slot].store(area);
-                bounds.store(area);
-                return;
-            }
-            Some(_) => {}
-        }
-        drop(index);
-        let mut index = self
-            .inner
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        index.update(entity_id, &area);
-        bounds.store(area);
+        index.update_bounds(entity_id, bounds, area);
     }
 
     pub fn set_player_bounds(
