@@ -1,7 +1,7 @@
 //! Helpers for reading and writing gzip-compressed NBT data.
 
-use crate::deserializer::NbtReadHelperJava;
-use crate::{Error, Nbt, NbtCompound};
+use crate::deserializer::{NbtReadHelper, NbtReadHelperJava};
+use crate::{COMPOUND_ID, Error, Nbt, NbtCompound};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use std::io::{Cursor, Read, Seek, Write};
 
@@ -12,15 +12,35 @@ pub const MAX_COMPOUND_BYTES: u64 = 64 * 1024 * 1024;
 ///
 /// Decompressed data is limited to 64 MiB.
 pub fn read_gzip_compound_tag(input: impl Read + Seek) -> Result<NbtCompound, Error> {
-    // Create a GZip decoder and directly chain it to the NBT reader
-    let mut decoder = GzDecoder::new(input).take(MAX_COMPOUND_BYTES);
+    read_gzip_compound_tag_with_limit(input, crate::MAX_ARRAY_LENGTH)
+}
+
+/// Reads a gzip-compressed, named NBT compound from a seekable reader, rejecting lists and
+/// arrays longer than `max_array_length`.
+///
+/// Decompressed data is limited to 64 MiB.
+pub fn read_gzip_compound_tag_with_limit(
+    input: impl Read + Seek,
+    max_array_length: usize,
+) -> Result<NbtCompound, Error> {
+    // Read one byte past the cap so an over-cap stream is rejected instead
+    // of being silently truncated at the cap.
+    let mut decoder = GzDecoder::new(input).take(MAX_COMPOUND_BYTES + 1);
     let mut buf = Vec::new();
     decoder.read_to_end(&mut buf).map_err(Error::Incomplete)?;
+    if buf.len() as u64 > MAX_COMPOUND_BYTES {
+        return Err(Error::LargeLength(buf.len()));
+    }
     let mut reader = NbtReadHelperJava::new(Cursor::new(buf));
 
-    // Read the NBT data directly from the decoder stream
-    let nbt = Nbt::read(&mut reader)?;
-    Ok(nbt.root_tag)
+    let tag_id = reader.get_u8()?;
+    if tag_id != COMPOUND_ID {
+        return Err(Error::NoRootCompound(tag_id));
+    }
+    let _ = reader.get_string()?;
+    // On-disk data must end every compound with an explicit end tag; EOF is
+    // not a terminator here (unlike the Bedrock network paths).
+    NbtCompound::deserialize_content_depth_strict(&mut reader, 0, max_array_length)
 }
 
 /// Writes a named NBT compound with gzip compression.
@@ -47,9 +67,10 @@ pub fn write_gzip_compound_tag_to_bytes(compound: NbtCompound) -> Result<Vec<u8>
 #[cfg(test)]
 mod tests {
     use crate::{
-        NbtCompound,
+        Error, NbtCompound,
         nbt_compress::{
-            read_gzip_compound_tag, write_gzip_compound_tag, write_gzip_compound_tag_to_bytes,
+            read_gzip_compound_tag, read_gzip_compound_tag_with_limit, write_gzip_compound_tag,
+            write_gzip_compound_tag_to_bytes,
         },
         tag::NbtTag,
     };
@@ -183,5 +204,62 @@ mod tests {
             read_gzip_compound_tag(file).expect("Failed to read compound from file");
 
         assert_eq!(read_compound.get_int("test_value"), Some(42));
+    }
+
+    #[test]
+    fn gzip_read_with_limit_allows_list_over_default_cap() {
+        let mut compound = NbtCompound::new();
+        compound.put_list("data", vec![NbtTag::Byte(0); 600_001]);
+        let buffer =
+            write_gzip_compound_tag_to_bytes(compound).expect("Failed to compress compound");
+
+        // Without the raised limit the read fails at the default cap; this is the
+        // regression this test guards against when the limit is dropped.
+        let err = read_gzip_compound_tag(Cursor::new(&buffer))
+            .expect_err("list over the default cap must be rejected");
+        assert!(matches!(err, Error::LargeLength(600_001)), "{err:?}");
+
+        let read_compound = read_gzip_compound_tag_with_limit(Cursor::new(&buffer), 8_388_608)
+            .expect("list within the raised limit must be accepted");
+        assert_eq!(
+            read_compound.get_list("data").map(<[_]>::len),
+            Some(600_001)
+        );
+    }
+
+    fn gzip_bytes(data: &[u8]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(data).expect("gzip write");
+        encoder.finish().expect("gzip finish")
+    }
+
+    #[test]
+    fn gzip_rejects_decompressed_over_64_mib() {
+        use std::io::Write as _;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let chunk = [0u8; 1024 * 1024];
+        for _ in 0..64 {
+            encoder.write_all(&chunk).expect("gzip write");
+        }
+        encoder.write_all(&[0]).expect("gzip write");
+        let buffer = encoder.finish().expect("gzip finish");
+
+        let err = read_gzip_compound_tag(Cursor::new(&buffer))
+            .expect_err("decompressed data over 64 MiB must be rejected");
+        assert!(matches!(err, Error::LargeLength(_)), "{err:?}");
+    }
+
+    #[test]
+    fn gzip_rejects_truncated_compound_list() {
+        // Root compound with a list of 16 compounds but no element bytes:
+        // EOF must not fabricate empty compounds.
+        #[rustfmt::skip]
+        let payload = [0x0a, 0x00, 0x00, 0x09, 0x00, 0x01, b'x', 0x0a, 0x00, 0x00, 0x00, 0x10];
+        let buffer = gzip_bytes(&payload);
+        assert!(
+            read_gzip_compound_tag_with_limit(Cursor::new(&buffer), 8_388_608).is_err(),
+            "truncated compound list must be rejected"
+        );
     }
 }
