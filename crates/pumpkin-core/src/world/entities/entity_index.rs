@@ -187,7 +187,12 @@ impl Index {
         }
     }
 
-    fn push_entity(&mut self, registered: &Arc<dyn EntityBase>) {
+    fn push_entity_with_meta(
+        &mut self,
+        registered: &Arc<dyn EntityBase>,
+        is_listener: bool,
+        sub_parts: Vec<Weak<dyn EntityBase>>,
+    ) {
         let slot = self.entities.len();
         let entity = registered.get_entity();
         self.entities.push(Some(Arc::downgrade(registered)));
@@ -200,15 +205,11 @@ impl Index {
                 .insert(slot);
         }
         self.types.push(entity.entity_type);
-        if let Some(mob) = registered.get_mob() {
-            if has_game_event_listener(mob) {
-                self.listeners.push(slot);
-            }
-            let mut sub_parts = Vec::new();
-            mob.collect_sub_entities(&mut sub_parts);
-            for part in sub_parts {
-                self.parts.push((entity.entity_id, part));
-            }
+        if is_listener {
+            self.listeners.push(slot);
+        }
+        for part in sub_parts {
+            self.parts.push((entity.entity_id, part));
         }
         let bounds = entity.bounding_box.load();
         self.bounds.push(AtomicCell::new(bounds));
@@ -218,6 +219,21 @@ impl Index {
         let col_range = Self::entity_column_range(&bounds);
         self.column_ranges.push(col_range);
         self.insert_column(slot, col_range);
+    }
+
+    fn push_entity(&mut self, registered: &Arc<dyn EntityBase>) {
+        let (is_listener, sub_parts) = Self::extract_entity_meta(registered.as_ref());
+        self.push_entity_with_meta(registered, is_listener, sub_parts);
+    }
+
+    fn extract_entity_meta(registered: &dyn EntityBase) -> (bool, Vec<Weak<dyn EntityBase>>) {
+        let mut is_listener = false;
+        let mut sub_parts = Vec::new();
+        if let Some(mob) = registered.get_mob() {
+            is_listener = has_game_event_listener(mob);
+            mob.collect_sub_entities(&mut sub_parts);
+        }
+        (is_listener, sub_parts)
     }
 
     fn remove_entity(&mut self, entity: &crate::entity::Entity) {
@@ -760,18 +776,24 @@ impl EntityIndex {
     }
 
     /// Incrementally tracks a newly appended entity (called under `EntityRegistry::live`).
+    pub(super) fn extract_push_meta(entity: &dyn EntityBase) -> (bool, Vec<Weak<dyn EntityBase>>) {
+        Index::extract_entity_meta(entity)
+    }
+
     pub(super) fn on_registry_push(
         &self,
         expected_gen: u64,
         next_gen: u64,
         entity: &Arc<dyn EntityBase>,
+        is_listener: bool,
+        sub_parts: Vec<Weak<dyn EntityBase>>,
     ) {
         let mut index = self
             .inner
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if index.synced_gen == expected_gen {
-            index.push_entity(entity);
+            index.push_entity_with_meta(entity, is_listener, sub_parts);
             index.synced_gen = next_gen;
         }
     }

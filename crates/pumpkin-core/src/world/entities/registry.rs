@@ -108,6 +108,8 @@ impl EntityRegistry {
 
     /// Appends `entity` in O(1) and updates `index` incrementally under the registry lock.
     pub(crate) fn push(&self, entity: &Arc<dyn EntityBase>, index: &EntityIndex) {
+        // Extract mob metadata before locking `live` so entity callbacks cannot re-enter `load()`.
+        let (is_listener, sub_parts) = EntityIndex::extract_push_meta(entity.as_ref());
         let mut live = self
             .live
             .lock()
@@ -117,7 +119,7 @@ impl EntityRegistry {
         live.slots.push(Some(entity.clone()));
         live.live_count += 1;
         let prev_gen = self.live_gen.fetch_add(1, Ordering::AcqRel);
-        index.on_registry_push(prev_gen, prev_gen + 1, entity);
+        index.on_registry_push(prev_gen, prev_gen + 1, entity, is_listener, sub_parts);
     }
 
     /// Tombstones the slot in O(1). Index cleanup also visits the affected buckets.

@@ -1142,12 +1142,12 @@ impl World {
         players: &[Arc<crate::entity::player::Player>],
     ) -> Result<(), super::region::RegionAccessError> {
         let ticking_server = server.clone();
-        self.run_player_batches(players.to_vec(), move |_, player| {
-            player.tick(&ticking_server);
-        })
-        .await?;
         let push_entities = server.tick_rate_manager.runs_normally();
         if server.advanced_config.world.region_tick_scheduler {
+            self.run_player_batches(players.to_vec(), move |_, player| {
+                player.tick(&ticking_server);
+            })
+            .await?;
             self.maintain_regions().await?;
             // Everyone in the group must finish pushing before anyone picks
             // up an item. A lone player can do both in the same turn.
@@ -1164,6 +1164,11 @@ impl World {
         } else {
             let players = players.to_vec();
             self.run_simulation(move |world| {
+                players.par_iter().for_each(|player| {
+                    if Arc::ptr_eq(&player.world(), &world) {
+                        player.tick(&ticking_server);
+                    }
+                });
                 if push_entities {
                     for player in &players {
                         player.push_entities();
