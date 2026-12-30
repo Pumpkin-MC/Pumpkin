@@ -29,6 +29,7 @@ struct SerialAttrs {
     min_items: Option<syn::Expr>,
     min_length: Option<syn::Expr>,
     max_item_length: Option<syn::Expr>,
+    minimum: Option<syn::Expr>,
     maximum: Option<syn::Expr>,
     is_other: bool,
     write_with: Option<syn::Path>,
@@ -586,6 +587,12 @@ fn validate_serial(
             "`maximum` can only be used on integer fields",
         ));
     }
+    if serial.minimum.is_some() && (opts.is_enum || !opts.is_int) {
+        return Err(syn::Error::new(
+            target_span,
+            "`minimum` can only be used on integer fields",
+        ));
+    }
     Ok(())
 }
 
@@ -657,6 +664,50 @@ fn emit_bounded_write_check(
                     format!("{} length {} exceeds maximum {}", #label, len, MAX_LEN),
                 ));
             }
+        }
+    }
+}
+
+fn emit_int_bounds_check(
+    label: &str,
+    ty: &syn::Type,
+    value_expr: &proc_macro2::TokenStream,
+    min_expr: Option<&syn::Expr>,
+    max_expr: Option<&syn::Expr>,
+) -> proc_macro2::TokenStream {
+    let min_check = min_expr.map(|expr| {
+        quote! {
+            const MIN_VALUE: #ty = #expr;
+            if value < MIN_VALUE {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("{} value {} is below minimum {}", #label, value, MIN_VALUE),
+                ));
+            }
+        }
+    });
+
+    let max_check = max_expr.map(|expr| {
+        quote! {
+            const MAX_VALUE: #ty = #expr;
+            if value > MAX_VALUE {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("{} value {} is above maximum {}", #label, value, MAX_VALUE),
+                ));
+            }
+        }
+    });
+
+    if min_check.is_none() && max_check.is_none() {
+        return quote! {};
+    }
+
+    quote! {
+        {
+            let value = #value_expr;
+            #min_check
+            #max_check
         }
     }
 }
@@ -853,27 +904,25 @@ impl FieldCodec {
             mode.read_call(&quote! { _ })
         };
 
-        let value = if let (Some(max_expr), true) = (&self.serial.maximum, self.is_int) {
-            let label = &self.label;
-            let ty = &self.ty;
-            quote! {
-                {
-                    let value = #value;
-
-                    const MAX_VALUE: #ty = #max_expr;
-                    if value > MAX_VALUE {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            format!("{} value {} is above maximum {}", #label, value, MAX_VALUE),
-                        ));
+        let value =
+            if self.is_int && (self.serial.minimum.is_some() || self.serial.maximum.is_some()) {
+                let check = emit_int_bounds_check(
+                    &self.label,
+                    &self.ty,
+                    &quote! { value },
+                    self.serial.minimum.as_ref(),
+                    self.serial.maximum.as_ref(),
+                );
+                quote! {
+                    {
+                        let value = #value;
+                        #check
+                        value
                     }
-
-                    value
                 }
-            }
-        } else {
-            value
-        };
+            } else {
+                value
+            };
 
         if self.optional {
             let flag = mode.read_call(&quote! { bool });
@@ -954,26 +1003,13 @@ impl FieldCodec {
         } else if let Some(write_with) = &self.serial.write_with {
             quote! { #write_with(#access, writer)?; }
         } else if self.is_int {
-            let label = &self.label;
-            let ty = &self.ty;
-
-            let check = if let Some(max_expr) = &self.serial.maximum {
-                quote! {
-                    {
-                        let value = *#access;
-
-                        const MAX_VALUE: #ty = #max_expr;
-                        if value > MAX_VALUE {
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                format!("{} value {} is above maximum {}", #label, value, MAX_VALUE),
-                            ));
-                        }
-                    }
-                }
-            } else {
-                quote! {}
-            };
+            let check = emit_int_bounds_check(
+                &self.label,
+                &self.ty,
+                &quote! { *#access },
+                self.serial.minimum.as_ref(),
+                self.serial.maximum.as_ref(),
+            );
 
             if let Some(codec) = &self.varint {
                 quote! {
@@ -1630,6 +1666,7 @@ fn check_serial_attributes(attrs: &[Attribute]) -> syn::Result<SerialAttrs> {
         min_items: None,
         min_length: None,
         max_item_length: None,
+        minimum: None,
         maximum: None,
         is_other: false,
         write_with: None,
@@ -1681,6 +1718,10 @@ fn check_serial_attributes(attrs: &[Attribute]) -> syn::Result<SerialAttrs> {
                 } else if meta.path.is_ident("maximum") {
                     let expr: syn::Expr = meta.value()?.parse()?;
                     out.maximum = Some(expr);
+                    Ok(())
+                } else if meta.path.is_ident("minimum") {
+                    let expr: syn::Expr = meta.value()?.parse()?;
+                    out.minimum = Some(expr);
                     Ok(())
                 } else if meta.path.is_ident("redundant_tag") {
                     out.redundant_tag = Some(meta.value()?.parse()?);
