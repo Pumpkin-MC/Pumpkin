@@ -35,6 +35,7 @@ use pumpkin_util::math::{
     boundingbox::BoundingBox, get_section_cord, position::BlockPos, vector2::Vector2,
     vector3::Vector3,
 };
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use pumpkin_config::world::EntityIslandsConfig;
@@ -733,6 +734,14 @@ pub(crate) fn prune_block_writes(
     })
 }
 
+fn contact_box(body: BoundingBox) -> BoundingBox {
+    let area = body.expand_towards(0.0, -1.0, 0.0);
+    BoundingBox::new(
+        area.min_block_pos().0.to_f64(),
+        area.max_block_pos().0.to_f64() + Vector3::new(1.0, 1.0, 1.0),
+    )
+}
+
 fn prune_contacts(
     world: &World,
     reaches: &mut [TickReach],
@@ -746,25 +755,40 @@ fn prune_contacts(
     let query = &mut buffers.query;
     let active = &mut buffers.active;
     active.extend(reaches.iter().map(|reach| reach.block_writes.is_some()));
-    for (slot, reach) in reaches.iter().enumerate() {
-        if !active[slot] {
-            continue;
+
+    if reaches.len() >= 128 {
+        let can_prune: Vec<bool> = reaches
+            .par_iter()
+            .zip(checks.par_iter())
+            .map_init(FxHashMap::default, |sections, (reach, check)| {
+                if reach.block_writes.is_none() || !matches!(check, BlockWriteCheck::Contact) {
+                    return false;
+                }
+                let contact = contact_box(reach.body);
+                !contact_may_change_blocks(world, &contact, sections)
+            })
+            .collect();
+        for (slot, prunable) in can_prune.into_iter().enumerate() {
+            if prunable {
+                active[slot] = false;
+                candidates.push(slot);
+            }
         }
-        let contact = match checks[slot] {
-            BlockWriteCheck::Unconditional => continue,
-            BlockWriteCheck::Contact => reach.body,
-        };
-        let area = contact.expand_towards(0.0, -1.0, 0.0);
-        let contact = BoundingBox::new(
-            area.min_block_pos().0.to_f64(),
-            area.max_block_pos().0.to_f64() + Vector3::new(1.0, 1.0, 1.0),
-        );
-        if contact_may_change_blocks(world, &contact, &mut buffers.sections) {
-            continue;
+    } else {
+        for (slot, reach) in reaches.iter().enumerate() {
+            if !active[slot] {
+                continue;
+            }
+            if !matches!(checks[slot], BlockWriteCheck::Contact) {
+                continue;
+            }
+            let contact = contact_box(reach.body);
+            if contact_may_change_blocks(world, &contact, &mut buffers.sections) {
+                continue;
+            }
+            active[slot] = false;
+            candidates.push(slot);
         }
-        active[slot] = false;
-        contacts.insert(candidates.len(), contact, &mut budget)?;
-        candidates.push(slot);
     }
     if candidates.is_empty() {
         return Some(());
@@ -776,6 +800,18 @@ fn prune_contacts(
             .enumerate()
             .filter_map(|(slot, active)| active.then_some(slot)),
     );
+    // Fast path: when no unconditional, contact-triggered, or passive block writer
+    // remains, no chain can re-activate any candidate, so skip building `contacts`.
+    if pending.is_empty() && passive_writes.is_empty() {
+        for &slot in candidates.iter() {
+            reaches[slot].block_writes = None;
+        }
+        return Some(());
+    }
+    for (candidate_idx, &slot) in candidates.iter().enumerate() {
+        let contact = contact_box(reaches[slot].body);
+        contacts.insert(candidate_idx, contact, &mut budget)?;
+    }
     query.stamps.resize(candidates.len(), 0);
     for (_, writes) in passive_writes {
         contacts.for_each_overlapping(query, &writes.blocks, &mut budget, |candidate| {
