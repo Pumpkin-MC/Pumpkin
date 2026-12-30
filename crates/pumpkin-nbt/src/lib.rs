@@ -14,7 +14,9 @@ use std::{
 
 use bytes::Bytes;
 use deserializer::NbtReadHelper;
-use serializer::{NbtWriteHelper, NbtWriteHelperBedrock, NbtWriteHelperJava};
+use serializer::{
+    NbtWriteHelper, NbtWriteHelperBedrock, NbtWriteHelperJava, NbtWriteHelperLittleEndian,
+};
 use thiserror::Error;
 
 /// CESU-8 string conversion helpers.
@@ -180,6 +182,14 @@ impl Nbt {
     pub fn try_write_bedrock(self) -> Result<Bytes, Error> {
         let mut bytes = Vec::new();
         self.write_named(&mut NbtWriteHelperBedrock::new(&mut bytes))?;
+        Ok(bytes.into())
+    }
+
+    /// Serializes a named document as fixed-width little-endian NBT, as used in Bedrock item user
+    /// data.
+    pub fn try_write_little_endian(self) -> Result<Bytes, Error> {
+        let mut bytes = Vec::new();
+        self.write_named(&mut NbtWriteHelperLittleEndian::new(&mut bytes))?;
         Ok(bytes.into())
     }
 

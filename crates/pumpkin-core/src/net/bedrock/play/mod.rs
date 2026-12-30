@@ -92,7 +92,15 @@ fn descriptor_to_stack(desc: &NetworkItemDescriptor) -> ItemStack {
                 );
                 ItemStack::EMPTY.clone()
             },
-            |mapping| ItemStack::new(desc.stack_size as u8, mapping.java_item),
+            |mapping| {
+                let mut stack = ItemStack::new(desc.stack_size as u8, mapping.java_item);
+                if let Some(max_damage) = stack.get_max_damage()
+                    && let Some(damage) = desc.nbt_data.get_int("Damage")
+                {
+                    stack.set_damage(damage.min(max_damage));
+                }
+                stack
+            },
         )
     }
 }
@@ -248,8 +256,23 @@ pub mod stonecutter;
 mod tests {
     use super::{
         ContainerName, OFF_HAND_BEDROCK_SLOT, WINDOW_ID_ARMOUR, WINDOW_ID_OFF_HAND,
-        bedrock_inventory_slot, bedrock_player_inventory_slot, map_bedrock_slot_to_screen_handler,
+        bedrock_inventory_slot, bedrock_player_inventory_slot, descriptor_to_stack,
+        map_bedrock_slot_to_screen_handler,
     };
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_protocol::bedrock::network_item::NetworkItemDescriptor;
+
+    #[test]
+    fn descriptor_damage_is_kept_and_limited() {
+        let mut stack = ItemStack::new(1, &Item::STONE_PICKAXE);
+        let max_damage = stack.get_max_damage().unwrap();
+        for (sent, expected) in [(0, 0), (18, 18), (i32::MAX, max_damage)] {
+            stack.set_damage(sent);
+            let received = descriptor_to_stack(&NetworkItemDescriptor::from(&stack));
+            assert_eq!(received.item.id, Item::STONE_PICKAXE.id);
+            assert_eq!(received.get_damage(), expected);
+        }
+    }
 
     #[test]
     fn player_screen_slots_round_trip_through_bedrock() {
