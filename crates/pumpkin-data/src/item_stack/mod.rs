@@ -45,6 +45,9 @@ pub struct ItemStack {
     // unique ID for Bedrock network; don't serialize
     // Should always be a positive value for non-empty stacks
     pub uid: NonZero<i32>,
+    // Preserved across copies (`clone`, `copy_with_count`, `transmute_copy`) to identify
+    // stacks derived from an event drop.
+    lineage: Option<NonZero<u16>>,
 }
 
 // impl Hash for ItemStack {
@@ -110,6 +113,7 @@ impl ItemStack {
             patch: Vec::new(),
 
             uid: ITEM_STACK_ID_GEN.next_id(),
+            lineage: None,
         }
     }
 
@@ -125,6 +129,7 @@ impl ItemStack {
             patch: component,
 
             uid: ITEM_STACK_ID_GEN.next_id(),
+            lineage: None,
         }
     }
 
@@ -142,7 +147,19 @@ impl ItemStack {
                 Some(v) => v,
                 None => panic!("1 is non-zero"),
             },
+            lineage: None,
         }
+    }
+
+    /// Returns the lineage tag propagated across copies of this stack.
+    #[must_use]
+    pub const fn lineage(&self) -> Option<NonZero<u16>> {
+        self.lineage
+    }
+
+    /// Sets or clears the lineage tag propagated across copies of this stack.
+    pub const fn set_lineage(&mut self, lineage: Option<NonZero<u16>>) {
+        self.lineage = lineage;
     }
 
     #[must_use]
@@ -193,6 +210,7 @@ impl ItemStack {
             item: target_item,
             patch: self.patch.clone(),
             uid: ITEM_STACK_ID_GEN.next_id(),
+            lineage: self.lineage,
         }
     }
     #[must_use]
@@ -322,6 +340,7 @@ impl ItemStack {
         patch: Vec::new(),
 
         uid: NonZero::<i32>::MIN, // white lie - Bedrock `uid` is never sent if the stack is empty
+        lineage: None,
     };
 
     #[must_use]

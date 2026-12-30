@@ -669,4 +669,19 @@ mod tests {
         );
         Ok(())
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn matching_name_replacement_inherits_inventory() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let drops = drops_with_listener(Box::new(|_, items| {
+            let mut replacement = ItemStack::new(1, &Item::SHULKER_BOX);
+            replacement.set_custom_name("Box".to_string());
+            *items = vec![replacement];
+        }))
+        .await?;
+        let drop = drops.first().ok_or("missing shulker drop")?;
+        assert_eq!(name(drop).as_deref(), Some("Box"));
+        assert_eq!(contents(drop), [Item::DIAMOND.id, Item::EMERALD.id]);
+        Ok(())
+    }
 }

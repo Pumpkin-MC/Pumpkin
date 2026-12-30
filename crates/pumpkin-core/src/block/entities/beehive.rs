@@ -1098,6 +1098,18 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn drop_listener_can_empty_a_copied_hive() -> Result<(), Box<dyn std::error::Error>> {
+        let drops = creative_drops_with_listener(|items| {
+            let mut copy = items[0].copy_with_count(1);
+            copy.set_data_component(BeesImpl { bees: Vec::new() });
+            *items = vec![copy];
+        })
+        .await?;
+        assert_eq!(drops.first().map(bee_count), Some(0));
+        Ok(())
+    }
+
     #[tokio::test]
     async fn generated_nest_preserves_initial_bee_timers() -> Result<(), Box<dyn std::error::Error>>
     {

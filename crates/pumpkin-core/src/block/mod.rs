@@ -10,7 +10,9 @@ use crate::entity::player::Player;
 use crate::world::World;
 use crate::world::loot::LootContextParameters;
 use std::cmp::Reverse;
+use std::num::NonZero;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering};
 
 pub mod blocks;
 pub mod entities;
@@ -667,6 +669,15 @@ pub(crate) fn finish_creative_hive_drop(
     )
 }
 
+fn next_drop_lineage() -> NonZero<u16> {
+    static NEXT: AtomicU16 = AtomicU16::new(1);
+    loop {
+        if let Some(id) = NonZero::new(NEXT.fetch_add(1, Ordering::Relaxed)) {
+            return id;
+        }
+    }
+}
+
 /// Fires the drop event with the block's stored data already on the drops.
 ///
 /// Listeners can change or remove that data. What they leave alone is read again after the
@@ -688,17 +699,26 @@ fn fire_with_block_data(
         .filter(|stack| takes_data(stack))
         .map(|stack| u32::from(stack.item_count))
         .sum();
+    let lineage = next_drop_lineage();
     let mut shown = rolled;
     shown
         .iter_mut()
         .filter(|stack| takes_data(stack))
-        .for_each(&add_data);
+        .for_each(|stack| {
+            add_data(stack);
+            stack.set_lineage(Some(lineage));
+        });
     let mut items = fire_block_drop_event(world, pos, player, shown.clone());
 
     let mut live = plain.clone();
     add_data(&mut live);
     let data = BlockData::new(plain, &shown, live, &takes_data);
-    data.settle(&mut items, budget, &shown, takes_data);
+    data.settle(&mut items, budget, &shown, lineage, takes_data);
+    for stack in &mut items {
+        if stack.lineage() == Some(lineage) {
+            stack.set_lineage(None);
+        }
+    }
     items
 }
 
@@ -713,6 +733,7 @@ struct BlockData {
 #[derive(Clone, Copy)]
 struct DropOrigin {
     is_new: bool,
+    derived: bool,
     exact: bool,
     held_count: usize,
     fresh: bool,
@@ -762,29 +783,31 @@ impl BlockData {
         items: &mut Vec<ItemStack>,
         budget: u32,
         given: &[ItemStack],
+        lineage: NonZero<u16>,
         takes_data: impl Fn(&ItemStack) -> bool,
     ) {
         if self.ids.is_empty() {
             return;
         }
         let is_new = |stack: &ItemStack| !given.iter().any(|drop| drop.uid == stack.uid);
-        // A listener that swapped out every drop for fresh stacks did not choose to remove
-        // their data, so those still get it. A copy of a drop holds what it was given.
-        let replaced = !items
-            .iter()
-            .any(|stack| takes_data(stack) && !is_new(stack));
+        let is_derived = |stack: &ItemStack| !stack.is_empty() && stack.lineage() == Some(lineage);
+        // A listener that swapped out every drop for freshly constructed stacks did not choose
+        // to remove their data, so those still inherit missing components. Stacks derived from
+        // a given drop (including new-uid copies) keep any removals.
+        let replaced = !items.iter().any(is_derived);
         let mut origins: Vec<DropOrigin> = items
             .iter()
             .map(|stack| {
                 let stack_is_new = is_new(stack);
-                let held_count = self.held_count(stack);
+                let derived = is_derived(stack);
                 DropOrigin {
                     is_new: stack_is_new,
+                    derived,
                     exact: given
                         .iter()
                         .any(|drop| drop.are_items_and_components_equal(stack)),
-                    held_count,
-                    fresh: replaced && stack_is_new && held_count == 0,
+                    held_count: self.held_count(stack),
+                    fresh: replaced && !derived,
                 }
             })
             .collect();
@@ -814,6 +837,7 @@ impl BlockData {
             (
                 !self.holds(stack, id),
                 !origin.exact,
+                !origin.derived,
                 origin.is_new,
                 Reverse(origin.held_count),
             )
@@ -842,6 +866,7 @@ impl BlockData {
                 uncopied.push(rest);
                 uncopied_origins.push(DropOrigin {
                     is_new: true,
+                    derived: origin.derived,
                     exact: false,
                     held_count: origin.held_count.saturating_sub(usize::from(held)),
                     fresh: origin.fresh,
