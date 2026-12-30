@@ -1,0 +1,236 @@
+use super::*;
+use crate::entity::ai::test_support::{
+    java_sound_recipient, read_java_packets_through_marker, server,
+};
+use pumpkin_data::dimension::Dimension;
+use pumpkin_protocol::{
+    RawPacket,
+    java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder},
+};
+use tokio::io::{BufReader, DuplexStream};
+
+type Reader = TCPNetworkDecoder<BufReader<DuplexStream>>;
+type Error = Box<dyn std::error::Error>;
+
+async fn packets(viewer: &Player, reader: &mut Reader) -> Result<Vec<RawPacket>, Error> {
+    let client = viewer.client.java().ok_or("Expected a Java viewer")?;
+    assert!(client.try_send_packet(&CKeepAlive::new(71)));
+    read_java_packets_through_marker(reader, CURRENT_MC_VERSION, 71).await
+}
+
+fn assert_packet<P: ClientPacket>(actual: &RawPacket, expected: &P) -> Result<(), Error> {
+    let mut payload = Vec::new();
+    expected.write_packet_data(&mut payload, &CURRENT_MC_VERSION)?;
+    assert_eq!(actual.id, P::to_id(CURRENT_MC_VERSION));
+    assert_eq!(actual.payload.as_ref(), payload.as_slice());
+    Ok(())
+}
+
+fn track(world: &World, player: &Arc<Player>) -> Result<Arc<TrackedEntity>, Error> {
+    world
+        .entity_tracker
+        .add_entity(&(player.clone() as Arc<dyn EntityBase>), world);
+    world
+        .entity_tracker
+        .get_tracked_entity(player.entity_id())
+        .ok_or_else(|| "Missing player tracker".into())
+}
+
+#[tokio::test]
+async fn slow_viewer_gets_the_final_position_before_relative_moves_resume() -> Result<(), Error> {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (actor, _peer) = java_sound_recipient(&server, &world, "Moving")?;
+    let (slow, slow_peer) = java_sound_recipient(&server, &world, "Slow")?;
+    let (fast, fast_peer) = java_sound_recipient(&server, &world, "Fast")?;
+    let mut slow_reader = TCPNetworkDecoder::new(BufReader::new(slow_peer));
+    let mut fast_reader = TCPNetworkDecoder::new(BufReader::new(fast_peer));
+    let entity = actor.get_entity();
+    let origin = Vector3::new(2.0, 64.0, 2.0);
+    entity.set_pos(origin);
+    let tracked = track(&world, &actor)?;
+    tracked.add_pairing(&slow);
+    tracked.add_pairing(&fast);
+    packets(&slow, &mut slow_reader).await?;
+    packets(&fast, &mut fast_reader).await?;
+
+    // Reserve bytes without racing the writer to fill a socket.
+    let pending = &slow
+        .client
+        .java()
+        .ok_or("Expected a Java viewer")?
+        .pending_bytes;
+    pending.fetch_add(64 * 1024, Relaxed);
+    let id = VarInt(actor.entity_id());
+    let step = Vector3::new(4096, 0, 0);
+    let movement = CUpdateEntityPosRot::new(id, step, 64, 16, true);
+    let head = CHeadRot::new(id, 96);
+    let middle = Vector3::new(3.0, 64.0, 2.0);
+    entity.set_pos(middle);
+    entity.set_rotation(90.0, 22.5);
+    entity.head_yaw.store(135.0);
+    entity.on_ground.store(true, Relaxed);
+    tracked.send_player_move(&world, &movement, Some(&head));
+
+    pending.fetch_sub(32 * 1024, Relaxed);
+    let relative = CUpdateEntityPos::new(id, step, true);
+    entity.set_pos(Vector3::new(4.0, 64.0, 2.0));
+    tracked.send_player_move(&world, &relative, None);
+    tracked.flush_player_moves(&world);
+    assert!(packets(&slow, &mut slow_reader).await?.is_empty());
+    let immediate = packets(&fast, &mut fast_reader).await?;
+    assert_eq!(immediate.len(), 3);
+    assert_packet(&immediate[0], &movement)?;
+    assert_packet(&immediate[1], &head)?;
+    assert_packet(&immediate[2], &relative)?;
+
+    // A teleport can change the actor's position after their last input.
+    let destination = Vector3::new(42.0, 70.0, -8.0);
+    entity.set_pos(destination);
+    pending.fetch_sub(16 * 1024, Relaxed);
+    tracked.flush_player_moves(&world);
+    tracked.flush_player_moves(&world);
+    let recovered = packets(&slow, &mut slow_reader).await?;
+    assert_eq!(recovered.len(), 1);
+    assert_packet(
+        &recovered[0],
+        &CEntityPositionSync::new(id, destination, Vector3::default(), 90.0, 22.5, 135.0, true),
+    )?;
+    assert!(packets(&fast, &mut fast_reader).await?.is_empty());
+
+    pending.fetch_sub(16 * 1024, Relaxed);
+    entity.set_pos(Vector3::new(43.0, 70.0, -8.0));
+    tracked.send_player_move(&world, &relative, None);
+    let resumed = packets(&slow, &mut slow_reader).await?;
+    assert_eq!(resumed.len(), 1);
+    assert_packet(&resumed[0], &relative)?;
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejoining_tracking_discards_the_previous_pairings_deferred_move() -> Result<(), Error> {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (actor, _peer) = java_sound_recipient(&server, &world, "Moving")?;
+    let (viewer, peer) = java_sound_recipient(&server, &world, "Returning")?;
+    let mut reader = TCPNetworkDecoder::new(BufReader::new(peer));
+    let tracked = track(&world, &actor)?;
+    tracked.add_pairing(&viewer);
+    packets(&viewer, &mut reader).await?;
+
+    let pending = &viewer
+        .client
+        .java()
+        .ok_or("Expected a Java viewer")?
+        .pending_bytes;
+    pending.fetch_add(64 * 1024, Relaxed);
+    let step = Vector3::new(1.0, 0.0, 0.0);
+    let start = actor.get_entity().pos.load();
+    let movement =
+        CUpdateEntityPos::new(VarInt(actor.entity_id()), Vector3::new(4096, 0, 0), false);
+    actor.get_entity().set_pos(start + step);
+    tracked.send_player_move(&world, &movement, None);
+    assert!(packets(&viewer, &mut reader).await?.is_empty());
+
+    tracked.remove_player(&viewer);
+    tracked.add_pairing(&viewer);
+    packets(&viewer, &mut reader).await?;
+    pending.fetch_sub(64 * 1024, Relaxed);
+    tracked.flush_player_moves(&world);
+    actor.get_entity().set_pos(start + step + step);
+    tracked.send_player_move(&world, &movement, None);
+    let resumed = packets(&viewer, &mut reader).await?;
+    assert_eq!(resumed.len(), 1);
+    assert_packet(&resumed[0], &movement)?;
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancelled_recovery_must_succeed_before_the_next_delta() -> Result<(), Error> {
+    use crate::plugin::{
+        BoxFuture, EventPriority, EventRwHandler, server::packet::PacketSentEvent,
+    };
+    use crate::server::Server;
+
+    struct Observer(AtomicU32);
+
+    impl EventRwHandler<PacketSentEvent> for Observer {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id == CEntityPositionSync::to_id(CURRENT_MC_VERSION) {
+                    event.cancelled = self.0.fetch_add(1, Relaxed) == 0;
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (actor, _peer) = java_sound_recipient(&server, &world, "Moving")?;
+    let (viewer, peer) = java_sound_recipient(&server, &world, "Observed")?;
+    let mut reader = TCPNetworkDecoder::new(BufReader::new(peer));
+    let entity = actor.get_entity();
+    entity.set_pos(Vector3::new(1.0, 64.0, 2.0));
+    entity.set_rotation(0.0, 0.0);
+    entity.on_ground.store(true, Relaxed);
+    let tracked = track(&world, &actor)?;
+    tracked.add_pairing(&viewer);
+    packets(&viewer, &mut reader).await?;
+
+    let pending = &viewer
+        .client
+        .java()
+        .ok_or("Expected a Java viewer")?
+        .pending_bytes;
+    pending.fetch_add(64 * 1024, Relaxed);
+    let id = VarInt(actor.entity_id());
+    let movement = CUpdateEntityPos::new(id, Vector3::new(4096, 0, 0), true);
+    entity.set_pos(Vector3::new(2.0, 64.0, 2.0));
+    tracked.send_player_move(&world, &movement, None);
+    let observer = Arc::new(Observer(AtomicU32::new(0)));
+    server
+        .plugin_manager
+        .register_blocking(observer.clone(), EventPriority::Normal, None);
+    entity.set_rotation(90.0, 0.0);
+    entity.head_yaw.store(90.0);
+    tracked.send_player_move(
+        &world,
+        &CUpdateEntityRot::new(id, 64, 0, true),
+        Some(&CHeadRot::new(id, 64)),
+    );
+    tracked.flush_player_moves(&world);
+    assert!(packets(&viewer, &mut reader).await?.is_empty());
+    tracked.flush_player_moves(&world);
+    assert!(packets(&viewer, &mut reader).await?.is_empty());
+    assert_eq!(observer.0.load(Relaxed), 1);
+
+    let target = Vector3::new(3.0, 64.0, 2.0);
+    entity.set_pos(target);
+    tracked.send_player_move(&world, &movement, None);
+    tracked.flush_player_moves(&world);
+    let sent = packets(&viewer, &mut reader).await?;
+    assert_eq!(sent.len(), 1);
+    assert_packet(
+        &sent[0],
+        &CEntityPositionSync::new(id, target, Vector3::default(), 90.0, 0.0, 90.0, true),
+    )?;
+    assert_eq!(observer.0.load(Relaxed), 2);
+    tracked.flush_player_moves(&world);
+    entity.set_pos(Vector3::new(4.0, 64.0, 2.0));
+    tracked.send_player_move(&world, &movement, None);
+    let sent = packets(&viewer, &mut reader).await?;
+    assert_eq!(sent.len(), 1);
+    assert_packet(&sent[0], &movement)?;
+    pending.fetch_sub(64 * 1024, Relaxed);
+    server.shutdown().await;
+    Ok(())
+}

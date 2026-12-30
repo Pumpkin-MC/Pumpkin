@@ -1,3 +1,5 @@
+//! Scheduled updates run in two phases so block callbacks can schedule fluid ticks for the same tick.
+
 use std::{cmp::Reverse, collections::BinaryHeap, str::FromStr};
 
 use pumpkin_nbt::compound::NbtCompound;
@@ -6,7 +8,12 @@ use pumpkin_util::{
     resource_location::{FromResourceLocation, ResourceLocation, ToResourceLocation},
 };
 
+mod active;
+pub(crate) mod delivery;
+pub use active::ActiveChunks;
+pub use delivery::TickClaim;
 pub mod order;
+pub mod region;
 pub mod scheduler;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd)]
@@ -65,6 +72,7 @@ impl TryFrom<i32> for TickPriority {
     }
 }
 
+/// A block or fluid update with a delay relative to the level clock.
 #[derive(Clone)]
 pub struct ScheduledTick<T> {
     /// Ticks until it runs; saved ticks keep vanilla's signed `t`, negative when overdue.
@@ -87,6 +95,17 @@ pub struct OrderedTick<T> {
 }
 
 impl<T> OrderedTick<T> {
+    #[must_use]
+    pub const fn new(position: BlockPos, value: T) -> Self {
+        Self {
+            trigger_tick: 0,
+            priority: TickPriority::Normal,
+            sub_tick_order: 0,
+            position,
+            value,
+        }
+    }
+
     pub(crate) const fn key(&self) -> (i64, TickPriority, i64) {
         (self.trigger_tick, self.priority, self.sub_tick_order)
     }
@@ -159,6 +178,7 @@ where
 /// across chunks. Keeps its buffers between ticks.
 #[derive(Default)]
 pub(crate) struct ChunkTickMerge {
+    pub(crate) limit: Option<usize>,
     heads: BinaryHeap<Reverse<(TickPriority, i64, usize)>>,
 }
 
@@ -174,9 +194,11 @@ impl ChunkTickMerge {
             usize,
             Option<(TickPriority, i64)>,
             &mut Vec<OrderedTick<T>>,
+            usize,
         ) -> Option<(TickPriority, i64)>,
     ) {
-        while ticks.len() < MAX_SCHEDULED_TICKS_PER_TICK {
+        let limit = self.limit.take().unwrap_or(MAX_SCHEDULED_TICKS_PER_TICK);
+        while ticks.len() < limit {
             let Some(Reverse((_, _, chunk))) = self.heads.pop() else {
                 break;
             };
@@ -184,7 +206,7 @@ impl ChunkTickMerge {
                 .heads
                 .peek()
                 .map(|Reverse((priority, order, _))| (*priority, *order));
-            if let Some(head) = drain(chunk, next_best, ticks) {
+            if let Some(head) = drain(chunk, next_best, ticks, limit) {
                 self.push(chunk, head);
             }
         }
@@ -193,7 +215,7 @@ impl ChunkTickMerge {
 }
 
 /// Vanilla `ServerLevel` applies this budget separately to blocks and fluids.
-const MAX_SCHEDULED_TICKS_PER_TICK: usize = 65_536;
+pub(crate) const MAX_SCHEDULED_TICKS_PER_TICK: usize = 65_536;
 
 #[cfg(test)]
 mod tests {
@@ -235,8 +257,8 @@ mod tests {
                 queue
             })
             .collect();
-        merge.merge(&mut ticks, |index, next, out| {
-            queues[index].drain_due(5, next, out)
+        merge.merge(&mut ticks, |index, next, out, limit| {
+            queues[index].drain_due(5, next, out, limit).0
         });
         ticks.iter().map(|tick| *tick.value).collect()
     }
