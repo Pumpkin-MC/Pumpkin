@@ -719,12 +719,11 @@ interface event {
         tick: s32
     }
 
-    /// Fires when the server finishes its tick. With independent region ticks,
-    /// a late region can still be processing that tick when a listener runs.
+    /// An event that fires at the end of every server tick.
     record server-tick-end-event {
-        /// Zero-based server tick number.
+        /// 0-indexed number of the tick that just finished.
         tick: s32,
-        /// Time spent on the server tick in nanoseconds, excluding any work that continues afterward.
+        /// Duration (in nanoseconds) of the tick that just finished.
         duration-nanos: s64
     }
 

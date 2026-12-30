@@ -26,7 +26,6 @@ pub mod logging;
 pub mod permission;
 pub mod player;
 pub mod recipe;
-mod routing;
 pub mod scheduler;
 pub mod scoreboard;
 pub mod server;

@@ -30,8 +30,7 @@
 //! a second time.
 //!
 //! A caller that needs the whole tick to finish can use [`World::tick`].
-//! The world also waits for outstanding turns when a plugin needs to observe
-//! entity ticks in order.
+//! Loaded plugins require every turn to finish before the next server tick.
 
 mod entity;
 mod regional;
@@ -214,11 +213,11 @@ impl ChunkTick {
             .collect();
         let scope = ChunkTickScope::enter(world, pending);
         let apply = || {
-            let mut collected_fluids = false;
+            let mut collected_fluids = FxHashSet::default();
             for tick in ticks {
-                // Several scheduled chunks can belong to this region.
-                if matches!(tick, Self::FluidPhase(..))
-                    && std::mem::replace(&mut collected_fluids, true)
+                // A retry can group several original regions under one owner.
+                if let Self::FluidPhase(pos, ref phase) = tick
+                    && !collected_fluids.insert(phase.original_region(pos))
                 {
                     continue;
                 }
@@ -354,6 +353,7 @@ struct EntityTicks {
     active_chunks: TickingChunks,
     islands: Option<entity_islands::Islands>,
     ordered_callbacks: bool,
+    passive_writers: Vec<usize>,
     allow_islands: bool,
     ticking: OnceLock<FxHashSet<i32>>,
     // A switch to Peaceful after planning skips the mob's tick. Keep the
@@ -539,16 +539,18 @@ impl World {
         if ticks.closed {
             return Ok(());
         }
-        let time = time.filter(|_| server.advanced_config.world.region_tick_scheduler);
-        let independent =
-            time.filter(|_| !entity_islands::plugins_observe_entity_ticks(&server.plugin_manager));
+        let independent = time.filter(|_| {
+            server.advanced_config.world.region_tick_scheduler
+                && !server.plugin_manager.has_loaded_plugins()
+                && !entity_islands::plugins_observe_entity_ticks(&server.plugin_manager)
+        });
         ticks.reap(independent.is_none()).await?;
         if independent.is_some() {
             self.try_maintain_regions()?;
         } else {
             self.maintain_regions().await?;
         }
-        let mut deferred = if let Some(time) = time {
+        let mut deferred = if let Some(time) = independent {
             self.regions()
                 .begin_tick_except(time, &ticks.running(self))
                 .await
@@ -579,11 +581,11 @@ impl World {
                 .await?;
         }
         if let Some(time) = independent {
-            self.level.begin_regional_chunk_tick();
+            let snapshot = self.level.begin_regional_chunk_tick();
             if let Some(ready) = packets {
-                let _ = ready.send(super::spawn_persistent(self));
+                let _ = ready.send((super::spawn_persistent(self), snapshot.clone()));
             }
-            self.tick_regions(server, &mut ticks, &mut deferred, time)
+            self.tick_regions(server, &mut ticks, &mut deferred, time, snapshot)
                 .await?;
             self.finish_world_tick().await?;
             if ticks.is_idle() {
@@ -1521,8 +1523,25 @@ impl World {
             })
         };
         let regional = server.advanced_config.world.region_tick_scheduler;
+        // Include idle protectors: a hit can change blocks near a distant heart.
+        let passive_writers: Vec<_> = if regional {
+            entities_to_tick
+                .iter()
+                .enumerate()
+                .filter_map(|(i, entity)| {
+                    entity.get_mob()?.passive_block_writes()?;
+                    Some(i)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let ordered_callbacks =
             entity_islands::plugins_observe_entity_ticks(&server.plugin_manager)
+                || (!passive_writers.is_empty()
+                    && entity_islands::plugins_observe_passive_block_writes(
+                        &server.plugin_manager,
+                    ))
                 || tickable.iter().any(|(i, _)| {
                     entities_to_tick[*i]
                         .get_mob()
@@ -1553,13 +1572,8 @@ impl World {
             active_chunks,
             islands,
             ordered_callbacks,
-            // A hit on a creaking can change blocks near its heart, even when
-            // the creaking itself isn't ticking.
-            allow_islands: regional
-                && !ordered
-                && !entities_to_tick
-                    .iter()
-                    .any(|entity| entity.get_entity().entity_type == &EntityType::CREAKING),
+            allow_islands: regional && !ordered && passive_writers.is_empty(),
+            passive_writers,
             entities: entities_to_tick,
             ticking: OnceLock::new(),
             deferred: defer_removals.then(Mutex::default),

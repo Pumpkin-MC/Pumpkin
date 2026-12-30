@@ -1462,14 +1462,10 @@ impl Player {
         self.0.set_tab_list_name(name);
     }
 
-    /// Dispatches a command with the player's permissions. Returns `false` when
-    /// regional ticking prevents plugins from dispatching commands.
+    /// Executes a command as this player, checking permissions and returning true if parsed successfully.
     #[api(blocking)]
     pub fn perform_command(&self, ctx: &HostContext<'_>, command: &str) -> HostResult<bool> {
         let server = ctx.require_server()?;
-        if !crate::command::can_dispatch_command(server) {
-            return Ok(false);
-        }
         let command_str = command.strip_prefix('/').unwrap_or(command);
         let dispatcher = server.command_dispatcher.load();
         let source = self.0.get_command_source(server);
@@ -1477,32 +1473,27 @@ impl Player {
         Ok(true)
     }
 
-    /// Sends chat as this player. Messages starting with '/' are commands and
-    /// are ignored when regional ticking is enabled.
+    /// Makes the player send a chat message, or executes a command if it begins with '/'.
     #[api(blocking)]
-    pub fn chat(&self, ctx: &HostContext<'_>, message: &str) -> HostResult<(), String> {
-        if message.starts_with('/') {
-            self.perform_command(ctx, message)?;
-            return Ok(());
-        }
+    pub fn chat(&self, ctx: &HostContext<'_>, message: &str) -> HostResult<()> {
         let server = ctx.require_server()?;
-        let _access = server
-            .advanced_config
-            .world
-            .region_tick_scheduler
-            .then(|| crate::routing::enter_entity(self.0.get_entity()))
-            .transpose()?;
-        let decorated = TextComponent::chat_decorated(
-            &server.advanced_config.chat.format,
-            &self.0.gameprofile.name,
-            message,
-        );
-        server.broadcast_message(
-            &decorated,
-            &TextComponent::text(self.0.gameprofile.name.clone()),
-            0,
-            None,
-        );
+        if let Some(command) = message.strip_prefix('/') {
+            let dispatcher = server.command_dispatcher.load();
+            let source = self.0.get_command_source(server);
+            dispatcher.handle_command(&source, command);
+        } else {
+            let decorated = TextComponent::chat_decorated(
+                &server.advanced_config.chat.format,
+                &self.0.gameprofile.name,
+                message,
+            );
+            server.broadcast_message(
+                &decorated,
+                &TextComponent::text(self.0.gameprofile.name.clone()),
+                0,
+                None,
+            );
+        }
         Ok(())
     }
 
@@ -1752,11 +1743,8 @@ impl Player {
     }
 
     /// Resets a temporary fake block change by resending the actual world block at that position.
-    pub fn reset_block_change(&self, pos: BlockPos) -> HostResult<(), String> {
-        let pos = pos.into();
-        crate::routing::check_area(&self.0.world(), pos, pos)?;
-        self.0.reset_block_change(pos);
-        Ok(())
+    pub fn reset_block_change(&self, pos: BlockPos) {
+        self.0.reset_block_change(pos.into());
     }
 
     /// Sends a hurt / damage-tilt animation to the player's client (causes screen shake in the given yaw direction).
@@ -1904,32 +1892,21 @@ impl Player {
         self.0.set_server_links(&protocol_links);
     }
 
-    /// Requests a teleport. A plugin can cancel the move, and a move across
-    /// regions may run after this callback returns.
+    /// Teleports the player to a position in a world.
     #[api(blocking)]
-    pub fn teleport(
-        &self,
-        position: Position,
-        yaw: Option<f32>,
-        pitch: Option<f32>,
-        world: World,
-    ) -> HostResult<(), String> {
-        crate::world::EntityHandle(self.0.clone()).teleport_inner(position, yaw, pitch, world)
+    pub fn teleport(&self, position: Position, yaw: Option<f32>, pitch: Option<f32>, world: World) {
+        self.0
+            .teleport_with_cause(position.into(), yaw, pitch, world, TeleportCause::Plugin);
     }
 
-    /// Requests a world change. The player may still be in the source world
-    /// when this call returns.
+    /// Teleports the player to another world at a specific position.
     pub async fn teleport_world(
         &self,
         world_ref: World,
         position: Position,
         yaw: Option<f32>,
         pitch: Option<f32>,
-    ) -> HostResult<()> {
-        let position = Vector3::from(position);
-        if !position.is_finite() {
-            return Err("Teleport position must be finite");
-        }
+    ) {
         let level_info = world_ref.level_info.load();
         let yaw = yaw.unwrap_or(level_info.spawn_yaw);
         let pitch = pitch.unwrap_or(level_info.spawn_pitch);
@@ -1937,13 +1914,12 @@ impl Player {
 
         Box::pin(self.0.teleport_world_with_cause(
             world_ref,
-            position,
+            position.into(),
             Some(yaw),
             Some(pitch),
             TeleportCause::Plugin,
         ))
         .await;
-        Ok(())
     }
 
     /// Forces the player to respawn.
@@ -2340,28 +2316,23 @@ impl Player {
     /// checking game mode and tool restrictions, firing `BlockBreakEvent`, dropping loot with the held tool's
     /// enchantments (Fortune / Silk Touch), damaging the held tool, adding exhaustion, and updating statistics.
     #[api(blocking)]
-    pub fn break_block(&self, pos: BlockPos) -> HostResult<bool, String> {
-        let world = self.0.world();
-        let pos = pos.into();
-        let _access = crate::routing::enter_block_update(&world, pos)?;
-        Ok(self.0.break_block(&world, &pos))
+    #[must_use]
+    pub fn break_block(&self, pos: BlockPos) -> bool {
+        self.0.break_block(&self.0.world(), &pos.into())
     }
 
     /// Returns whether the player can harvest drops from the block at `pos` with their currently held item.
-    pub fn can_harvest_block(&self, pos: BlockPos) -> HostResult<bool, String> {
-        let world = self.0.world();
-        let pos = pos.into();
-        crate::routing::check_area(&world, pos, pos)?;
-        let (block, state) = world.get_block_and_state(&pos);
-        Ok(self.0.can_harvest(state, block))
+    #[must_use]
+    pub fn can_harvest_block(&self, pos: BlockPos) -> bool {
+        let (block, state) = self.0.world().get_block_and_state(&pos.into());
+        self.0.can_harvest(state, block)
     }
 
     /// Returns the player's current mining speed against the block at `pos` (accounting for held tool, Efficiency, effects, and water/air state).
-    pub fn get_mining_speed(&self, pos: BlockPos) -> HostResult<f32, String> {
-        let world = self.0.world();
-        let pos = pos.into();
-        crate::routing::check_area(&world, pos, pos)?;
-        Ok(self.0.get_mining_speed(world.get_block(&pos)))
+    #[must_use]
+    pub fn get_mining_speed(&self, pos: BlockPos) -> f32 {
+        let block = self.0.world().get_block(&pos.into());
+        self.0.get_mining_speed(block)
     }
 
     /// Returns the item in the specified ender chest slot (0-26).
@@ -2778,63 +2749,62 @@ impl Player {
     }
 
     /// Performs a ray-trace from the player's eye position in looking direction to find the targeted block.
+    #[must_use]
     pub fn ray_trace_block(
         &self,
         max_distance: f64,
         include_fluids: bool,
-    ) -> HostResult<Option<RayTraceBlockResult>, String> {
+    ) -> Option<RayTraceBlockResult> {
         let start = self.0.living_entity.entity.get_eye_pos();
         let direction = self.0.living_entity.entity.get_looking_vector();
         let end = start + direction * max_distance;
         let world = self.0.living_entity.entity.world.load_full();
 
-        crate::routing::check_trace(&world, start, end)?;
-        Ok(world
+        world
             .ray_trace_block(start, end, include_fluids)
-            .map(Into::into))
+            .map(Into::into)
     }
 
     /// Performs a ray-trace from the player's eye position in looking direction to find the targeted entity.
-    pub fn ray_trace_entity(
-        &self,
-        max_distance: f64,
-    ) -> HostResult<Option<RayTraceEntityResult>, String> {
+    #[must_use]
+    pub fn ray_trace_entity(&self, max_distance: f64) -> Option<RayTraceEntityResult> {
         let start = self.0.living_entity.entity.get_eye_pos();
         let direction = self.0.living_entity.entity.get_looking_vector();
         let end = start + direction * max_distance;
         let world = self.0.living_entity.entity.world.load_full();
         let self_id = self.0.living_entity.entity.entity_id;
 
-        crate::routing::check_trace(&world, start, end)?;
-        Ok(world
+        world
             .ray_trace_entities(start, end)
             .into_iter()
             .find(|(hit_entity, _, _)| hit_entity.get_entity().entity_id != self_id)
-            .map(Into::into))
+            .map(Into::into)
     }
 
     /// Returns the entity currently targeted in the looking direction within the specified distance.
-    pub fn get_target_entity(&self, max_distance: f64) -> HostResult<Option<Entity>, String> {
-        Ok(self.ray_trace_entity(max_distance)?.map(|r| r.entity))
+    #[must_use]
+    pub fn get_target_entity(&self, max_distance: f64) -> Option<Entity> {
+        self.ray_trace_entity(max_distance).map(|r| r.entity)
     }
 
     /// Raycasts from the player's eyes to find the block being targeted.
-    pub fn get_target_block(&self, max_distance: u32) -> HostResult<Option<Position>, String> {
-        let world = self.0.world();
-        let (start, end) = self.0.target_block_ray(f64::from(max_distance));
-        crate::routing::check_trace(&world, start, end)?;
-        Ok(self
-            .0
-            .get_target_block_on_ray(&world, start, end)
-            .map(|p| (f64::from(p.0.x), f64::from(p.0.y), f64::from(p.0.z))))
+    #[must_use]
+    pub fn get_target_block(&self, max_distance: u32) -> Option<Position> {
+        self.0
+            .get_target_block(
+                &self.0.living_entity.entity.world.load_full(),
+                f64::from(max_distance),
+            )
+            .map(|p| (f64::from(p.0.x), f64::from(p.0.y), f64::from(p.0.z)))
     }
 
     /// Performs a raycast from the player's eyes to find the exact block and face being targeted.
+    #[must_use]
     pub fn get_target_block_exact(
         &self,
         max_distance: f64,
         include_fluids: bool,
-    ) -> HostResult<Option<RayTraceBlockResult>, String> {
+    ) -> Option<RayTraceBlockResult> {
         self.ray_trace_block(max_distance, include_fluids)
     }
 
@@ -3056,11 +3026,8 @@ impl Player {
     }
 
     /// Puts the player to sleep at the specified bed block position.
-    pub fn sleep(&self, pos: BlockPos) -> HostResult<(), String> {
-        let pos = pos.into();
-        crate::routing::check_area(&self.0.world(), pos, pos)?;
-        self.0.sleep(pos);
-        Ok(())
+    pub fn sleep(&self, pos: BlockPos) {
+        self.0.sleep(pos.into());
     }
 
     /// Wakes the player up from sleeping.

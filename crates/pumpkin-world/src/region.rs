@@ -133,7 +133,6 @@ struct Changes {
     chunks: FxHashSet<ChunkPos>,
     members: FxHashMap<RegionMember, CellPos>,
     dirty_members: FxHashSet<RegionMember>,
-    plugin_spawns: FxHashMap<RegionMember, (RegionContext, RegionRoute)>,
     moving: Transfers,
 }
 
@@ -952,7 +951,6 @@ impl RegionDirectory {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(cell) = changes.members.remove(&member) {
-            changes.plugin_spawns.remove(&member);
             changes.moving.remove(member, cell);
             changes.dirty_members.insert(member);
             self.needs_maintenance.store(true, Ordering::Release);
@@ -1060,49 +1058,6 @@ impl RegionDirectory {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         directory.route_at(*directory.members.get(&member)?)
-    }
-
-    /// Records the reservation that spawned this member until maintenance publishes it.
-    pub fn record_plugin_spawn(&self, member: RegionMember) {
-        let Some(context) = RegionContext::current() else {
-            return;
-        };
-        let mut changes = self
-            .changes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(&cell) = changes.members.get(&member) else {
-            return;
-        };
-        let directory = self
-            .directory
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(route) = directory.route_at(cell)
-            && context.contains_route(route)
-        {
-            changes.plugin_spawns.insert(member, (context, route));
-        }
-    }
-
-    /// Returns the owner a plugin must hold to access a member. Before publication,
-    /// only the live reservation that spawned the member can grant access.
-    #[must_use]
-    pub fn plugin_region_for_member(&self, member: RegionMember) -> Option<RegionRoute> {
-        self.published_region_for_member(member).or_else(|| {
-            let changes = self
-                .changes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (context, route) = changes.plugin_spawns.get(&member)?;
-            let directory = self
-                .directory
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            (context.contains_route(*route)
-                && directory.route_at(*changes.members.get(&member)?) == Some(*route))
-            .then_some(*route)
-        })
     }
 
     fn pending_transfers(&self) -> Option<std::sync::MutexGuard<'_, Changes>> {
@@ -1424,9 +1379,6 @@ impl RegionDirectory {
     }
 
     fn finish_maintenance(&self, changes: &mut Changes) {
-        changes
-            .plugin_spawns
-            .retain(|member, _| changes.dirty_members.contains(member));
         if changes.dirty_members.is_empty() {
             changes.moving.clear();
             self.moved_members.store(0, Ordering::Release);
@@ -1672,7 +1624,6 @@ impl RegionDirectory {
         changes.chunks.clear();
         changes.members.clear();
         changes.dirty_members.clear();
-        changes.plugin_spawns.clear();
         changes.moving.clear();
         self.moved_members.store(0, Ordering::Release);
         let owners = {

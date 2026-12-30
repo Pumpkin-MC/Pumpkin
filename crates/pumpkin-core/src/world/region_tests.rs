@@ -404,7 +404,7 @@ async fn plugin_teleport_prepares_an_unpublished_destination()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rejected_plugin_teleport_preserves_pending_transfers_and_sleep()
+async fn redirected_plugin_teleport_checks_the_region_before_waking_a_player()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::{
         entity::ai::test_support::{java_sound_recipient, regional_server},
@@ -418,19 +418,17 @@ async fn rejected_plugin_teleport_preserves_pending_transfers_and_sleep()
     use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-    struct CancelThenRedirectTwice(AtomicUsize);
+    struct RedirectTwice(AtomicUsize);
 
-    impl EventRwHandler<PlayerTeleportEvent> for CancelThenRedirectTwice {
+    impl EventRwHandler<PlayerTeleportEvent> for RedirectTwice {
         fn handle<'a>(
             &'a self,
             _: &'a Arc<Server>,
             event: &'a mut PlayerTeleportEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                match self.0.fetch_add(1, Relaxed) {
-                    0 => event.cancelled = true,
-                    1 | 2 => event.to = Vector3::new(4104., 64., 8.),
-                    _ => {}
+                if self.0.fetch_add(1, Relaxed) < 2 {
+                    event.to = Vector3::new(4104., 64., 8.);
                 }
             })
         }
@@ -444,7 +442,7 @@ async fn rejected_plugin_teleport_preserves_pending_transfers_and_sleep()
     let initial = player.position();
     load_player_regions(&world, &[Vector2::new(0, 0), Vector2::new(256, 0)]).await?;
     server.plugin_manager.register_blocking(
-        Arc::new(CancelThenRedirectTwice(AtomicUsize::new(0))),
+        Arc::new(RedirectTwice(AtomicUsize::new(0))),
         EventPriority::Normal,
         None,
     );
@@ -458,13 +456,9 @@ async fn rejected_plugin_teleport_preserves_pending_transfers_and_sleep()
         .run(route, |_| async {
             let local = Vector3::new(8., 64., 8.);
             let teleport = || world.request_plugin_teleport(player.clone(), local, None, None);
-            let pending = player.get_entity().invalidate_pending_teleports();
-            for _ in 0..2 {
-                teleport().unwrap();
-                assert!(player.is_sleeping());
-                assert_eq!(player.position(), initial);
-                assert_eq!(player.get_entity().teleport_revision(), pending);
-            }
+            teleport().unwrap();
+            assert!(player.is_sleeping());
+            assert_eq!(player.position(), initial);
 
             let id = player.teleport_id_count.load(Relaxed);
             assert!(!player.request_teleport_to(local, None, None, TeleportCause::Spectate));
@@ -472,7 +466,6 @@ async fn rejected_plugin_teleport_preserves_pending_transfers_and_sleep()
             assert_eq!(player.teleport_id_count.load(Relaxed), id);
 
             teleport().unwrap();
-            assert_ne!(player.get_entity().teleport_revision(), pending);
             assert!(!player.is_sleeping());
             assert_eq!(player.position(), local);
             Ok(())
@@ -1077,8 +1070,33 @@ async fn player_packet_turn_runs_for_block_acknowledgements_resyncs_and_input()
     load_player_regions(&world, &[Vector2::new(0, 0)]).await?;
     assert!(!player.needs_packet_processing());
 
+    player
+        .watched_section
+        .store(pumpkin_world::cylindrical_chunk_iterator::Cylindrical::new(
+            Vector2::new(0, 0),
+            super::chunks::chunker::get_view_distance(&player),
+        ));
     client.packet_sequence.store(0, Relaxed);
     assert!(player.needs_packet_processing());
+    let route = world
+        .regions()
+        .region_at(Vector2::new(0, 0))
+        .ok_or("missing region")?;
+    let held = world.regions().owner(route)?.begin(route).await?;
+    world.register_block_change(
+        BlockPos::new(0, 64, 0),
+        pumpkin_data::Block::STONE.default_state.id,
+    );
+    world.flush_tick_blocks().await?;
+    drop(held);
+    world.process_player_packets(&server).await?;
+    assert_eq!(client.packet_sequence.load(Relaxed), 0);
+    world.flush_tick_blocks().await?;
+    // A later change in another visible chunk must not delay the first ACK.
+    world.register_block_change(
+        BlockPos::new(16, 64, 0),
+        pumpkin_data::Block::STONE.default_state.id,
+    );
     world.process_player_packets(&server).await?;
     assert_eq!(client.packet_sequence.load(Relaxed), -1);
     assert!(!player.needs_packet_processing());

@@ -342,21 +342,29 @@ where
     ///
     /// # Errors
     ///
-    /// Returns an error before polling the future if the reentry depth limit is reached
+    /// Returns an error before polling if the reentry limit is reached or the region is inactive.
     pub async fn in_active_context<R>(
         &self,
         future: impl Future<Output = R>,
     ) -> wasmtime::Result<R> {
         let context = ReentryContext::for_import()?;
-        Ok(
-            RegionContext::scope_optional(self.active_region_context(), async move {
+        let region = self.active_region_context();
+        // A pending host import can outlive the guest that started it.
+        let _registration = context.filter(|_| region.is_some()).map(|context| {
+            (
+                self.shared.policy.lease(context),
+                self.shared.reentry.enter_active_context(context),
+            )
+        });
+        let region = JobRegion::capture(region)?;
+        Ok(region
+            .scope(async move {
                 match context {
                     Some(context) => import_scope(context, future).await,
                     None => future.await,
                 }
             })
-            .await,
-        )
+            .await)
     }
 
     /// Runs synchronous host work on Tokio's blocking pool in the importing guest call's chain

@@ -455,18 +455,13 @@ impl Server {
             Scoreboard::load_or_set_aside(&world_path).track_displayed_objectives();
         let tracked_criteria = scoreboard.track_criteria();
 
-        let plugin_manager = if advanced_config.world.region_tick_scheduler {
-            PluginManager::new_for_regions(plugin_loaders)
-        } else {
-            PluginManager::new(plugin_loaders)
-        };
         let server = Self {
             basic_config,
             advanced_config,
             telemetry_config,
             telemetry_sessions: crate::telemetry::TelemetrySessionTracker::default(),
             data: vanilla_data,
-            plugin_manager: Arc::new(plugin_manager),
+            plugin_manager: Arc::new(PluginManager::new(plugin_loaders)),
             permission_manager,
             container_id: 0.into(),
             recipe_manager: Arc::new(recipe::RecipeManager::new()),
@@ -1079,7 +1074,17 @@ impl Server {
     }
 
     async fn finish_unload(&self, world_to_unload: Arc<World>) -> Result<(), String> {
-        world_to_unload.close_storage().await?;
+        let close = world_to_unload.close_storage().await;
+        // A failed region drain must keep storage reserved. Once the writers have
+        // stopped, a failed generation save must not leave a closed world registered.
+        if close.is_err()
+            && !world_to_unload
+                .level
+                .shut_down_chunk_system
+                .load(Ordering::Relaxed)
+        {
+            return close;
+        }
         world_to_unload.unload().await;
         // Unload handlers can reopen regions after shutdown flushed them.
         world_to_unload.level.flush_all_regions().await;
@@ -1100,7 +1105,7 @@ impl Server {
             new_list
         });
 
-        Ok(())
+        close
     }
 
     pub(crate) fn save_world_spawn(&self, world: &World) -> Result<(), WorldInfoError> {

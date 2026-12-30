@@ -170,7 +170,7 @@ mod tests {
     #[tokio::test]
     async fn entity_file_sync_releases_the_terrain_copy() -> Result<(), Box<dyn std::error::Error>>
     {
-        use crate::level::Level;
+        use crate::{chunk::io::Dirtiable, level::Level};
         use pumpkin_config::world::LevelConfig;
         use pumpkin_data::dimension::Dimension;
         use std::sync::Arc;
@@ -188,6 +188,10 @@ mod tests {
         let chunk = Arc::new(terrain(0));
         let pos = Vector2::new(0, 0);
         level.loaded_chunks.insert(pos, chunk.clone());
+        chunk.mark_dirty(true);
+        level
+            .save_terrain_chunks(vec![(pos, chunk.clone())])
+            .await?;
         let entities = level.get_entity_chunk(pos).await;
         let (batch, pending) = chunk.pending_generated_entities(&entities).unwrap();
         entities.finish_generation(batch, pending.into_iter().map(|spawn| spawn.nbt).collect());
@@ -197,7 +201,9 @@ mod tests {
                 .pending_generated_entities(&ChunkEntityData::default())
                 .is_none()
         );
-        level.shutdown().await;
+        level.save_terrain_chunks(vec![(pos, chunk)]).await?;
+        // A completed batch should no longer require a world hook at shutdown.
+        level.close_storage().await?;
 
         let reopened = open()?;
         let saved = reopened.get_entity_chunk(pos).await;

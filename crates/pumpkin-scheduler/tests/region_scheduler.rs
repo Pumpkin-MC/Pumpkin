@@ -1637,6 +1637,39 @@ async fn cancelling_a_parked_root_runs_cleanup_in_its_reservation_before_join() 
     assert!(matches!(region.owner().join().now_or_never(), Some(Ok(()))));
 }
 
+struct CheckCleanupRoute(RegionRoute);
+
+impl Drop for CheckCleanupRoute {
+    fn drop(&mut self) {
+        assert_eq!(
+            pumpkin_scheduler::RegionContext::current().unwrap().route(),
+            self.0
+        );
+    }
+}
+
+#[tokio::test]
+async fn stopping_a_parked_callback_runs_cleanup_in_its_reservation() {
+    let region = start(1, 1, 0, 2, 8192);
+    let target = region.clone();
+    let (entered, started) = oneshot::channel();
+    let child = region
+        .submit_owned(region.route(), 0, move |parent| async move {
+            let child = target.submit_callback(&parent, 0, move |context| async move {
+                let _cleanup = CheckCleanupRoute(context.route());
+                entered.send(()).unwrap();
+                std::future::pending::<Result<(), SchedulerError>>().await
+            })?;
+            started.await.unwrap();
+            Ok(child)
+        })
+        .unwrap()
+        .await
+        .unwrap();
+    region.stop();
+    assert!(matches!(child.await, Err(SchedulerError::Stopped)));
+}
+
 #[tokio::test]
 async fn stopping_wakes_a_root_waiting_for_an_unrelated_event() {
     let region = start(1, 1, 0, 1, 4096);
@@ -2155,13 +2188,15 @@ async fn invoking_a_saved_ancestor_keeps_the_current_caller_reachable() {
     let (a, b) = (a.owner(), b.owner());
     a.run(a.route(), |saved| async move {
         b.run(b.route(), |_| async move {
-            a.invoke(&saved, || {
+            let check = || {
                 let current = RegionContext::current().unwrap();
                 assert_eq!(current.route(), a.route());
                 current.with_region(b.route(), || {
                     assert_eq!(RegionContext::current().unwrap().route(), b.route());
                 })
-            })?
+            };
+            a.invoke(&saved, check)??;
+            a.step_in(&saved, None, |_, _| check())?
         })
         .await
     })
@@ -2325,6 +2360,23 @@ async fn a_selected_peer_can_reacquire_a_released_transfer_session() {
 }
 
 #[tokio::test]
+async fn a_parked_single_region_group_releases_its_callers_transfer_peer() {
+    let a = start(1, 1, 0, 1, 4096);
+    let b = start(2, 1, 0, 1, 4096);
+    let (source, target) = a.owner().begin_pair(b.owner()).await.unwrap();
+    let mut group = std::pin::pin!(
+        source
+            .context()
+            .scope(RegionOwner::run_group(vec![a.owner().clone()], |_| {
+                std::future::pending::<Result<(), SchedulerError>>()
+            },))
+    );
+    assert!(futures::poll!(&mut group).is_pending());
+    drop(target);
+    assert!(!b.owner().is_busy());
+}
+
+#[tokio::test]
 async fn an_expired_callback_cannot_submit_a_new_root() {
     let region = start(1, 1, 0, 1, 4096);
     let session = region.owner().begin(region.route()).await.unwrap();
@@ -2401,7 +2453,7 @@ async fn a_panicking_transfer_stops_both_queues_and_releases_retained_callbacks(
 }
 
 #[tokio::test]
-async fn ambiguous_routes_are_rejected_before_reserving_any_owner() {
+async fn ambiguous_routes_are_rejected_for_groups_and_transfers() {
     let a = start(1, 1, 0, 1, 4096);
     let alias = RegionOwner::new(a.route(), 1);
     let b = start(2, 1, 0, 1, 4096);
@@ -2415,6 +2467,12 @@ async fn ambiguous_routes_are_rejected_before_reserving_any_owner() {
         Err(SchedulerError::DuplicateRegionOwner)
     ));
     assert!(owners.iter().all(|owner| owner.completed_operations() == 0));
+    let source = a.owner().begin(a.route()).await.unwrap();
+    let target = alias.begin(alias.route()).await.unwrap();
+    assert!(matches!(
+        source.step_with(&target, (None, None), |_, _, _, _| ()),
+        Err(SchedulerError::DuplicateRegionOwner)
+    ));
 }
 
 #[tokio::test]
@@ -2449,7 +2507,8 @@ async fn stopping_a_parked_group_drains_invocations_and_releases_the_other_owner
     let b = start(2, 1, 0, 1, 4096);
     let (entered, ready) = oneshot::channel();
     let members = vec![a.owner().clone(), b.owner().clone()];
-    let group = tokio::spawn(RegionOwner::run_group(members, |_| async move {
+    let group = tokio::spawn(RegionOwner::run_group(members, |context| async move {
+        let _cleanup = CheckCleanupRoute(context.route());
         entered.send(()).unwrap();
         std::future::pending::<Result<(), SchedulerError>>().await
     }));
@@ -2457,10 +2516,7 @@ async fn stopping_a_parked_group_drains_invocations_and_releases_the_other_owner
     assert!(a.owner().is_busy() && b.owner().is_busy());
     b.owner().stop();
     let mut join = std::pin::pin!(b.owner().join());
-    assert!(matches!(
-        futures::poll!(&mut join),
-        std::task::Poll::Ready(Ok(()))
-    ));
+    assert!(futures::poll!(&mut join).is_pending());
     // Nothing in the body wakes the task. A member's stop must do so.
     assert!(matches!(
         tokio::time::timeout(Duration::from_secs(5), group)
@@ -2468,6 +2524,10 @@ async fn stopping_a_parked_group_drains_invocations_and_releases_the_other_owner
             .unwrap()
             .unwrap(),
         Err(SchedulerError::Stopped)
+    ));
+    assert!(matches!(
+        futures::poll!(&mut join),
+        std::task::Poll::Ready(Ok(()))
     ));
     assert!(!a.owner().is_busy());
     assert!(!b.owner().is_busy());

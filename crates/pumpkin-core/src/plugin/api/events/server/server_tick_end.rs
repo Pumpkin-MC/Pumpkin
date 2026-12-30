@@ -1,13 +1,12 @@
 use pumpkin_macros::Event;
 
-/// Fires when the server finishes its tick. With independent region ticks,
-/// a late region can still be processing that tick when a listener runs.
+/// An event that fires at the end of every server tick.
 #[derive(Event, Clone)]
 pub struct ServerTickEndEvent {
-    /// Zero-based server tick number.
+    /// 0-indexed number of the tick that just finished.
     pub tick: i32,
 
-    /// Time spent on the server tick in nanoseconds, excluding any work that continues afterward.
+    /// Duration (in nanoseconds) of the tick that just finished.
     pub duration_nanos: i64,
 }
 

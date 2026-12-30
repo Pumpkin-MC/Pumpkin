@@ -22,7 +22,6 @@ pub type Hand = crate::event_types::Hand;
 #[derive(Clone)]
 pub enum InventoryProvider {
     Generic(Arc<dyn Storage>),
-    Plugin(Arc<dyn Storage>),
     PlayerMain(Arc<Player>),
     PlayerEnderChest(Arc<Player>),
 }
@@ -64,7 +63,7 @@ fn item_id_matches(registry_key: &str, item_id: &str) -> bool {
 impl Inventory {
     fn size(&self) -> usize {
         match &self.0 {
-            InventoryProvider::Generic(inv) | InventoryProvider::Plugin(inv) => inv.size(),
+            InventoryProvider::Generic(inv) => inv.size(),
             InventoryProvider::PlayerMain(_) => 36,
             InventoryProvider::PlayerEnderChest(_) => 27,
         }
@@ -72,7 +71,7 @@ impl Inventory {
 
     fn get_slot(&self, slot: usize) -> Stack {
         match &self.0 {
-            InventoryProvider::Generic(inv) | InventoryProvider::Plugin(inv) => inv.get_stack(slot),
+            InventoryProvider::Generic(inv) => inv.get_stack(slot),
             InventoryProvider::PlayerMain(player) => {
                 if slot < 36 {
                     player.inventory().get_stack(slot)
@@ -92,7 +91,7 @@ impl Inventory {
 
     fn set_slot(&self, slot: usize, stack: Stack) {
         match &self.0 {
-            InventoryProvider::Generic(inv) | InventoryProvider::Plugin(inv) => {
+            InventoryProvider::Generic(inv) => {
                 inv.set_stack(slot, stack);
             }
             InventoryProvider::PlayerMain(player) => {
@@ -166,7 +165,7 @@ impl Inventory {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         match &self.0 {
-            InventoryProvider::Generic(inv) | InventoryProvider::Plugin(inv) => inv.is_empty(),
+            InventoryProvider::Generic(inv) => inv.is_empty(),
             InventoryProvider::PlayerMain(player) => {
                 let inv = player.inventory();
                 (0..36).all(|slot| inv.get_stack(slot).is_empty())
@@ -195,9 +194,7 @@ impl Inventory {
     pub fn remove_item(&self, slot: u32) -> Option<ItemStack> {
         let slot = slot as usize;
         let old_stack = match &self.0 {
-            InventoryProvider::Generic(inv) | InventoryProvider::Plugin(inv) => {
-                return remove_stack(inv.as_ref(), slot);
-            }
+            InventoryProvider::Generic(inv) => return remove_stack(inv.as_ref(), slot),
             InventoryProvider::PlayerMain(player) => {
                 if slot < 36 {
                     let s = player.inventory().get_stack(slot);
@@ -227,7 +224,7 @@ impl Inventory {
     #[api(blocking)]
     pub fn clear(&self) {
         match &self.0 {
-            InventoryProvider::Generic(inv) | InventoryProvider::Plugin(inv) => {
+            InventoryProvider::Generic(inv) => {
                 inv.clear();
                 inv.mark_dirty();
             }
@@ -304,9 +301,7 @@ impl Inventory {
     #[must_use]
     pub fn get_max_stack_size(&self) -> u8 {
         match &self.0 {
-            InventoryProvider::Generic(inv) | InventoryProvider::Plugin(inv) => {
-                inv.get_max_count_per_stack()
-            }
+            InventoryProvider::Generic(inv) => inv.get_max_count_per_stack(),
             InventoryProvider::PlayerMain(player) => player.inventory().get_max_count_per_stack(),
             InventoryProvider::PlayerEnderChest(player) => {
                 player.ender_chest_inventory().get_max_count_per_stack()

@@ -61,13 +61,24 @@ impl MovingBlocks {
 
     /// A moving block came back from a save.
     pub fn track_restored(&self, pos: BlockPos) {
+        self.restore_order(pos, RESTORED);
+    }
+
+    fn restore_order(&self, pos: BlockPos, created: u64) {
         let mut order = self
             .order
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Entry::Vacant(entry) = order.entry(pos) {
-            entry.insert(RESTORED);
-            self.index(pos);
+        match order.entry(pos) {
+            Entry::Vacant(entry) => {
+                entry.insert(created);
+                self.index(pos);
+            }
+            // A reload can also finish just after pruning removed the old entry.
+            Entry::Occupied(mut entry) if *entry.get() == RESTORED => {
+                entry.insert(created);
+            }
+            Entry::Occupied(_) => {}
         }
         self.len.store(order.len(), Ordering::Relaxed);
     }
@@ -183,22 +194,24 @@ impl MovingBlocks {
             .order
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (pos, created) in &dead {
+        dead.retain(|(pos, created)| {
             // A piston that tracked the position again in between keeps its new order.
-            if order.get(pos) == Some(created) {
-                order.remove(pos);
-                self.unindex(pos);
+            if order.get(pos) != Some(created) {
+                return false;
             }
-        }
+            order.remove(pos);
+            self.unindex(pos);
+            true
+        });
         self.len.store(order.len(), Ordering::Relaxed);
         drop(order);
         // A chunk that loaded again in between restored its moving block before the removal.
-        for (pos, _) in dead {
+        for (pos, created) in dead {
             if world
                 .get_live_block_entity(&pos)
                 .is_some_and(|live| Self::is_moving_block(live.as_ref()))
             {
-                self.track_restored(pos);
+                self.restore_order(pos, created);
             }
         }
     }

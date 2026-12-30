@@ -258,7 +258,7 @@ mod tests {
             })
             .collect();
         merge.merge(&mut ticks, |index, next, out, limit| {
-            queues[index].drain_due(5, next, out, limit)
+            queues[index].drain_due(5, next, out, limit).0
         });
         ticks.iter().map(|tick| *tick.value).collect()
     }

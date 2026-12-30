@@ -54,7 +54,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 use std::{
     path::PathBuf,
-    sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
     thread,
 };
 use tokio::time::timeout;
@@ -173,7 +173,7 @@ pub struct Level {
 
     pub chunk_saver: Arc<ChunkSaver>,
     entity_saver: Arc<EntitySaver>,
-    generation_saves: Mutex<FxHashSet<Vector2<i32>>>,
+    generation_saves: Mutex<generation_saves::PendingBatches>,
 
     pub(crate) coordinator: WorldCoordinator,
     region_tick_scheduler: Option<RegionTickScheduler>,
@@ -221,10 +221,14 @@ pub struct TickData {
     fluid_phase: Option<Arc<FluidPhase>>,
     entity_tick_updates: FxHashSet<Vector2<i32>>,
     merge: ChunkTickMerge,
+    pub(crate) sources: Option<Vec<Weak<ChunkData>>>,
     pub(crate) delivery: Option<Arc<crate::tick::delivery::Delivery>>,
 }
 
-struct TickSnapshot {
+/// The scheduled tick cutoff and entity readiness at the start of a chunk turn.
+pub struct TickSnapshot {
+    remaining_blocks: AtomicUsize,
+    remaining_fluids: AtomicUsize,
     now: i64,
     entity_ready: Arc<FxHashSet<Vector2<i32>>>,
 }
@@ -235,13 +239,18 @@ tokio::task_local! {
 
 /// Regions finish their block callbacks independently but share the level's fluid budget.
 pub struct FluidPhase {
-    snapshot: TickSnapshot,
+    snapshot: Arc<TickSnapshot>,
+    routes: Arc<crate::region::RegionChunkRoutes>,
     active: Arc<ActiveChunks>,
     deferred: crate::region::DeferredRegions,
-    remaining: std::sync::atomic::AtomicUsize,
 }
 
 impl FluidPhase {
+    #[must_use]
+    pub fn original_region(&self, pos: Vector2<i32>) -> Option<pumpkin_scheduler::RegionRoute> {
+        self.routes.region_at(pos)
+    }
+
     /// A late block callback can still schedule a zero-delay fluid for its own turn.
     pub fn run_callbacks(&self, level: &Level, run: impl FnOnce()) {
         CALLBACK_CLOCK.sync_scope((std::ptr::from_ref(level), self.snapshot.now), run);
@@ -1084,6 +1093,7 @@ impl Level {
         self.apply_entity_tick_updates(ticks);
         self.collect_blocks(
             ticks,
+            &self.tick_snapshot(),
             |pos| Self::in_block_ticking_range(pos, active_chunks),
             &deferred,
         );
@@ -1096,17 +1106,18 @@ impl Level {
         speed: i64,
         deferred: &crate::region::DeferredRegions,
     ) -> TickData {
-        self.collect_ticks(active, speed, deferred, true)
+        self.collect_ticks(active, speed, deferred, None)
     }
 
     /// Advance once before any independent region can collect this turn, even when all are late.
-    pub fn begin_regional_chunk_tick(&self) {
+    pub fn begin_regional_chunk_tick(&self) -> Arc<TickSnapshot> {
         let _reservations = self
             .tick_reservations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.tick_clock.fetch_add(1, Ordering::Relaxed);
         self.apply_entity_tick_updates(&mut TickData::default());
+        self.tick_snapshot()
     }
 
     /// Late regions share the clock and entity snapshot of the regular collection.
@@ -1115,8 +1126,9 @@ impl Level {
         active: &Arc<ActiveChunks>,
         speed: i64,
         deferred: &crate::region::DeferredRegions,
+        snapshot: Arc<TickSnapshot>,
     ) -> TickData {
-        self.collect_ticks(active, speed, deferred, false)
+        self.collect_ticks(active, speed, deferred, Some(snapshot))
     }
 
     fn collect_ticks(
@@ -1124,21 +1136,26 @@ impl Level {
         active: &Arc<ActiveChunks>,
         speed: i64,
         deferred: &crate::region::DeferredRegions,
-        advance: bool,
+        snapshot: Option<Arc<TickSnapshot>>,
     ) -> TickData {
         let loaded = self.loaded_active_chunks(active);
         let Some(samples) = self.sample_random_ticks(loaded.iter(), speed, deferred) else {
             return TickData::default();
         };
         let mut ticks = TickData::collect(self, |ticks| {
-            if advance {
+            let snapshot = snapshot.unwrap_or_else(|| {
                 self.tick_clock.fetch_add(1, Ordering::Relaxed);
                 self.apply_entity_tick_updates(ticks);
-            }
-            let snapshot =
-                self.collect_blocks(ticks, |pos| active.in_block_ticking_range(pos), deferred);
+                self.tick_snapshot()
+            });
+            self.collect_blocks(
+                ticks,
+                &snapshot,
+                |pos| active.in_block_ticking_range(pos),
+                deferred,
+            );
             if ticks.block_ticks.is_empty() {
-                self.collect_fluids(ticks, |pos| active.in_block_ticking_range(pos), deferred);
+                self.drain_chunk_fluids(ticks, &snapshot, |pos| active.in_block_ticking_range(pos));
             } else if self.region_tick_scheduler.is_some() {
                 // A fluid-only chunk still needs a turn when another region has a block callback.
                 ticks.scheduled_chunks.retain(|pos| {
@@ -1146,11 +1163,9 @@ impl Level {
                 });
                 ticks.fluid_phase = Some(Arc::new(FluidPhase {
                     snapshot,
+                    routes: self.regions.tick_route_snapshot(),
                     active: active.clone(),
                     deferred: deferred.clone(),
-                    remaining: std::sync::atomic::AtomicUsize::new(
-                        crate::tick::MAX_SCHEDULED_TICKS_PER_TICK,
-                    ),
                 }));
             }
         });
@@ -1172,25 +1187,19 @@ impl Level {
     /// Collects only the fluid ticks covered by the current region's reservation.
     pub fn collect_region_fluids(&self, phase: &FluidPhase, position: Vector2<i32>) -> TickData {
         let routes = self.regions.tick_route_snapshot();
+        let original = phase.original_region(position);
         let Some(route) = routes.region_at(position) else {
             return TickData::default();
         };
         TickData::collect(self, |ticks| {
-            // TickData::collect serializes queue changes with unloads and other regions.
-            let remaining = phase.remaining.load(Ordering::Relaxed);
-            if remaining == 0 {
-                return;
-            }
-            ticks.merge.limit = Some(remaining);
             self.snapshot_scheduled_chunks(ticks, |pos| {
-                !phase.deferred.contains_chunk(pos) && routes.region_at(pos) == Some(route)
+                !phase.deferred.contains_chunk(pos)
+                    && routes.region_at(pos) == Some(route)
+                    && phase.original_region(pos) == original
             });
             self.drain_chunk_fluids(ticks, &phase.snapshot, |pos| {
                 phase.active.in_block_ticking_range(pos)
             });
-            phase
-                .remaining
-                .store(remaining - ticks.fluid_ticks.len(), Ordering::Relaxed);
         })
     }
 
@@ -1274,23 +1283,26 @@ impl Level {
         random_ticks
     }
 
-    fn tick_snapshot(&self) -> TickSnapshot {
-        TickSnapshot {
+    fn tick_snapshot(&self) -> Arc<TickSnapshot> {
+        Arc::new(TickSnapshot {
+            remaining_blocks: AtomicUsize::new(crate::tick::MAX_SCHEDULED_TICKS_PER_TICK),
+            remaining_fluids: AtomicUsize::new(crate::tick::MAX_SCHEDULED_TICKS_PER_TICK),
             now: self.tick_clock.load(Ordering::Relaxed),
             entity_ready: self.lock_entity_ready_chunks().clone(),
-        }
+        })
     }
 
     fn collect_blocks(
         &self,
         ticks: &mut TickData,
+        snapshot: &TickSnapshot,
         in_range: impl Fn(Vector2<i32>) -> bool,
         deferred: &crate::region::DeferredRegions,
-    ) -> TickSnapshot {
-        let snapshot = self.tick_snapshot();
+    ) {
         self.snapshot_scheduled_chunks(ticks, |pos| !deferred.contains_chunk(pos));
         self.collect_due(
-            &snapshot,
+            snapshot,
+            &snapshot.remaining_blocks,
             in_range,
             &mut ticks.chunks_waiting_for_entities,
             &ticks.scheduled_chunks,
@@ -1304,8 +1316,8 @@ impl Level {
             },
             &mut ticks.block_ticks,
             &mut ticks.merge,
+            ticks.sources.as_mut(),
         );
-        snapshot
     }
 
     /// Fills `ticks.fluid_ticks` with the fluid ticks due this level tick. Call it after the
@@ -1343,12 +1355,14 @@ impl Level {
     ) {
         self.collect_due(
             snapshot,
+            &snapshot.remaining_fluids,
             in_range,
             &mut ticks.chunks_waiting_for_entities,
             &ticks.scheduled_chunks,
             |chunk, _| &chunk.fluid_ticks,
             &mut ticks.fluid_ticks,
             &mut ticks.merge,
+            ticks.sources.as_mut(),
         );
 
         // Forget chunks without ticks. Enqueue releases the queue lock before registering the
@@ -1398,12 +1412,14 @@ impl Level {
     fn collect_due<T: Hash + Eq + 'static>(
         &self,
         snapshot: &TickSnapshot,
+        budget: &AtomicUsize,
         in_range: impl Fn(Vector2<i32>) -> bool,
         waiting_for_entities: &mut Vec<Vector2<i32>>,
         chunks: &[Vector2<i32>],
         queue: fn(&ChunkData, Option<i64>) -> &ChunkTickScheduler<&'static T>,
         out: &mut Vec<OrderedTick<&'static T>>,
         merge: &mut ChunkTickMerge,
+        mut sources: Option<&mut Vec<Weak<ChunkData>>>,
     ) {
         let now = snapshot.now;
         for (index, &pos) in chunks.iter().enumerate() {
@@ -1427,10 +1443,27 @@ impl Level {
                 waiting_for_entities.push(pos);
             }
         }
+        // TickData::collect serializes all batches sharing this level tick.
+        let remaining = budget.load(Ordering::Relaxed);
+        merge.limit = Some(remaining);
         merge.merge(out, |index, next, ticks, limit| {
             let chunk = self.loaded_chunks.get(&chunks[index])?;
-            queue(chunk.value(), None).drain_due(now, next, ticks, limit)
+            let before = ticks.len();
+            let (head, saved) = queue(chunk.value(), None).drain_due(now, next, ticks, limit);
+            if saved {
+                chunk.mark_dirty(true);
+            }
+            if ticks.len() > before
+                && let Some(sources) = &mut sources
+            {
+                sources.extend(std::iter::repeat_n(
+                    Arc::downgrade(chunk.value()),
+                    ticks.len() - before,
+                ));
+            }
+            head
         });
+        budget.store(remaining - out.len(), Ordering::Relaxed);
     }
 
     /// Vanilla `inBlockTickingRange`: entity ticking chunks (`active_chunks`) and the ring
@@ -1640,6 +1673,10 @@ impl Level {
             .await?;
         if deleted {
             self.coordinator.replace_partial(generator, None);
+            self.generation_saves
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&pos);
         }
         Ok(deleted)
     }
@@ -2736,6 +2773,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelled_ticks_do_not_overwrite_a_regenerated_chunks_queue() {
+        let folder = TempDir::new().unwrap();
+        let block = BlockPos::new(1, 64, 1);
+        let pos = block.chunk_position();
+        let level = tick_test_level(&folder, &[pos]);
+        let active = Arc::new(std::iter::once(pos).collect());
+        level.schedule_block_tick(&Block::REPEATER, block, 0, TickPriority::High);
+        let ticks =
+            level.collect_chunk_ticks(&active, 0, &crate::region::DeferredRegions::default());
+        assert_eq!(ticks.block_ticks.len(), 1);
+
+        let replacement = ChunkData::empty_sync(pos.x, pos.y);
+        level.insert_loaded_chunk(pos, replacement.clone());
+        level.schedule_block_tick(&Block::REPEATER, block, 20, TickPriority::Low);
+        drop(ticks);
+        assert_eq!(replacement.block_ticks.to_vec()[0].delay, 20);
+        assert!(!level.unload_gate().defers(pos));
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn only_unstarted_updates_return_to_the_queue_after_cancellation()
     -> Result<(), Box<dyn std::error::Error>> {
         for regional in [true, false] {
@@ -2766,6 +2824,8 @@ mod tests {
             let first_claim = ticks.block_claim(0).ok_or("no block claim")?;
             let fluids =
                 level.collect_chunk_fluids(&active, &crate::region::DeferredRegions::default());
+            assert!(fluids.block_claim(0).is_none());
+            assert!(fluids.fluid_claim(1).is_none());
             let pending = fluids.fluid_claim(0).ok_or("no fluid claim")?;
             drop(fluids);
             level.schedule_block_tick(&Block::REPEATER, next, 20, TickPriority::Low);
@@ -3290,6 +3350,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn late_batches_share_the_levels_block_tick_limit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = TempDir::new()?;
+        let chunks = [Vector2::new(0, 0), Vector2::new(64, 0)];
+        let level = tick_test_level(&folder, &chunks);
+        level.maintain_regions_for(chunks).await?;
+        let route = level
+            .regions()
+            .region_at(chunks[1])
+            .ok_or("missing route")?;
+        let mut ready = crate::region::DeferredRegions::default();
+        let late = level
+            .regions()
+            .defer_regions(&mut ready, &std::iter::once(route).collect());
+        let active = Arc::new(chunks.into_iter().collect::<ActiveChunks>());
+        for chunk in chunks {
+            let pos = BlockPos::new(chunk.x * 16, 64, 0);
+            level.schedule_block_tick(&Block::REPEATER, pos, 1, TickPriority::Normal);
+        }
+        let tick = level.begin_regional_chunk_tick();
+        tick.remaining_blocks.store(1, Ordering::Relaxed);
+        let batch = level.collect_regional_chunk_ticks(&active, 0, &ready, tick.clone());
+        assert!(batch.block_claim(0).ok_or("missing block")?.start());
+        drop(batch);
+        let batch = level.collect_regional_chunk_ticks(&active, 0, &late, tick);
+        assert!(batch.block_ticks.is_empty());
+        let next = level.begin_regional_chunk_tick();
+        let due = level.collect_regional_chunk_ticks(&active, 0, &late, next);
+        assert_eq!(due.block_ticks.len(), 1);
+        assert_eq!(due.block_ticks[0].position.chunk_position(), chunks[1]);
+        assert!(due.block_claim(0).ok_or("missing late block")?.start());
+        drop(due);
+        level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn late_collections_do_not_advance_the_level_clock()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = TempDir::new()?;
@@ -3304,13 +3401,15 @@ mod tests {
             .defer_regions(&mut skipped, &std::iter::once(route).collect());
         let active = Arc::new(std::iter::once(chunk).collect::<ActiveChunks>());
         level.schedule_block_tick(&Block::REPEATER, pos, 2, TickPriority::Normal);
-        level.begin_regional_chunk_tick();
+        level.schedule_fluid_tick(&Fluid::WATER, pos, 2, TickPriority::Normal);
+        let first = level.begin_regional_chunk_tick();
+        let second = level.begin_regional_chunk_tick();
         for selection in [&skipped, &late] {
-            let ticks = level.collect_regional_chunk_ticks(&active, 0, selection);
+            let ticks = level.collect_regional_chunk_ticks(&active, 0, selection, first.clone());
+            assert!(ticks.fluid_ticks.is_empty());
             assert!(ticks.block_ticks.is_empty());
         }
-        level.begin_regional_chunk_tick();
-        let due = level.collect_regional_chunk_ticks(&active, 0, &late);
+        let due = level.collect_regional_chunk_ticks(&active, 0, &late, second);
         assert_eq!(due.block_ticks.len(), 1);
         assert!(due.block_claim(0).ok_or("missing block claim")?.start());
         drop(due);
@@ -3347,7 +3446,8 @@ mod tests {
         level.schedule_fluid_tick(&Fluid::WATER, next, delay, TickPriority::Normal);
 
         level.begin_regional_chunk_tick();
-        let blocks = level.collect_regional_chunk_ticks(&active, 0, &deferred);
+        let blocks =
+            level.collect_regional_chunk_ticks(&active, 0, &deferred, level.tick_snapshot());
         assert_eq!(blocks.block_ticks.len(), 1);
         assert!(blocks.block_claim(0).unwrap().start());
         let (_, phase) = blocks.fluid_regions().next().unwrap();
@@ -3375,7 +3475,8 @@ mod tests {
         assert_eq!(saved[0].delay, 3);
         drop(blocks);
 
-        let blocks = level.collect_regional_chunk_ticks(&active, 0, &deferred);
+        let blocks =
+            level.collect_regional_chunk_ticks(&active, 0, &deferred, level.tick_snapshot());
         assert_eq!(blocks.block_ticks.len(), 1);
         assert_eq!(blocks.block_ticks[0].position, next);
         assert!(blocks.block_claim(0).unwrap().start());
@@ -3417,8 +3518,8 @@ mod tests {
         )?;
         let near = BlockPos::new(1, 64, 1);
         let fresh = BlockPos::new(17, 64, 1);
-        let far = BlockPos::new(4096, 64, 1);
-        let overflow = BlockPos::new(4097, 64, 1);
+        let far = BlockPos::new(1024, 64, 1);
+        let overflow = BlockPos::new(1025, 64, 1);
         let chunks = [near, fresh, far].map(|pos| pos.chunk_position());
         for pos in chunks {
             level.insert_loaded_chunk(pos, ChunkData::empty_sync(pos.x, pos.y));
@@ -3442,7 +3543,15 @@ mod tests {
         );
         assert!(blocks.block_claim(0).ok_or("missing block claim")?.start());
         level.schedule_fluid_tick(&Fluid::WATER, fresh, 0, TickPriority::Normal);
-        phase.remaining.store(2, Ordering::Relaxed);
+        // A merge must not let the first batch drain the second batch's fluids.
+        let bridge = Vector2::new(crate::region::REGION_CHUNKS, 0);
+        level.insert_loaded_chunk(bridge, ChunkData::empty_sync(bridge.x, bridge.y));
+        level.maintain_regions_for([bridge]).await?;
+        assert_eq!(
+            level.regions.region_at(first),
+            level.regions.region_at(second)
+        );
+        phase.snapshot.remaining_fluids.store(2, Ordering::Relaxed);
         for (region, expected) in [(first, fresh), (second, far)] {
             let data = level.collect_region_fluids(&phase, region);
             assert_eq!(data.fluid_ticks.len(), 1);
@@ -3506,6 +3615,31 @@ mod tests {
             .read_chunk_sync(&pos, |chunk| chunk.fluid_ticks.to_vec())
             .unwrap();
         assert_eq!(saved[0].delay, 4);
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn draining_a_fluid_tick_saved_during_block_ticks_dirties_the_chunk() {
+        let folder = TempDir::new().unwrap();
+        let pos = Vector2::new(0, 0);
+        let level = tick_test_level(&folder, &[pos]);
+        let active = std::iter::once(pos).collect();
+        level.schedule_fluid_tick(
+            &Fluid::WATER,
+            BlockPos::new(1, 64, 1),
+            1,
+            TickPriority::Normal,
+        );
+
+        let mut ticks = TickData::default();
+        level.get_tick_data(&mut ticks, &active, 0);
+        let chunk = level.loaded_chunks.get(&pos).unwrap().value().clone();
+        chunk.mark_dirty(false);
+        assert_eq!(chunk.fluid_ticks.to_vec()[0].delay, 0);
+
+        level.collect_fluid_ticks(&mut ticks, &active);
+        assert_eq!(ticks.fluid_ticks.len(), 1);
+        assert!(chunk.is_dirty());
         level.shutdown().await;
     }
 

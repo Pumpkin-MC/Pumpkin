@@ -48,7 +48,7 @@ use futures::StreamExt;
 use pumpkin_scheduler::{RegionContext, RegionRoute, SchedulerError};
 use pumpkin_world::{
     chunk_system::ChunkPos,
-    level::TickData,
+    level::{TickData, TickSnapshot},
     region::{DeferredRegions, RegionTickTime},
 };
 use rayon::prelude::*;
@@ -82,9 +82,9 @@ enum ChunkWork {
 /// Signals that the world has finished its environment and lighting updates.
 ///
 /// A late packet callback waits for this signal before ticking chunks.
-/// The value records whether passive mobs were due to spawn on that tick.
+/// Keep that tick's passive spawn decision and scheduled tick cutoff.
 /// If the sender is dropped, the tick was cancelled.
-type PacketBarrier = tokio::sync::oneshot::Sender<bool>;
+type PacketBarrier = tokio::sync::oneshot::Sender<(bool, Arc<TickSnapshot>)>;
 
 /// The first phase a region still needs to run after a delayed turn finishes.
 ///
@@ -689,25 +689,19 @@ impl RegionalTicks {
             let originals = prior.turns;
             let drive = Self::wait_for_turns(prior.task, &originals);
             let resume = async {
-                let spawn_passives = match wait {
-                    Some(wait) => {
-                        let Ok(spawn_passives) = wait.await else {
-                            return Ok(());
-                        };
-                        spawn_passives
-                    }
-                    None => matches!(
-                        phase,
-                        NextPhase::Weather {
-                            spawn_passives: true,
-                            ..
-                        }
-                    ),
+                let packet_tick = if let Some(wait) = wait {
+                    let Ok(tick) = wait.await else {
+                        return Ok(());
+                    };
+                    Some(tick)
+                } else {
+                    None
                 };
                 let results = futures::future::join_all(
                     indices.into_iter().zip(pending.iter()).map(|(i, turn)| {
                         let original = &originals[i];
                         let strikes = &strikes;
+                        let packet_tick = packet_tick.clone();
                         let world = &world;
                         let server = &server;
                         async move {
@@ -726,7 +720,7 @@ impl RegionalTicks {
                                         server,
                                         selection.as_ref().clone(),
                                         phase,
-                                        spawn_passives,
+                                        packet_tick,
                                         strikes,
                                     )
                                     .await?;
@@ -994,7 +988,12 @@ impl TickPlan {
             let mut first_local = false;
             for (offset, &index) in indices.iter().enumerate() {
                 let entity = self.entities.entity(index);
-                let routes = world.entity_routes_except(entity, &self.server, Some(route))?;
+                let routes = world.entity_routes_except(
+                    &self.entities,
+                    entity,
+                    &self.server,
+                    Some(route),
+                )?;
                 // Only an empty result rules out links and passengers. A list
                 // containing just this route can still include a leash holder.
                 if offset == 0 && routes.is_empty() {
@@ -1538,12 +1537,13 @@ impl World {
         self: &Arc<Self>,
         skipped: &DeferredRegions,
         has_pending_spawner_ticks: bool,
+        snapshot: Arc<TickSnapshot>,
     ) -> Result<ChunkWork, SchedulerError> {
         let speed = self.level_info.load().game_rules.random_tick_speed;
         let active = self.ticking_chunks(skipped);
         let data = self
             .level
-            .collect_regional_chunk_ticks(&active.area, speed, skipped);
+            .collect_regional_chunk_ticks(&active.area, speed, skipped, snapshot);
         self.request_tick_entities(&data);
         if data.block_ticks.is_empty()
             && data.fluid_ticks.is_empty()
@@ -1565,13 +1565,15 @@ impl World {
         ticks: &mut RegionalTicks,
         route: RegionRoute,
         deadline: Instant,
+        snapshot: Arc<TickSnapshot>,
     ) -> Result<ChunkWork, RegionAccessError> {
         let (send, started) = tokio::sync::oneshot::channel();
         let world = self.clone();
         let mut collection = Box::pin(async move {
             world
                 .run_simulation(move |world| {
-                    let work = world.collect_chunk_work(&DeferredRegions::default(), false)?;
+                    let work =
+                        world.collect_chunk_work(&DeferredRegions::default(), false, snapshot)?;
                     if let ChunkWork::Callbacks(data, speed) = &work {
                         let result = world.try_tick_chunk_callbacks(route, data, || {
                             let _ = send.send(*speed);
@@ -1619,6 +1621,7 @@ impl World {
         ticks: &mut RegionalTicks,
         deferred: &mut DeferredRegions,
         time: RegionTickTime,
+        snapshot: Arc<TickSnapshot>,
     ) -> TickResult {
         let next = ticks.frames.len();
         let has_pending_spawner_ticks =
@@ -1627,12 +1630,12 @@ impl World {
             && deferred.is_empty()
             && let Some(route) = self.regions().single_region()
         {
-            self.collect_single_region(ticks, route, time.now + time.interval)
+            self.collect_single_region(ticks, route, time.now + time.interval, snapshot)
                 .await?
         } else {
             let skipped = deferred.clone();
             self.run_simulation(move |world| {
-                world.collect_chunk_work(&skipped, has_pending_spawner_ticks)
+                world.collect_chunk_work(&skipped, has_pending_spawner_ticks, snapshot)
             })
             .await??
         };
@@ -1761,17 +1764,21 @@ impl World {
         server: &Arc<Server>,
         mut deferred: DeferredRegions,
         phase: NextPhase,
-        spawn_passives: bool,
+        packet_tick: Option<(bool, Arc<TickSnapshot>)>,
         strikes: &PendingLightning,
     ) -> TickResult {
         if !matches!(phase, NextPhase::Entities) {
             let active = self.ticking_chunks(&deferred);
-            let speed = if let NextPhase::Weather {
-                random_tick_speed, ..
+            let (speed, spawn_passives) = if let NextPhase::Weather {
+                random_tick_speed,
+                spawn_passives,
             } = phase
             {
-                random_tick_speed
+                (random_tick_speed, spawn_passives)
             } else {
+                let Some((spawn_passives, snapshot)) = packet_tick else {
+                    return Ok(());
+                };
                 let chunks = active.area.clone();
                 let skipped = deferred.clone();
                 let (ticks, speed) = self
@@ -1780,13 +1787,19 @@ impl World {
                         (
                             world
                                 .level
-                                .collect_regional_chunk_ticks(&chunks, speed, &skipped),
+                                .collect_regional_chunk_ticks(&chunks, speed, &skipped, snapshot),
                             speed,
                         )
                     })
                     .await?;
-                self.apply_chunk_ticks(ticks, &active).await?;
-                speed
+                self.request_tick_entities(&ticks);
+                self.run_chunk_tick_batches(
+                    ChunkTick::regional(&ticks),
+                    ChunkTick::chunk,
+                    |world, batch| ChunkTick::apply_batch(world, batch.iter().cloned()),
+                )
+                .await?;
+                (speed, spawn_passives)
             };
             self.tick_deferred_weather(active, speed, spawn_passives, strikes)
                 .await?;
@@ -1818,8 +1831,10 @@ impl World {
         ticks: &mut RegionalTicks,
         deferred: &mut DeferredRegions,
         time: RegionTickTime,
+        snapshot: Arc<TickSnapshot>,
     ) -> TickResult {
-        self.tick_chunk_groups(ticks, deferred, time).await?;
+        self.tick_chunk_groups(ticks, deferred, time, snapshot)
+            .await?;
         self.tick_block_events(deferred).await?;
         self.encoded_chunk_cache.begin_tick(time);
         let _ = self
@@ -2493,12 +2508,12 @@ mod tests {
             scheduled: now,
             interval: Duration::from_millis(1),
         };
-        world.level.begin_regional_chunk_tick();
+        let snapshot = world.level.begin_regional_chunk_tick();
         let mut deferred = DeferredRegions::default();
         let mut ticks = world.regional_ticks.lock().await;
         tokio::time::timeout(
             Duration::from_secs(3),
-            world.tick_chunk_groups(&mut ticks, &mut deferred, time),
+            world.tick_chunk_groups(&mut ticks, &mut deferred, time, snapshot),
         )
         .await??;
         assert!(deferred.contains(route));
@@ -2510,10 +2525,10 @@ mod tests {
         assert!(world.is_block_tick_scheduled(&later, &Block::DIRT_PATH));
         assert_eq!(data.inhabited_time.load(Ordering::Relaxed), 1);
 
-        world.level.begin_regional_chunk_tick();
+        let snapshot = world.level.begin_regional_chunk_tick();
         let deadline = Instant::now() + Duration::from_secs(3);
         let work = world
-            .collect_single_region(&mut ticks, route, deadline)
+            .collect_single_region(&mut ticks, route, deadline, snapshot)
             .await?;
         assert!(matches!(work, ChunkWork::Running(0)));
         assert_eq!(world.get_block(&later).id, Block::DIRT.id);
@@ -2579,6 +2594,42 @@ mod tests {
         assert!(deferred.contains(slow));
         assert!(!deferred.contains(fast));
         Ok(send)
+    }
+
+    #[tokio::test]
+    async fn plugin_load_and_tick_boundaries_wait_for_outstanding_regions()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let chunks = [Vector2::new(8, 8), Vector2::new(264, 8)];
+        let counters = load_chunks_with_tick_counters(&world, chunks).await?;
+        let [slow, fast] = chunks.map(|pos| world.regions().region_at(pos).unwrap());
+        let release = hold_chunk_batch(&world, slow, fast).await?;
+        let mut load = std::pin::pin!(server.plugin_manager.load_test_plugin(&server));
+        let wait = Duration::from_millis(100);
+        assert!(tokio::time::timeout(wait, &mut load).await.is_err());
+        assert!(server.plugin_manager.has_loaded_plugins());
+        release.send(()).unwrap();
+        load.await?;
+
+        let release = hold_chunk_batch(&world, slow, fast).await?;
+        let now = Instant::now();
+        let time = RegionTickTime {
+            scheduled: now,
+            now,
+            interval: Duration::from_millis(5),
+        };
+        let mut tick = std::pin::pin!(world.tick_at(&server, Some(time)));
+        assert!(tokio::time::timeout(wait, &mut tick).await.is_err());
+        release.send(()).unwrap();
+        tick.await?;
+        // A plugin must observe both ticks even if the regional clock is not due.
+        let before = counters[1].calls.load(Ordering::Acquire);
+        world.tick_at(&server, Some(time)).await?;
+        assert_eq!(counters[1].calls.load(Ordering::Acquire), before + 1);
+        server.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2764,7 +2815,11 @@ mod tests {
         let mut next_tick = DeferredRegions::default();
         ticks.defer_pending_players(&mut next_tick);
         assert!(world.ticking_players(&next_tick).is_empty());
-        barrier.send(false).unwrap();
+        assert!(
+            barrier
+                .send((false, world.level.begin_regional_chunk_tick()))
+                .is_ok()
+        );
         tokio::time::timeout(Duration::from_secs(5), ticks.reap(true)).await??;
         assert_eq!(player.tick_counter.load(Ordering::Relaxed), before + 1);
         drop(ticks);
@@ -2810,6 +2865,7 @@ mod tests {
                     &mut ticks,
                     &mut DeferredRegions::default(),
                     pulse(0u64),
+                    world.level.begin_regional_chunk_tick(),
                 )
                 .await?;
             assert!(ticks.running(&world).contains(&slow));

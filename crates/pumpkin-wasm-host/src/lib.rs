@@ -15,7 +15,7 @@ use runtime::PluginRuntime;
 use tracing::warn;
 
 use crate::{
-    concurrent_store::{GuestScope, ReentryPolicy, TokioSpawner},
+    concurrent_store::{LegacyGuestScope, LegacySyncReentry, TokioSpawner},
     plugin::{PluginInitError, WasmPlugin},
     scheduler::TaskScheduler,
     signature::is_wasm_signed,
@@ -52,7 +52,6 @@ pub mod item_stack;
 pub mod living_entity;
 pub use pumpkin_plugin_host::logging;
 pub mod mob;
-pub mod ownership;
 pub mod player;
 pub mod plugin;
 mod runtime;
@@ -105,23 +104,13 @@ impl CorePlugin for WasmPluginHandle {
 
 pub struct WasmPluginLoader {
     verify_signatures: bool,
-    reentry_policy: ReentryPolicy,
+    legacy_sync_reentry: LegacySyncReentry,
     task_scheduler: Arc<TaskScheduler>,
 }
 
 impl WasmPluginLoader {
     #[must_use]
     pub fn new(verify_signatures: bool) -> Self {
-        Self::with_reentry(verify_signatures, ReentryPolicy::new())
-    }
-
-    /// Allows unrelated WIT v0.2 calls to progress while a call waits for a region.
-    #[must_use]
-    pub fn new_for_regions(verify_signatures: bool) -> Self {
-        Self::with_reentry(verify_signatures, ReentryPolicy::concurrent())
-    }
-
-    fn with_reentry(verify_signatures: bool, reentry_policy: ReentryPolicy) -> Self {
         if !verify_signatures {
             warn!(
                 "Plugin signature verification is disabled. Only do this if you fully trust your plugins and their sources, because unsigned or tampered WASM plugins will be loaded without verification."
@@ -129,7 +118,7 @@ impl WasmPluginLoader {
         }
         Self {
             verify_signatures,
-            reentry_policy,
+            legacy_sync_reentry: LegacySyncReentry::new(),
             task_scheduler: Arc::new(TaskScheduler::new()),
         }
     }
@@ -138,7 +127,7 @@ impl WasmPluginLoader {
     #[must_use]
     pub fn native_wit_loader(&self) -> NativeWitPluginLoader {
         NativeWitPluginLoader {
-            reentry_policy: self.reentry_policy.clone(),
+            legacy_sync_reentry: self.legacy_sync_reentry.clone(),
             task_scheduler: Arc::new(TaskScheduler::new()),
         }
     }
@@ -162,7 +151,7 @@ struct NativeWitLoaderData {
 
 /// Loads native (`cdylib`) shared libraries compiled against Pumpkin's WIT world via `wit-bindgen`.
 pub struct NativeWitPluginLoader {
-    reentry_policy: ReentryPolicy,
+    legacy_sync_reentry: LegacySyncReentry,
     task_scheduler: Arc<TaskScheduler>,
 }
 
@@ -178,17 +167,13 @@ fn is_native_library_path(path: &Path) -> bool {
 }
 
 impl PluginLoader for NativeWitPluginLoader {
-    fn supports_region_ownership(&self) -> bool {
-        self.reentry_policy.is_concurrent()
-    }
-
     fn load<'a>(&'a self, path: &'a Path) -> PluginLoadFuture<'a> {
         Box::pin(async {
             let path = path.to_owned();
             let spawner = Arc::new(TokioSpawner::new(tokio::runtime::Handle::current()));
             let (plugin, metadata) = runtime::init_native_plugin(
                 &path,
-                &self.reentry_policy,
+                &self.legacy_sync_reentry,
                 Arc::clone(&self.task_scheduler),
                 spawner,
             )
@@ -244,10 +229,6 @@ impl PluginLoader for NativeWitPluginLoader {
 }
 
 impl PluginLoader for WasmPluginLoader {
-    fn supports_region_ownership(&self) -> bool {
-        self.reentry_policy.is_concurrent()
-    }
-
     fn load<'a>(&'a self, path: &'a Path) -> PluginLoadFuture<'a> {
         Box::pin(async {
             let path = path.to_owned();
@@ -255,7 +236,7 @@ impl PluginLoader for WasmPluginLoader {
             let spawner = Arc::new(TokioSpawner::new(tokio::runtime::Handle::current()));
             let runtime = PluginRuntime::new(
                 &path,
-                self.reentry_policy.clone(),
+                self.legacy_sync_reentry.clone(),
                 Arc::clone(&self.task_scheduler),
                 spawner,
             )
@@ -343,7 +324,7 @@ impl Plugin {
 
     pub async fn call_init_plugin(
         &self,
-        guest: &mut GuestScope<'_, PluginHostState>,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
     ) -> wasmtime::Result<()> {
         match self {
             Self::Wasm(plugin) => guest.call(plugin.func_init_plugin(), ()).await,
@@ -358,7 +339,7 @@ impl Plugin {
 
     pub async fn call_get_metadata(
         &self,
-        guest: &mut GuestScope<'_, PluginHostState>,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
     ) -> wasmtime::Result<PluginMetadata> {
         let metadata = match self {
             Self::Wasm(plugin) => {
@@ -390,7 +371,7 @@ impl Plugin {
 
     pub async fn call_on_load(
         &self,
-        guest: &mut GuestScope<'_, PluginHostState>,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
         context: Resource<pumpkin::plugin::context::Context>,
     ) -> wasmtime::Result<Result<(), String>> {
         match self {
@@ -409,7 +390,7 @@ impl Plugin {
 
     pub async fn call_on_unload(
         &self,
-        guest: &mut GuestScope<'_, PluginHostState>,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
         context: Resource<pumpkin::plugin::context::Context>,
     ) -> wasmtime::Result<Result<(), String>> {
         match self {
@@ -428,7 +409,7 @@ impl Plugin {
 
     pub async fn call_handle_ipc_message(
         &self,
-        guest: &mut GuestScope<'_, PluginHostState>,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
         sender: String,
         message: Vec<u8>,
     ) -> wasmtime::Result<Result<Vec<u8>, String>> {
@@ -456,7 +437,7 @@ impl Plugin {
 
     pub async fn call_handle_task(
         &self,
-        guest: &mut GuestScope<'_, PluginHostState>,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
         handler_id: u32,
         server: Resource<pumpkin::plugin::server::Server>,
     ) -> wasmtime::Result<()> {
@@ -477,7 +458,7 @@ impl Plugin {
 
     pub async fn call_handle_event(
         &self,
-        guest: &mut GuestScope<'_, PluginHostState>,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
         handler_id: u32,
         server: Resource<pumpkin::plugin::server::Server>,
         event: Resource<pumpkin::plugin::event::Event>,
@@ -506,7 +487,7 @@ impl Plugin {
 
     pub async fn call_handle_command(
         &self,
-        guest: &mut GuestScope<'_, PluginHostState>,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
         handler_id: u32,
         sender: Resource<pumpkin::plugin::command::CommandSender>,
         server: Resource<pumpkin::plugin::server::Server>,
@@ -533,7 +514,7 @@ impl Plugin {
 
     pub async fn call_handle_command_suggestion(
         &self,
-        guest: &mut GuestScope<'_, PluginHostState>,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
         handler_id: u32,
         sender: Resource<pumpkin::plugin::command::CommandSender>,
         server: Resource<pumpkin::plugin::server::Server>,
@@ -560,7 +541,7 @@ impl Plugin {
 
     pub async fn call_handle_ai_goal_start(
         &self,
-        guest: &mut GuestScope<'_, PluginHostState>,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
         goal_id: u32,
         server: Resource<pumpkin::plugin::server::Server>,
         entity: Resource<pumpkin::plugin::world::Entity>,
@@ -587,7 +568,7 @@ impl Plugin {
 
     pub async fn call_handle_ai_goal_tick(
         &self,
-        guest: &mut GuestScope<'_, PluginHostState>,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
         goal_id: u32,
         server: Resource<pumpkin::plugin::server::Server>,
         entity: Resource<pumpkin::plugin::world::Entity>,
@@ -611,7 +592,7 @@ impl Plugin {
 
     pub async fn call_handle_ai_goal_stop(
         &self,
-        guest: &mut GuestScope<'_, PluginHostState>,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
         goal_id: u32,
         server: Resource<pumpkin::plugin::server::Server>,
         entity: Resource<pumpkin::plugin::world::Entity>,
@@ -635,7 +616,7 @@ impl Plugin {
 
     pub async fn call_handle_generate_phase(
         &self,
-        guest: &mut GuestScope<'_, PluginHostState>,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
         generator_id: u32,
         phase: pumpkin::plugin::world::GenerationPhase,
         buffer: Resource<pumpkin::plugin::world::ChunkBuffer>,
@@ -673,15 +654,10 @@ fn active_plugin(
     })
 }
 
-/// Runs synchronous server work on Tokio's blocking pool without holding a Store borrow.
+/// Runs synchronous server work on Tokio's blocking pool without holding a store borrow
 ///
-/// Callbacks remain part of the calling plugin operation. Its reentry depth is checked
-/// before the work is spawned.
-///
-/// Packet sends can synchronously invoke plugin handlers. Clone inputs through the accessor
-///
-/// first, then use this bridge so the Store is available to those callbacks. Any region
-/// locks stay held until the blocking operation finishes, even if its caller is cancelled.
+/// Callbacks from `operation` inherit the active guest call's chain and root admission
+/// The reentry depth is checked before the operation is spawned
 pub(crate) async fn run_blocking<R: Send + 'static>(
     accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
     operation: impl FnOnce() -> R + Send + 'static,
@@ -692,13 +668,10 @@ pub(crate) async fn run_blocking<R: Send + 'static>(
         .await
 }
 
-/// Restores the calling plugin operation and its region access while awaiting host work.
+/// Awaits host work with the active guest call's chain and root admission
 ///
-/// Use this when the operation can call plugins so callbacks keep the same operation identity.
-///
-/// The reentry depth is checked before the future is polled.
-/// Region context is restored for each poll, so a worker change cannot lose or inherit
-/// another invocation's ownership.
+/// Use this when the operation can call back into plugins so callbacks stay in the same chain
+/// The reentry depth is checked before the future is polled
 pub(crate) async fn in_active_context<R>(
     accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
     future: impl std::future::Future<Output = R>,
@@ -727,12 +700,6 @@ pub(crate) trait AccessorExt {
     fn get_res<T: FromResource>(&self, res: &Resource<T>) -> wasmtime::Result<T::Internal>
     where
         T::Internal: Clone;
-    fn get_res_unchecked<T: FromResource>(
-        &self,
-        res: &Resource<T>,
-    ) -> wasmtime::Result<T::Internal>
-    where
-        T::Internal: Clone;
     fn add_res<T: FromResource>(&self, item: T::Internal) -> wasmtime::Result<Resource<T>>;
 }
 
@@ -742,13 +709,6 @@ impl AccessorExt for Accessor<PluginHostState, HasSelf<PluginHostState>> {
         T::Internal: Clone,
     {
         self.with(|mut host| host.get().get(res).cloned())
-    }
-
-    fn get_res_unchecked<T: FromResource>(&self, res: &Resource<T>) -> wasmtime::Result<T::Internal>
-    where
-        T::Internal: Clone,
-    {
-        self.with(|mut host| host.get().get_unchecked(res).cloned())
     }
 
     fn add_res<T: FromResource>(&self, item: T::Internal) -> wasmtime::Result<Resource<T>> {
@@ -813,21 +773,25 @@ pub fn load_native_plugin(
 pub async fn init_plugin(
     engine: &Engine,
     plugin_pre: PluginPre<PluginHostState>,
-    reentry_policy: &ReentryPolicy,
+    legacy_sync_reentry: &LegacySyncReentry,
     cache_dir: &std::path::Path,
 ) -> Result<(Plugin, Store<PluginHostState>, PluginMetadata), PluginInitError> {
-    let mut state = PluginHostState::new();
-    state.cache_dir = Some(cache_dir.to_owned());
-    let mut store = Store::new(engine, state);
+    let mut store = Store::new(
+        engine,
+        PluginHostState {
+            cache_dir: Some(cache_dir.to_owned()),
+            ..PluginHostState::new()
+        },
+    );
     store.limiter(|state| &mut state.limits);
-    let plugin = reentry_policy
+    let plugin = legacy_sync_reentry
         .scope_bootstrap(plugin_pre.instantiate_async(&mut store))
         .await
         .map_err(PluginInitError::InstantiationFailed)?;
 
     store
         .run_concurrent(async |accessor| {
-            reentry_policy
+            legacy_sync_reentry
                 .scope_bootstrap(plugin.call_init_plugin(accessor))
                 .await
         })
@@ -837,7 +801,7 @@ pub async fn init_plugin(
 
     let metadata = store
         .run_concurrent(async |accessor| {
-            reentry_policy
+            legacy_sync_reentry
                 .scope_bootstrap(plugin.pumpkin_plugin_metadata().call_get_metadata(accessor))
                 .await
         })

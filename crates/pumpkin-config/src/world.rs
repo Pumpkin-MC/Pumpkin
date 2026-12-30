@@ -30,6 +30,7 @@ pub struct LevelConfig {
     pub chunk_io_threads: usize,
     /// Tick separate regions in parallel. If a region falls behind, other regions
     /// can start their next tick unless they need to interact with it.
+    /// With plugins loaded, all regions finish before the next tick.
     #[serde(default, alias = "region_tick_preparation")]
     #[toml(default = Self::default().region_tick_scheduler, alias = "region_tick_preparation")]
     pub region_tick_scheduler: bool,

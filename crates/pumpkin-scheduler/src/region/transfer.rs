@@ -82,7 +82,7 @@ impl<S: Send + 'static> RegionSession<S> {
             RegionOwnerToken<'b>,
         ) -> R,
     ) -> Result<R, SchedulerError> {
-        if Arc::ptr_eq(&self.owner.identity, &other.owner.identity) {
+        if self.owner.route == other.owner.route {
             return Err(SchedulerError::DuplicateRegionOwner);
         }
         // Use the reservation order for state locks as well. Inline steps can

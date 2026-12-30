@@ -2,7 +2,7 @@
 //! dispatch restores only the updates that never reached a callback.
 
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -13,7 +13,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use super::OrderedTick;
 use crate::{
-    chunk::io::Dirtiable,
+    chunk::{ChunkData, io::Dirtiable},
     level::{Level, SyncChunk, TickData},
 };
 
@@ -25,6 +25,7 @@ pub struct Delivery {
     scheduled: crate::level::ScheduledChunks,
     blocks: Vec<OrderedTick<&'static Block>>,
     fluids: Vec<OrderedTick<&'static Fluid>>,
+    sources: Vec<Weak<ChunkData>>,
     started: Vec<AtomicBool>,
 }
 
@@ -49,13 +50,16 @@ impl TickData {
     // cell cache. Only queue advancement and unload need the same lock.
     pub(crate) fn collect(level: &Level, commit: impl FnOnce(&mut Self)) -> Self {
         let mut ticks = Self::default();
+        ticks.sources = Some(Vec::new());
         let mut reserved = level
             .tick_reservations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         commit(&mut ticks);
         let count = ticks.block_ticks.len() + ticks.fluid_ticks.len();
-        if count > 0 {
+        if let Some(sources) = ticks.sources.take()
+            && count > 0
+        {
             for pos in ticks
                 .block_ticks
                 .iter()
@@ -70,23 +74,33 @@ impl TickData {
                 scheduled: level.scheduled_chunks.clone(),
                 blocks: ticks.block_ticks.clone(),
                 fluids: ticks.fluid_ticks.clone(),
+                sources,
                 started: (0..count).map(|_| AtomicBool::new(false)).collect(),
             }));
         }
         ticks
     }
 
+    /// The index refers to the original block collection order.
     #[must_use]
     pub fn block_claim(&self, index: usize) -> Option<TickClaim> {
-        self.delivery.as_ref().map(|delivery| TickClaim {
+        let delivery = self.delivery.as_ref()?;
+        delivery.blocks.get(index)?;
+        Some(TickClaim {
             delivery: delivery.clone(),
             index,
         })
     }
 
+    /// The index refers to the original fluid collection order.
     #[must_use]
     pub fn fluid_claim(&self, index: usize) -> Option<TickClaim> {
-        self.block_claim(self.block_ticks.len() + index)
+        let delivery = self.delivery.as_ref()?;
+        delivery.fluids.get(index)?;
+        Some(TickClaim {
+            delivery: delivery.clone(),
+            index: delivery.blocks.len() + index,
+        })
     }
 }
 
@@ -99,6 +113,8 @@ impl Drop for Delivery {
         let mut release = |index: usize, pos: Vector2<i32>| {
             if !self.started[index].load(Ordering::Relaxed)
                 && let Some(chunk) = self.loaded.get(&pos)
+                // Regeneration can replace the chunk without unloading it.
+                && self.sources[index].as_ptr() == Arc::as_ptr(chunk.value())
             {
                 if let Some(tick) = self.blocks.get(index) {
                     chunk.block_ticks.restore_due(tick);
