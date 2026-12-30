@@ -1305,25 +1305,35 @@ impl World {
                     }
                     drop(contact_cache);
                     drop(chunk_cache);
-                    // Pull any player within 2 chunks of a serial player (or their mining target)
-                    // into `serial_players` so original world tick order is preserved around them.
+                    // Transitively pull any local writer (within 3 chunks) and read-only player
+                    // (within 3 chunks) near a serial player or promoted writer into
+                    // `serial_players` so original world tick order is preserved across chains.
                     if !serial_chunks.is_empty() {
-                        let near_serial = |player: &Arc<crate::entity::player::Player>| {
-                            let c = player.get_entity().chunk_pos.load();
-                            (-2..=2).any(|dx| {
-                                (-2..=2).any(|dz| serial_chunks.contains(&(c.x + dx, c.y + dz)))
-                            })
-                        };
-                        read_only_players.retain(|&(idx, player)| {
-                            if near_serial(player) {
-                                serial_players.push((idx, player));
-                                false
-                            } else {
-                                true
+                        loop {
+                            let before = serial_chunks.len();
+                            local_write_players.retain(|&(idx, player)| {
+                                let c = player.get_entity().chunk_pos.load();
+                                let near = (-3..=3).any(|dx| {
+                                    (-3..=3).any(|dz| serial_chunks.contains(&(c.x + dx, c.y + dz)))
+                                });
+                                if near {
+                                    serial_chunks.insert((c.x, c.y));
+                                    serial_players.push((idx, player));
+                                    false
+                                } else {
+                                    true
+                                }
+                            });
+                            if serial_chunks.len() == before {
+                                break;
                             }
-                        });
-                        local_write_players.retain(|&(idx, player)| {
-                            if near_serial(player) {
+                        }
+                        read_only_players.retain(|&(idx, player)| {
+                            let c = player.get_entity().chunk_pos.load();
+                            let near = (-3..=3).any(|dx| {
+                                (-3..=3).any(|dz| serial_chunks.contains(&(c.x + dx, c.y + dz)))
+                            });
+                            if near {
                                 serial_players.push((idx, player));
                                 false
                             } else {
