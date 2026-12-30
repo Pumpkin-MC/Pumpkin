@@ -508,9 +508,6 @@ impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperBedrockLe<D> {
     }
 }
 
-/// Compatibility name for the Bedrock network reader.
-pub use NbtReadHelperBedrockNetwork as NbtReadHelperBedrock;
-
 /// Reads Bedrock network NBT primitives using little-endian and variable-length encoding.
 pub struct NbtReadHelperBedrockNetwork<D> {
     reader: D,
@@ -707,9 +704,9 @@ impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperBedrockNetwork
 mod tests {
     use std::io::Cursor;
 
-    use crate::serializer::{NbtWriteHelper, NbtWriteHelperBedrock};
+    use crate::serializer::{NbtWriteHelper, NbtWriteHelperBedrockNetwork};
 
-    use super::{NbtReadHelper, NbtReadHelperBedrock, NbtReadHelperJava};
+    use super::{NbtReadHelper, NbtReadHelperBedrockNetwork, NbtReadHelperJava};
 
     #[test]
     fn java_numeric_arrays_decode_big_endian_values() {
@@ -729,7 +726,7 @@ mod tests {
         let ints = [i32::MIN, -1, 0, 1, i32::MAX];
         let longs = [i64::MIN, -1, 0, 1, i64::MAX];
         let mut bytes = Vec::new();
-        let mut writer = NbtWriteHelperBedrock::new(&mut bytes);
+        let mut writer = NbtWriteHelperBedrockNetwork::new(&mut bytes);
         for value in ints {
             writer.write_i32(value).unwrap();
         }
@@ -738,7 +735,7 @@ mod tests {
         }
         writer.write_u8(123).unwrap();
 
-        let mut reader = NbtReadHelperBedrock::new(Cursor::new(bytes.as_slice()));
+        let mut reader = NbtReadHelperBedrockNetwork::new(Cursor::new(bytes.as_slice()));
         assert_eq!(reader.get_i32_array(ints.len()).unwrap(), ints);
         assert_eq!(reader.get_i64_array(longs.len()).unwrap(), longs);
         assert_eq!(reader.get_u8().unwrap(), 123);

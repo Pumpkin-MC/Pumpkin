@@ -145,9 +145,6 @@ impl<W: Write> NbtWriteHelper for NbtWriteHelperBedrockLe<W> {
     }
 }
 
-/// Compatibility name for the Bedrock network writer.
-pub use NbtWriteHelperBedrockNetwork as NbtWriteHelperBedrock;
-
 /// Writes Bedrock network NBT primitives using little-endian and variable-length encoding.
 pub struct NbtWriteHelperBedrockNetwork<W: Write> {
     writer: W,

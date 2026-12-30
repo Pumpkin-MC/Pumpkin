@@ -60,7 +60,7 @@ pub type EncodedChunk = (Vec<u8>, Vec<ChunkBlob>);
 fn encode_block_actors(block_actors: &[NbtCompound]) -> Result<Vec<u8>, Error> {
     let mut encoded = Vec::new();
     for block_actor in block_actors {
-        Nbt::from(block_actor.clone()).write_to_writer_bedrock(&mut encoded)?;
+        Nbt::from(block_actor.clone()).write_to_writer_bedrock_network(&mut encoded)?;
     }
     Ok(encoded)
 }
@@ -211,7 +211,7 @@ mod tests {
     use std::io::Cursor;
 
     use pumpkin_data::{Block, BlockState};
-    use pumpkin_nbt::{Nbt, compound::NbtCompound, deserializer::NbtReadHelperBedrock};
+    use pumpkin_nbt::{Nbt, compound::NbtCompound, deserializer::NbtReadHelperBedrockNetwork};
     use pumpkin_world::chunk::ChunkData;
 
     use super::{CLevelChunk, VERSION};
@@ -331,7 +331,7 @@ mod tests {
         let raw = &encoded[offset..offset + raw_len];
 
         assert_eq!(raw[0], 0);
-        let mut reader = NbtReadHelperBedrock::new(Cursor::new(&raw[1..]));
+        let mut reader = NbtReadHelperBedrockNetwork::new(Cursor::new(&raw[1..]));
         let parsed = Nbt::read(&mut reader).unwrap();
         assert_eq!(parsed.get_string("id"), Some("Chest"));
         assert_eq!(parsed.get_int("x"), Some(1));

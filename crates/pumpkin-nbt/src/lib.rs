@@ -188,7 +188,7 @@ impl Nbt {
     }
 
     /// Serializes a named Bedrock network document.
-    pub fn try_write_bedrock(self) -> Result<Bytes, Error> {
+    pub fn try_write_bedrock_network(self) -> Result<Bytes, Error> {
         let mut bytes = Vec::new();
         self.write_named(&mut NbtWriteHelperBedrockNetwork::new(&mut bytes))?;
         Ok(bytes.into())
@@ -212,10 +212,10 @@ impl Nbt {
         })
     }
 
-    /// Returns an empty compound on failure. Use [`Self::try_write_bedrock`] to handle errors.
+    /// Returns an empty compound on failure. Use [`Self::try_write_bedrock_network`] to handle errors.
     #[must_use]
-    pub fn write_bedrock(self) -> Bytes {
-        self.try_write_bedrock().unwrap_or_else(|error| {
+    pub fn write_bedrock_network(self) -> Bytes {
+        self.try_write_bedrock_network().unwrap_or_else(|error| {
             tracing::error!("Failed to serialize Bedrock NBT: {error}");
             Bytes::from_static(&[COMPOUND_ID, 0, END_ID])
         })
@@ -236,8 +236,8 @@ impl Nbt {
     }
 
     /// Writes this document in the Bedrock network representation.
-    pub fn write_to_writer_bedrock<W: Write>(self, mut writer: W) -> io::Result<()> {
-        writer.write_all(&self.try_write_bedrock().map_err(io::Error::other)?)
+    pub fn write_to_writer_bedrock_network<W: Write>(self, mut writer: W) -> io::Result<()> {
+        writer.write_all(&self.try_write_bedrock_network().map_err(io::Error::other)?)
     }
 
     /// Writes this document without the root compound's name.
@@ -282,7 +282,7 @@ mod tests {
 
     use crate::{
         Error, Nbt, NbtCompound,
-        deserializer::{NbtReadHelperBedrock, NbtReadHelperBedrockLe, NbtReadHelperJava},
+        deserializer::{NbtReadHelperBedrockLe, NbtReadHelperBedrockNetwork, NbtReadHelperJava},
         tag::NbtTag,
     };
 
@@ -319,13 +319,13 @@ mod tests {
             Err(Error::InvalidListTag(_))
         ));
         let java = nbt.clone().try_write().unwrap();
-        let network = nbt.clone().try_write_bedrock().unwrap();
+        let network = nbt.clone().try_write_bedrock_network().unwrap();
         assert_eq!(
             Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(java.as_ref()))).unwrap(),
             nbt
         );
         assert_eq!(
-            Nbt::read(&mut NbtReadHelperBedrock::new(Cursor::new(
+            Nbt::read(&mut NbtReadHelperBedrockNetwork::new(Cursor::new(
                 network.as_ref()
             )))
             .unwrap(),
@@ -388,8 +388,9 @@ mod tests {
         let long_bedrock = "x".repeat(70_000);
         let mut bedrock_root = NbtCompound::new();
         bedrock_root.put_string("text", long_bedrock.clone());
-        let bedrock_bytes = Nbt::from(bedrock_root).try_write_bedrock().unwrap();
-        let mut bedrock_reader = NbtReadHelperBedrock::new(Cursor::new(bedrock_bytes.as_ref()));
+        let bedrock_bytes = Nbt::from(bedrock_root).try_write_bedrock_network().unwrap();
+        let mut bedrock_reader =
+            NbtReadHelperBedrockNetwork::new(Cursor::new(bedrock_bytes.as_ref()));
         assert_eq!(
             Nbt::read(&mut bedrock_reader).unwrap().get_string("text"),
             Some(long_bedrock.as_str())

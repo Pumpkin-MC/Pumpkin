@@ -19,7 +19,7 @@ impl PacketWrite for CJigsawStructureData {
 mod tests {
     use std::io::Cursor;
 
-    use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperBedrock};
+    use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperBedrockNetwork};
 
     use super::*;
 
@@ -29,7 +29,7 @@ mod tests {
         CJigsawStructureData.write(&mut encoded).unwrap();
 
         let mut cursor = Cursor::new(encoded.as_slice());
-        let mut reader = NbtReadHelperBedrock::new(&mut cursor);
+        let mut reader = NbtReadHelperBedrockNetwork::new(&mut cursor);
         let nbt = Nbt::read(&mut reader).unwrap();
         assert_eq!(cursor.position() as usize, encoded.len());
 

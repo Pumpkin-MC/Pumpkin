@@ -43,7 +43,7 @@ pub fn bench_nbt(c: &mut Criterion) {
     let compound_data = create_large_compound(5);
     let nbt_wrapper = Nbt::new(String::new(), compound_data.clone());
     let wrapper_bytes_java = nbt_wrapper.clone().write();
-    let wrapper_bytes_bedrock = nbt_wrapper.write_bedrock();
+    let wrapper_bytes_bedrock = nbt_wrapper.write_bedrock_network();
 
     c.bench_function("nbt/java/serialize/raw", |b| {
         b.iter(|| {
@@ -63,14 +63,14 @@ pub fn bench_nbt(c: &mut Criterion) {
     c.bench_function("nbt/bedrock/serialize/raw", |b| {
         b.iter(|| {
             let nbt = Nbt::new(String::new(), compound_data.clone());
-            let _ = nbt.write_bedrock();
+            let _ = nbt.write_bedrock_network();
         });
     });
 
     c.bench_function("nbt/bedrock/deserialize/raw", |b| {
         b.iter(|| {
             let mut cursor = Cursor::new(&wrapper_bytes_bedrock[..]);
-            let mut reader = deserializer::NbtReadHelperBedrock::new(&mut cursor);
+            let mut reader = deserializer::NbtReadHelperBedrockNetwork::new(&mut cursor);
             Nbt::read(&mut reader).unwrap();
         });
     });
