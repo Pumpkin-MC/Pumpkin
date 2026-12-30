@@ -2256,6 +2256,40 @@ async fn expired_region_is_rejected_while_guest_admission_is_busy() -> wasmtime:
 }
 
 #[tokio::test]
+async fn queued_guest_cannot_start_after_its_region_stops() -> wasmtime::Result<()> {
+    use pumpkin_scheduler::{RegionDomainId, RegionOwner, RegionRoute, SchedulerError};
+
+    let driver = TestStore::with_policy(test_store(), ReentryPolicy::concurrent()).await;
+    let owner = RegionOwner::new(
+        RegionRoute {
+            id: RegionDomainId::new(9404),
+            generation: 1,
+        },
+        (),
+    );
+    let session = owner.begin(owner.route()).await?;
+    let mut callback = Box::pin(
+        session
+            .context()
+            .scope(driver.call_guest(|_| Box::pin(async { Ok(()) }))),
+    );
+    // The driver shares this thread and cannot start the queued guest yet.
+    assert!(futures::poll!(&mut callback).is_pending());
+    owner.stop();
+    let error = timeout(Duration::from_secs(2), callback)
+        .await?
+        .expect_err("guest started after its region stopped");
+    assert!(matches!(
+        error.downcast_ref::<SchedulerError>(),
+        Some(SchedulerError::Stopped)
+    ));
+    drop(session);
+    timeout(Duration::from_secs(2), owner.join()).await??;
+    driver.call_guest(|_| Box::pin(async { Ok(()) })).await?;
+    driver.shutdown(|_| Box::pin(async { Ok(()) })).await
+}
+
+#[tokio::test]
 async fn stopping_a_region_releases_callbacks_waiting_for_guest_admission() -> wasmtime::Result<()>
 {
     use pumpkin_scheduler::{RegionDomainId, RegionOwner, RegionRoute};

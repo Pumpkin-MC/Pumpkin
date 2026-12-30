@@ -1,7 +1,7 @@
 use std::{any::Any, sync::Arc};
 use thiserror::Error;
 
-use crate::{concurrent_store::LegacyStore, scheduler::TaskScheduler};
+use crate::{concurrent_store::PluginStore, scheduler::TaskScheduler};
 
 #[derive(Error, Debug)]
 pub enum PluginInitError {
@@ -204,7 +204,7 @@ pub struct WasmPlugin {
     pub plugin_instance: Arc<dyn Any + Send + Sync>,
     pub api_version: String,
     pub binding_language: Option<String>,
-    pub store: LegacyStore,
+    pub store: PluginStore,
     pub task_scheduler: Arc<TaskScheduler>,
 }
 

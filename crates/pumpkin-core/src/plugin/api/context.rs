@@ -52,6 +52,17 @@ pub struct Context {
     sealed: RwLock<bool>,
 }
 impl Context {
+    /// Looks up a world by UUID for gameplay operations.
+    #[must_use]
+    pub fn world(&self, uuid: uuid::Uuid) -> Option<crate::world::region::WorldHandle> {
+        self.server
+            .worlds
+            .load()
+            .iter()
+            .find(|world| world.uuid == uuid)
+            .map(crate::world::World::handle)
+    }
+
     /// Creates a new instance of `Context`.
     ///
     /// # Arguments

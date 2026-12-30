@@ -5,10 +5,12 @@ use pumpkin_util::text::{
     color::{Color, NamedColor},
 };
 
+use crate::ownership::ResourceOwner;
 use crate::pumpkin::plugin::command::{CommandError as CommandErrorWit, SuggestionRequest};
 use crate::{args::build_consumed_args_from_context, plugin::WasmPlugin, state::PluginHostState};
 use pumpkin_core::{
     command::{
+        CommandSender,
         context::command_context::CommandContext,
         errors::error_types::DISPATCHER_PARSE_EXCEPTION,
         node::CommandExecutorResult,
@@ -17,6 +19,21 @@ use pumpkin_core::{
     server::Server,
 };
 use pumpkin_plugin_host::command::{CommandCallbacks, ConsumedArgs};
+
+// Network tasks can dispatch commands before entering the player's region.
+// The store captures the current region when it starts the guest call.
+pub(crate) async fn run_for_sender<R>(
+    server: &Server,
+    sender: &CommandSender,
+    work: impl Future<Output = wasmtime::Result<R>>,
+) -> wasmtime::Result<R> {
+    if server.advanced_config.world.region_tick_scheduler
+        && let CommandSender::Player(player) = sender
+    {
+        return ResourceOwner::player(player).run(work).await;
+    }
+    work.await
+}
 
 fn map_command_result(
     state: &mut PluginHostState,
@@ -60,13 +77,16 @@ impl CommandCallbacks for WasmPlugin {
 
         tokio::task::block_in_place(|| {
             pumpkin_plugin_runtime::block_on_with_region(&runtime, async {
-                self.store
-                    .call_guest(move |mut guest| {
+                let guest_server = Arc::clone(&server);
+                run_for_sender(
+                    &server,
+                    &context.source.output,
+                    self.store.call_guest(move |mut guest| {
                         Box::pin(async move {
                             let (sender_resource, server_resource, args_resource) =
                                 guest.with(|mut store| {
                                     let sender_resource = store.data_mut().add(sender)?;
-                                    let server_resource = match store.data_mut().add(server) {
+                                    let server_resource = match store.data_mut().add(guest_server) {
                                         Ok(resource) => resource,
                                         Err(error) => {
                                             store.data_mut().discard(sender_resource);
@@ -103,16 +123,17 @@ impl CommandCallbacks for WasmPlugin {
                                 result.map(|result| map_command_result(store.data_mut(), result))
                             })
                         })
-                    })
-                    .await
-                    .map_err(|error| {
-                        DISPATCHER_PARSE_EXCEPTION.create_without_context(
-                            TextComponent::text(format!(
-                                "Wasm command failed with following error: {error}"
-                            ))
-                            .color(Color::Named(NamedColor::Red)),
-                        )
-                    })?
+                    }),
+                )
+                .await
+                .map_err(|error| {
+                    DISPATCHER_PARSE_EXCEPTION.create_without_context(
+                        TextComponent::text(format!(
+                            "Wasm command failed with following error: {error}"
+                        ))
+                        .color(Color::Named(NamedColor::Red)),
+                    )
+                })?
             })
         })
     }
@@ -138,13 +159,15 @@ impl CommandCallbacks for WasmPlugin {
         // The console asks for suggestions from its own thread, outside Tokio
         tokio::task::block_in_place(|| {
             pumpkin_plugin_runtime::block_on_with_region(&runtime, async {
-                match self
-                    .store
-                    .call_guest(move |mut guest| {
+                let guest_server = Arc::clone(&server);
+                match run_for_sender(
+                    &server,
+                    &context.source.output,
+                    self.store.call_guest(move |mut guest| {
                         Box::pin(async move {
                             let (sender_resource, server_resource) = guest.with(|mut store| {
                                 let sender_resource = store.data_mut().add(sender)?;
-                                let server_resource = match store.data_mut().add(server) {
+                                let server_resource = match store.data_mut().add(guest_server) {
                                     Ok(resource) => resource,
                                     Err(error) => {
                                         store.data_mut().discard(sender_resource);
@@ -182,8 +205,9 @@ impl CommandCallbacks for WasmPlugin {
                                 })
                             })
                         })
-                    })
-                    .await
+                    }),
+                )
+                .await
                 {
                     Ok(suggestions) => suggestions,
                     Err(error) => {

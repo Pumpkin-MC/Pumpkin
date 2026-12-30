@@ -225,7 +225,7 @@ impl World {
             let member = entity.get_entity().region_member();
             if !source
                 .regions()
-                .published_region_for_member(member)
+                .plugin_region_for_member(member)
                 .is_some_and(|route| context.contains_route(route))
             {
                 return Err(RegionAccessError::OutsideRegion);
@@ -234,7 +234,6 @@ impl World {
             if !Arc::ptr_eq(self, &source) && entity.get_player().is_none() {
                 return Err(RegionAccessError::OutsideRegion);
             }
-            let request = entity.get_entity().invalidate_pending_teleports();
             if Arc::ptr_eq(self, &source)
                 && !transfer_owners(&entity, self, target, &[]).is_ok_and(|owners| {
                     owners
@@ -242,6 +241,7 @@ impl World {
                         .all(|owner| context.contains_route(owner.route()))
                 })
             {
+                let request = entity.get_entity().invalidate_pending_teleports();
                 let world = self.clone();
                 self.level
                     .spawn_task(async move {

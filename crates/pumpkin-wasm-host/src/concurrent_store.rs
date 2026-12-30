@@ -5,9 +5,9 @@ use wasmtime::Store;
 
 use super::state::PluginHostState;
 
-pub use pumpkin_plugin_runtime::{LegacyGuestScope, LegacySyncReentry};
+pub use pumpkin_plugin_runtime::{GuestScope, ReentryPolicy};
 
-pub type LegacyStore = StoreExecutor<PluginHostState, LegacySyncReentry>;
+pub type PluginStore = StoreExecutor<PluginHostState, ReentryPolicy>;
 
 pub struct TokioSpawner {
     runtime: tokio::runtime::Handle,
@@ -32,10 +32,10 @@ impl RuntimeSpawner for TokioSpawner {
     }
 }
 
-pub async fn start_legacy_store(
+pub async fn start_store(
     store: Store<PluginHostState>,
-    policy: LegacySyncReentry,
+    policy: ReentryPolicy,
     spawner: Arc<dyn RuntimeSpawner>,
-) -> wasmtime::Result<LegacyStore> {
+) -> wasmtime::Result<PluginStore> {
     StoreExecutor::start(store, policy, spawner).await
 }

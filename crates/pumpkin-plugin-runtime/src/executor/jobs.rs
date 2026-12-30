@@ -233,6 +233,11 @@ where
         };
         let output = region
             .scope(scope(context, async move {
+                // The reservation keeps the owner alive while queued, but shutdown
+                // can still close it to new guest callbacks.
+                if let Some(region) = RegionContext::current() {
+                    drop(region.retain()?);
+                }
                 let invocation = reentry.enter_active_context(context);
                 INVOCATION_ID
                     .scope(invocation.id, async move { call(guest).await })

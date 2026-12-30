@@ -404,7 +404,7 @@ async fn plugin_teleport_prepares_an_unpublished_destination()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn redirected_plugin_teleport_checks_the_region_before_waking_a_player()
+async fn rejected_plugin_teleport_preserves_pending_transfers_and_sleep()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::{
         entity::ai::test_support::{java_sound_recipient, regional_server},
@@ -418,17 +418,19 @@ async fn redirected_plugin_teleport_checks_the_region_before_waking_a_player()
     use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-    struct RedirectTwice(AtomicUsize);
+    struct CancelThenRedirectTwice(AtomicUsize);
 
-    impl EventRwHandler<PlayerTeleportEvent> for RedirectTwice {
+    impl EventRwHandler<PlayerTeleportEvent> for CancelThenRedirectTwice {
         fn handle<'a>(
             &'a self,
             _: &'a Arc<Server>,
             event: &'a mut PlayerTeleportEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                if self.0.fetch_add(1, Relaxed) < 2 {
-                    event.to = Vector3::new(4104., 64., 8.);
+                match self.0.fetch_add(1, Relaxed) {
+                    0 => event.cancelled = true,
+                    1 | 2 => event.to = Vector3::new(4104., 64., 8.),
+                    _ => {}
                 }
             })
         }
@@ -442,7 +444,7 @@ async fn redirected_plugin_teleport_checks_the_region_before_waking_a_player()
     let initial = player.position();
     load_player_regions(&world, &[Vector2::new(0, 0), Vector2::new(256, 0)]).await?;
     server.plugin_manager.register_blocking(
-        Arc::new(RedirectTwice(AtomicUsize::new(0))),
+        Arc::new(CancelThenRedirectTwice(AtomicUsize::new(0))),
         EventPriority::Normal,
         None,
     );
@@ -456,9 +458,13 @@ async fn redirected_plugin_teleport_checks_the_region_before_waking_a_player()
         .run(route, |_| async {
             let local = Vector3::new(8., 64., 8.);
             let teleport = || world.request_plugin_teleport(player.clone(), local, None, None);
-            teleport().unwrap();
-            assert!(player.is_sleeping());
-            assert_eq!(player.position(), initial);
+            let pending = player.get_entity().invalidate_pending_teleports();
+            for _ in 0..2 {
+                teleport().unwrap();
+                assert!(player.is_sleeping());
+                assert_eq!(player.position(), initial);
+                assert_eq!(player.get_entity().teleport_revision(), pending);
+            }
 
             let id = player.teleport_id_count.load(Relaxed);
             assert!(!player.request_teleport_to(local, None, None, TeleportCause::Spectate));
@@ -466,6 +472,7 @@ async fn redirected_plugin_teleport_checks_the_region_before_waking_a_player()
             assert_eq!(player.teleport_id_count.load(Relaxed), id);
 
             teleport().unwrap();
+            assert_ne!(player.get_entity().teleport_revision(), pending);
             assert!(!player.is_sleeping());
             assert_eq!(player.position(), local);
             Ok(())

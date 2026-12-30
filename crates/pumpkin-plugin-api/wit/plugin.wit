@@ -14544,9 +14544,11 @@ interface player {
         get-tab-list-name: func() -> option<text-component>;
         /// Sets the player's custom tab list name.
         set-tab-list-name: func(name: option<text-component>);
-        /// Executes a command as this player, checking permissions and returning true if parsed successfully.
+        /// Dispatches a command with the player's permissions. Returns `false` when
+        /// regional ticking prevents plugins from dispatching commands.
         perform-command: async func(command: string) -> bool;
-        /// Makes the player send a chat message, or executes a command if it begins with '/'.
+        /// Sends chat as this player. Messages starting with '/' are commands and
+        /// are ignored when regional ticking is enabled.
         chat: async func(message: string);
         /// Adds custom chat completions to this player's client.
         add-custom-chat-completions: func(completions: list<string>);
@@ -14652,9 +14654,11 @@ interface player {
         get-freeze-ticks: func() -> s32;
         /// Sends custom server links to the player (displayed in the client Esc pause menu in 1.21+).
         set-server-links: func(links: list<server-link>);
-        /// Teleports the player to a position in a world.
+        /// Requests a teleport. A plugin can cancel the move, and a move across
+        /// regions may run after this callback returns.
         teleport: async func(position: position, yaw: option<f32>, pitch: option<f32>, %world: %world);
-        /// Teleports the player to another world at a specific position.
+        /// Requests a world change. The player may still be in the source world
+        /// when this call returns.
         teleport-world: async func(world-ref: %world, position: position, yaw: option<f32>, pitch: option<f32>);
         /// Forces the player to respawn.
         respawn: async func();
@@ -15231,26 +15235,40 @@ interface recipe {
 // Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
 interface scheduler {
-    /// Schedules a task to be executed once after the specified number of ticks.
+    use common.{block-pos};
+    use %world.{entity};
+    use %world.{%world};
+
+    /// Runs the callback in the region containing `pos`. Load the chunk before
+    /// making this call. The region stays reserved until the callback returns.
+    @since(version = 0.2.1)
+    run-region-task: async func(world-ref: borrow<%world>, pos: block-pos, handler-id: u32) -> result<_, string>;
+
+    /// Acquires all regions covering the horizontal rectangle from `min` to `max`.
+    /// The call fails if a region is missing or a nested request would deadlock.
+    @since(version = 0.2.1)
+    run-area-task: async func(world-ref: borrow<%world>, min: block-pos, max: block-pos, handler-id: u32) -> result<_, string>;
+
+    /// Runs the callback in the entity's current region. If the entity is removed
+    /// or changes regions while the call waits, the callback does not run.
+    @since(version = 0.2.1)
+    run-entity-task: async func(entity-ref: borrow<entity>, handler-id: u32) -> result<_, string>;
+
+    /// A delayed callback starts without access to any region. Use a region task
+    /// inside the callback to read or change blocks or entities.
     ///
-    /// * `handler-id`: The unique ID of the handler to call when the task executes.
-    /// * `delay-ticks`: The number of game ticks to wait before execution (20 ticks = 1 second).
-    ///
-    /// Returns a unique task ID that can be used to cancel the task.
+    /// Runs once after the specified number of server ticks. Pass the returned
+    /// task ID to `cancel-task` to cancel a pending run.
     schedule-delayed-task: func(handler-id: u32, delay-ticks: u64) -> u32;
 
-    /// Schedules a task to be executed repeatedly.
+    /// Runs `handler-id` after `delay-ticks` and every `period-ticks` thereafter.
     ///
-    /// * `handler-id`: The unique ID of the handler to call when the task executes.
-    /// * `delay-ticks`: The number of game ticks to wait before the first execution.
-    /// * `period-ticks`: The number of game ticks between subsequent executions.
-    ///
-    /// Returns a unique task ID that can be used to cancel the task.
+    /// The next run can start while the previous callback is waiting. Pass
+    /// the returned task ID to `cancel-task` to stop future runs.
     schedule-repeating-task: func(handler-id: u32, delay-ticks: u64, period-ticks: u64) -> u32;
 
-    /// Cancels a scheduled task if it hasn't finished yet.
-    ///
-    /// * `task-id`: The ID of the task to cancel.
+    /// Cancels queued runs of `task-id`. The server takes all due tasks off the
+    /// queue together. A callback in that batch can still run after cancellation.
     cancel-task: func(task-id: u32);
 }
 
@@ -15657,6 +15675,8 @@ interface server {
         get-world-by-name: func(name: string) -> option<%world>;
         /// Checks if a world exists by name or dimension.
         has-world: func(name: string) -> bool;
+        /// Dispatches a command as `sender`. The server ignores this request when
+        /// regional ticking is enabled because a command can modify unrelated regions.
         execute-command: async func(command: string, sender: command-sender);
         /// Creates or loads a world by its name and dimension.
         /// If a world with the given name already exists, it will be returned.
@@ -18664,7 +18684,10 @@ interface %world {
         /// Entities that aren't living have no body rotation and return their yaw.
         /// The server does not track it for players, so it is not meaningful for them.
         get-body-yaw: func() -> f32;
+        /// Requests a teleport. A move to another region may run after this callback
+        /// returns. A plugin can cancel the move before the entity changes position.
         teleport: async func(pos: position, world-ref: %world);
+        /// Requests the same move as `teleport`, with a new yaw and pitch.
         teleport-with-rotation: async func(pos: position, yaw: f32, pitch: f32, world-ref: %world);
         set-velocity: func(velocity: position);
         get-velocity: func() -> position;
@@ -18717,10 +18740,15 @@ interface %world {
         get-eye-position: func() -> position;
         get-nearby-entities: func(x: f64, y: f64, z: f64) -> list<entity>;
         get-vehicle: func() -> option<entity>;
+        /// In regional mode, a task changing a mount needs access to both vehicles
+        /// and the affected passengers. Otherwise the host skips the change.
         set-vehicle: async func(vehicle: option<entity>);
         get-passengers: func() -> list<entity>;
+        /// Also requires access to the passenger's current vehicle and any riders
+        /// affected by the mount.
         add-passenger: async func(passenger: entity);
         remove-passenger: async func(passenger: entity);
+        /// In regional mode, the host checks access to every rider before ejecting any.
         eject-passengers: async func();
         get-bounding-box: func() -> bounding-box;
         is-in-water: func() -> bool;
@@ -18807,8 +18835,8 @@ interface %world {
         load-chunk: async func(x: s32, z: s32, generate: bool) -> option<chunk>;
         /// Asynchronously loads or generates the chunk at the specified chunk coordinates.
         get-chunk-at-async: async func(x: s32, z: s32) -> chunk;
-        /// Deletes an unloaded chunk at the specified chunk coordinates from region storage on disk.
-        /// Returns `false` if the chunk is currently loaded or did not exist on disk.
+        /// Deletes an unloaded chunk and its saved entities. Returns `false` if the chunk
+        /// is missing, still in use, or the world shuts down before accepting the request.
         delete-chunk: async func(x: s32, z: s32) -> bool;
         /// Returns whether the chunk at the specified chunk coordinates is marked as force-loaded.
         is-chunk-force-loaded: func(x: s32, z: s32) -> bool;

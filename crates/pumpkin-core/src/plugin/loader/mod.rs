@@ -40,6 +40,11 @@ impl HashedPluginData {
 }
 
 pub trait PluginLoader: Send + Sync {
+    /// This loader checks region access for guest gameplay calls.
+    fn supports_region_ownership(&self) -> bool {
+        false
+    }
+
     /// Load a plugin from the specified path. Only return [`HashedPluginData`] if the
     /// loader can identify the exact bytes it loaded without reopening the path.
     fn load<'a>(&'a self, path: &'a Path) -> PluginLoadFuture<'a>;
