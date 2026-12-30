@@ -1073,6 +1073,7 @@ impl TrackedEntity {
                         .entity
                         .get_player()
                         .map(|target| (EquipmentSlot::MAIN_HAND, target.inventory.held_item()));
+                    let mut sent = ItemStack::EMPTY.clone();
                     // Acquire the viewer before equipment or effects on both platforms.
                     let Some(current_viewer) = lock_if_current() else {
                         return;
@@ -1097,6 +1098,9 @@ impl TrackedEntity {
                             ))
                         {
                             self.enqueue_java_pairing(client, viewer, data, None);
+                            if let Some((_, stack)) = main_hand {
+                                sent = stack;
+                            }
                         }
                     }
                     if let Ok(effects) = living.active_effects.try_lock() {
@@ -1113,9 +1117,7 @@ impl TrackedEntity {
                         }
                     }
                     drop(current_viewer);
-                    if let Some((_, sent)) = main_hand {
-                        self.send_newer_held_item(client, viewer, sent);
-                    }
+                    self.send_newer_held_item(client, viewer, sent);
                 }
                 ClientPlatform::Bedrock(client) => {
                     self.send_bedrock_equipment(viewer, client, living);
@@ -1341,7 +1343,8 @@ impl TrackedEntity {
         );
     }
 
-    /// A change of the held item can be queued before the pairing that still has the `sent` one.
+    /// Sends the held item of a player if it is not the `sent` one -> the equipment can be locked
+    /// during the pairing, and a change can be queued before the older item of the pairing.
     fn send_newer_held_item(
         &self,
         client: &JavaClient,
@@ -2850,8 +2853,21 @@ mod tests {
             .set_held_item(ItemStack::new(1, &Item::IRON_SWORD));
         let target_id = target.entity_id();
         let tracked = TrackedEntity::new(target.clone(), 64, 1, true);
-        tracked.add_pairing(&viewer);
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
+        let equipment = target
+            .living_entity
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        tracked.add_pairing(&viewer);
+        drop(equipment);
+        assert_eq!(
+            sent_main_hand(&viewer, &mut decoder, target_id).await?,
+            [Item::IRON_SWORD.id]
+        );
+
+        tracked.forget_player(&viewer);
+        tracked.add_pairing(&viewer);
         assert_eq!(
             sent_main_hand(&viewer, &mut decoder, target_id).await?,
             [Item::IRON_SWORD.id]
