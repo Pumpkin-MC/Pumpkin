@@ -4,6 +4,7 @@
 //! the block entities present when the region was captured.
 
 mod error;
+mod iter;
 
 pub use error::RegionError;
 
