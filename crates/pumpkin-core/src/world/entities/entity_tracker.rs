@@ -287,9 +287,19 @@ impl PendingActorData {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PositionSync {
+    Current,
+    Deferred,
+    AwaitingWriter,
+    Cancelled,
+}
+
 /// Identifies one pairing. A player can start tracking the same entity again
 /// while packets from an earlier pairing are still waiting to be sent.
 struct TrackingViewer {
+    position_sync: AtomicCell<PositionSync>,
+    position_result: AtomicCell<Option<tokio::sync::oneshot::Receiver<bool>>>,
     bedrock_spawn_queued: AtomicBool,
     forgotten: AtomicBool,
     player: Arc<Player>,
@@ -306,6 +316,7 @@ pub struct TrackedEntity {
     pub update_interval: u32,
     pub track_deltas: bool,
     seen_by: RwLock<FxHashMap<Uuid, Arc<TrackingViewer>>>,
+    deferred_player_moves: AtomicBool,
     retired: AtomicBool,
     /// Bedrock players in `seen_by`.
     bedrock_watchers: AtomicU32,
@@ -352,6 +363,7 @@ impl TrackedEntity {
             update_interval,
             track_deltas,
             seen_by: RwLock::default(),
+            deferred_player_moves: AtomicBool::new(false),
             retired: AtomicBool::new(false),
             bedrock_watchers: AtomicU32::new(0),
             last_section_pos: AtomicCell::new(last_section_pos),
@@ -1730,6 +1742,8 @@ impl TrackedEntity {
             return None;
         };
         let viewer = Arc::new(TrackingViewer {
+            position_sync: AtomicCell::new(PositionSync::Current),
+            position_result: AtomicCell::new(None),
             bedrock_spawn_queued: AtomicBool::new(false),
             forgotten: AtomicBool::new(false),
             player: player.clone(),
@@ -1752,6 +1766,140 @@ impl TrackedEntity {
                 .get(&viewer.player.gameprofile.id)
                 .is_some_and(|current| Arc::ptr_eq(current, viewer)))
         .then_some(seen_by)
+    }
+
+    fn player_position_packet(&self) -> Option<Bytes> {
+        let entity = self.entity.get_entity();
+        let packet = CEntityPositionSync::new(
+            self.entity_id.into(),
+            entity.pos.load(),
+            Vector3::default(),
+            entity.yaw.load(),
+            entity.pitch.load(),
+            entity.head_yaw.load(),
+            entity.on_ground.load(Relaxed),
+        );
+        JavaClient::encode_packet(&packet).ok()
+    }
+
+    /// Once a viewer misses a delta, its next position must be absolute.
+    /// Keep the flag on the pairing so a new spawn starts with a clean baseline.
+    pub(crate) fn send_player_move(
+        &self,
+        world: &World,
+        movement: &impl ClientPacket,
+        head: Option<&CHeadRot>,
+    ) {
+        use crate::plugin::server::packet::PacketSentEvent;
+        const DEFER_AT: usize = 64 * 1024;
+
+        let viewers = self.seen_by.read().unwrap_or_else(PoisonError::into_inner);
+        if viewers.is_empty() {
+            return;
+        }
+        let observed = world
+            .server
+            .upgrade()
+            .is_some_and(|server| server.plugin_manager.has_handlers::<PacketSentEvent>());
+        let body = OnceCell::new();
+        let rotation = OnceCell::new();
+        for viewer in viewers.values() {
+            let Some(client) = viewer.player.client.java() else {
+                continue;
+            };
+            let state = viewer.position_sync.load();
+            if state == PositionSync::Deferred {
+                continue;
+            }
+            if state != PositionSync::Current
+                || (!observed
+                    && client.version.load() == CURRENT_MC_VERSION
+                    && client.pending_bytes.load(Relaxed) >= DEFER_AT)
+            {
+                viewer.position_sync.store(PositionSync::Deferred);
+                self.deferred_player_moves.store(true, Ordering::Release);
+                continue;
+            }
+            if let Some(data) = body.get_or_init(|| JavaClient::encode_packet(movement).ok()) {
+                client.try_enqueue_packet(data.clone());
+            }
+            if let Some(head) = head
+                && let Some(data) = rotation.get_or_init(|| JavaClient::encode_packet(head).ok())
+            {
+                client.try_enqueue_packet(data.clone());
+            }
+        }
+    }
+
+    /// Send the final position even if the player stopped moving while a viewer was behind.
+    pub(crate) fn flush_player_moves(&self, world: &World) {
+        use crate::plugin::server::packet::PacketSentEvent;
+        const RESUME_AT: usize = 16 * 1024;
+        if !self.deferred_player_moves.swap(false, Ordering::Acquire) {
+            return;
+        }
+        let observed = world
+            .server
+            .upgrade()
+            .is_some_and(|server| server.plugin_manager.has_handlers::<PacketSentEvent>());
+        let viewers = self.seen_by.write().unwrap_or_else(PoisonError::into_inner);
+        let snapshot = OnceCell::new();
+        let mut pending = false;
+        for viewer in viewers.values() {
+            use crate::net::java::Enqueued;
+            use tokio::sync::oneshot::error::TryRecvError;
+
+            let state = viewer.position_sync.load();
+            if matches!(state, PositionSync::Current | PositionSync::Cancelled) {
+                continue;
+            }
+            let Some(client) = viewer.player.client.java() else {
+                continue;
+            };
+            if client.is_closed() {
+                continue;
+            }
+            // A plugin can start observing packets while the viewer is behind.
+            // Never base a delta on a correction the writer cancelled.
+            if let Some(mut result) = viewer.position_result.take() {
+                let sent = match result.try_recv() {
+                    Err(TryRecvError::Empty) => {
+                        viewer.position_result.store(Some(result));
+                        pending = true;
+                        continue;
+                    }
+                    outcome => matches!(outcome, Ok(true)),
+                };
+                if state == PositionSync::AwaitingWriter {
+                    viewer.position_sync.store(if sent {
+                        PositionSync::Current
+                    } else {
+                        PositionSync::Cancelled
+                    });
+                    continue;
+                }
+            }
+            if !observed && client.pending_bytes.load(Relaxed) > RESUME_AT {
+                pending = true;
+                continue;
+            }
+            let Some(data) = snapshot.get_or_init(|| self.player_position_packet()) else {
+                pending = true;
+                continue;
+            };
+            match client.try_enqueue_position_sync(data.clone()) {
+                Enqueued::Queued => viewer.position_sync.store(PositionSync::Current),
+                Enqueued::Tracked(result) => {
+                    viewer.position_sync.store(PositionSync::AwaitingWriter);
+                    viewer.position_result.store(Some(result));
+                    pending = true;
+                }
+                Enqueued::Dropped => pending = true,
+            }
+        }
+        if pending {
+            self.deferred_player_moves.store(true, Ordering::Release);
+        }
     }
 
     pub fn send_to_tracking_players<P: ClientPacket + Sync>(&self, packet: &P, _world: &World) {
@@ -2112,6 +2260,7 @@ impl TrackingBatch {
     ) {
         // A fallback may own all of this world after a player has moved to
         // another one. Its velocity and tracker now belong to the destination.
+        let velocity_batch = crate::net::java::PacketBatch::new(players.iter().map(AsRef::as_ref));
         let mut viewers = Vec::with_capacity(players.len());
         for player in players {
             if Self::current_player(world, player) {
@@ -2119,6 +2268,7 @@ impl TrackingBatch {
                 viewers.push(player.clone());
             }
         }
+        drop(velocity_batch);
         let current = |tracked: &Arc<TrackedEntity>| {
             let entity = tracked.entity.get_entity();
             !tracked.retired.load(Relaxed)
@@ -2588,6 +2738,9 @@ impl EntityTracker {
         }
     }
 }
+
+#[cfg(test)]
+mod player_motion_tests;
 
 #[cfg(test)]
 mod tests {

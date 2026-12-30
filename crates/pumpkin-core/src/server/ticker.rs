@@ -12,6 +12,11 @@
 //! stall can leave the server several seconds behind. `apply_overload_skip`
 //! moves the deadline forward by whole tick intervals to limit how much work
 //! the server tries to catch up on.
+//!
+//! Each world receives both the scheduled and actual start of a normal tick.
+//! This lets a region that was busy resume at the configured tick rate even
+//! when the server is running several ticks back to back. A tick sprint runs
+//! without these deadlines.
 
 use crate::{
     plugin::server::{
@@ -79,6 +84,10 @@ impl Ticker {
     }
 
     /// Ticks the server until it stops or a tick fails.
+    ///
+    /// The end-of-tick event reports the time spent in this iteration. A
+    /// regional callback that missed its deadline may still be running when
+    /// the event fires.
     pub fn run(server: &Arc<Server>) {
         // Single monotonic base, the schedule is plain nanosecond arithmetic.
         let base = Instant::now();
@@ -114,6 +123,8 @@ impl Ticker {
                 );
             }
 
+            // Keep this tick's scheduled start for the region clocks before advancing the deadline.
+            let scheduled = base + std::time::Duration::from_nanos(schedule.next_tick_nanos as u64);
             schedule.next_tick_nanos += this_tick_nanos;
 
             manager.tick();
@@ -138,7 +149,13 @@ impl Ticker {
                 if manager.end_sprint_tick_work() {
                     manager.finish_tick_sprint(server);
                 }
-            } else if let Err(error) = server.runtime.block_on(server.tick()) {
+            } else if let Err(error) = server.runtime.block_on(server.tick_at(Some(
+                pumpkin_world::region::RegionTickTime {
+                    scheduled,
+                    now: base + std::time::Duration::from_nanos(tick_start_nanos as u64),
+                    interval: std::time::Duration::from_nanos(this_tick_nanos as u64),
+                },
+            ))) {
                 warn!("Server tick failed: {error}");
                 server.stop_token.cancel();
                 break 'ticker;

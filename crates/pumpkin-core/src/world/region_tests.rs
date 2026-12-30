@@ -715,6 +715,48 @@ async fn player_chunk_completion_retries_after_region_merge()
 }
 
 #[tokio::test]
+async fn player_chunk_delivery_keeps_its_result_when_the_region_merges()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support::{java_sound_recipient, regional_server};
+    use pumpkin_util::math::vector2::Vector2;
+    use std::time::Duration;
+
+    let folder = tempfile::tempdir()?;
+    let server = regional_server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let (player, _peer) = java_sound_recipient(&server, &world, "Delivery")?;
+    player.get_entity().set_pos(Vector3::new(8.0, 64.0, 8.0));
+    let origin = Vector2::new(0, 0);
+    load_player_regions(&world, &[origin, Vector2::new(64, 0)]).await?;
+
+    let limit = Duration::from_secs(5);
+    let (started, entered) = tokio::sync::oneshot::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let mut delivery = std::pin::pin!(world.run_player_chunk_job(
+        player.clone(),
+        super::region::PlayerChunks::Delivery(vec![origin]),
+        move |_, selected| {
+            assert!(started.send(()).is_ok());
+            assert!(resume.recv_timeout(limit).is_ok());
+            selected.entity_id()
+        },
+    ));
+    assert!(futures::poll!(&mut delivery).is_pending());
+    tokio::time::timeout(limit, entered).await??;
+    let bridge = [Vector2::new(32, 0)];
+    let mut merge = std::pin::pin!(load_player_regions(&world, &bridge));
+    assert!(futures::poll!(&mut merge).is_pending());
+    release.send(())?;
+    tokio::time::timeout(limit, merge).await??;
+    assert_eq!(
+        tokio::time::timeout(limit, delivery).await??,
+        Some(player.entity_id())
+    );
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn chunk_ticks_finish_ready_regions_before_waiting_for_a_busy_region()
 -> Result<(), Box<dyn std::error::Error>> {
     use pumpkin_scheduler::{CpuExecutor, CpuWorkClass, RegionContext};
@@ -800,6 +842,112 @@ async fn load_player_regions(
         .level
         .maintain_regions_for(chunks.iter().copied())
         .await
+}
+
+#[tokio::test]
+async fn region_merges_preserve_results_from_running_tick_groups()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::region::RegionAccessError;
+    use pumpkin_scheduler::SchedulerError;
+    use pumpkin_util::math::vector2::Vector2;
+    use std::time::Duration;
+
+    let limit = Duration::from_secs(5);
+    for (count, fail) in [(1, false), (2, false), (2, true)] {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        load_player_regions(&world, &[Vector2::new(0, 0), Vector2::new(64, 0)]).await?;
+        let mut routes = world.regions().routes();
+        assert_eq!(routes.len(), 2);
+        routes.truncate(count);
+        let owner = world.regions().owner(routes[0])?;
+        let (started, mut entered) = tokio::sync::mpsc::unbounded_channel();
+        let (release, resume) = crossbeam::channel::bounded(1);
+        let items = vec![(routes.clone(), 1), (routes, 2)];
+        let mut ticks = std::pin::pin!(world.run_region_groups(items, move |_, _, mut turns| {
+            assert_eq!(turns.remove(0), 1);
+            assert!(started.send(()).is_ok());
+            assert!(resume.recv_timeout(limit).is_ok());
+            if fail {
+                return Err(SchedulerError::Stopped);
+            }
+            Ok(turns)
+        }));
+        assert!(futures::poll!(&mut ticks).is_pending());
+        assert_eq!(tokio::time::timeout(limit, entered.recv()).await?, Some(()));
+
+        // Publishing the merged region must wait for the worker to finish.
+        let bridge = [Vector2::new(32, 0)];
+        let mut merge = std::pin::pin!(load_player_regions(&world, &bridge));
+        assert!(futures::poll!(&mut merge).is_pending());
+        assert!(!owner.is_active());
+        assert!(futures::poll!(&mut ticks).is_pending());
+        release.send(())?;
+        let result = tokio::time::timeout(limit, ticks).await?;
+        if fail {
+            assert!(matches!(
+                result,
+                Err(RegionAccessError::Scheduler(SchedulerError::Stopped))
+            ));
+        } else {
+            assert_eq!(result?, [2]);
+        }
+        tokio::time::timeout(limit, merge).await??;
+        assert_eq!(world.regions().routes().len(), 1);
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn player_steps_retry_only_when_the_selected_region_retires()
+-> Result<(), Box<dyn std::error::Error>> {
+    use pumpkin_scheduler::SchedulerError;
+    use pumpkin_util::math::vector2::Vector2;
+
+    let folder = tempfile::tempdir()?;
+    let world = world(&folder);
+    load_player_regions(&world, &[Vector2::new(0, 0), Vector2::new(64, 0)]).await?;
+    let route = world.regions().routes()[0];
+    let owner = world.regions().owner(route)?;
+    let held = owner.begin(route).await?;
+    let context = held.context();
+    let attempt = || world.try_player_step(&context, route, || ());
+    assert_eq!(attempt()?, Some(()));
+    owner.stop();
+    assert!(matches!(attempt(), Err(SchedulerError::Stopped)));
+    load_player_regions(&world, &[Vector2::new(32, 0)]).await?;
+    assert_eq!(attempt()?, None);
+    world.regions().close();
+    assert!(matches!(attempt(), Err(SchedulerError::Stopped)));
+    drop(held);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn closing_a_world_stops_tick_groups_waiting_for_admission()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::region::RegionAccessError;
+    use pumpkin_scheduler::SchedulerError;
+    use pumpkin_util::math::vector2::Vector2;
+
+    let folder = tempfile::tempdir()?;
+    let world = world(&folder);
+    load_player_regions(&world, &[Vector2::new(0, 0)]).await?;
+    let route = world.regions().routes()[0];
+    let held = world.regions().owner(route)?.begin(route).await?;
+    let mut ticks =
+        std::pin::pin!(world.run_region_groups(vec![(vec![route], ())], |_, _, turns| Ok(turns)));
+    assert!(futures::poll!(&mut ticks).is_pending());
+    world.regions().close();
+    assert!(matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), ticks).await?,
+        Err(RegionAccessError::Scheduler(SchedulerError::Stopped))
+    ));
+    drop(held);
+    world.level.shutdown().await;
+    Ok(())
 }
 
 #[tokio::test]
