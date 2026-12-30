@@ -1332,6 +1332,34 @@ impl World {
                         });
                         serial_players.sort_unstable_by_key(|&(idx, _)| idx);
                     }
+                    // Pull read-only players within 3 chunks of any local writer into
+                    // `local_write_players` (sorted by original index) so writers always run
+                    // before nearby readers in world order.
+                    if !local_write_players.is_empty() && !read_only_players.is_empty() {
+                        let writer_chunks: rustc_hash::FxHashSet<(i32, i32)> = local_write_players
+                            .iter()
+                            .map(|&(_, player)| {
+                                let c = player.get_entity().chunk_pos.load();
+                                (c.x, c.y)
+                            })
+                            .collect();
+                        let before = local_write_players.len();
+                        read_only_players.retain(|&(idx, player)| {
+                            let c = player.get_entity().chunk_pos.load();
+                            let near_writer = (-3..=3).any(|dx| {
+                                (-3..=3).any(|dz| writer_chunks.contains(&(c.x + dx, c.y + dz)))
+                            });
+                            if near_writer {
+                                local_write_players.push((idx, player));
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        if local_write_players.len() != before {
+                            local_write_players.sort_unstable_by_key(|&(idx, _)| idx);
+                        }
+                    }
                     if !read_only_players.is_empty() {
                         read_only_players
                             .par_iter()
