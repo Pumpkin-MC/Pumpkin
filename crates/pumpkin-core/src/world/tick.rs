@@ -545,16 +545,13 @@ impl World {
                 && !entity_islands::plugins_observe_entity_ticks(&server.plugin_manager)
         });
         ticks.reap(independent.is_none()).await?;
-        if independent.is_some() {
-            self.try_maintain_regions()?;
-        } else {
-            self.maintain_regions().await?;
-        }
         let mut deferred = if let Some(time) = independent {
+            self.try_maintain_regions()?;
             self.regions()
                 .begin_tick_except(time, &ticks.running(self))
                 .await
         } else {
+            self.maintain_regions().await?;
             DeferredRegions::default()
         };
         ticks.defer_pending_players(&mut deferred);
