@@ -1206,23 +1206,24 @@ impl World {
                         if !Arc::ptr_eq(&player.world(), &world) {
                             continue;
                         }
-                        let active_world_item_use = player
+                        let item_use_time = player
                             .living_entity
                             .item_use_time
-                            .load(std::sync::atomic::Ordering::Relaxed)
-                            > 0
-                            && player
-                                .living_entity
-                                .item_in_use
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .as_ref()
-                                .is_some_and(|stack| {
-                                    stack.item == &pumpkin_data::item::Item::BRUSH
-                                        || stack
-                                            .get_data_component::<pumpkin_data::data_component_impl::KineticWeaponImpl>()
-                                            .is_some()
-                                });
+                            .load(std::sync::atomic::Ordering::Relaxed);
+                        let active_world_item_use = item_use_time == 1
+                            || (item_use_time > 0
+                                && player
+                                    .living_entity
+                                    .item_in_use
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .as_ref()
+                                    .is_some_and(|stack| {
+                                        stack.item == &pumpkin_data::item::Item::BRUSH
+                                            || stack
+                                                .get_data_component::<pumpkin_data::data_component_impl::KineticWeaponImpl>()
+                                                .is_some()
+                                    }));
                         let has_world_effect = {
                             let effects = player
                                 .living_entity

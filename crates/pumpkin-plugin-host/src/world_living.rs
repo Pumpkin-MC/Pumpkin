@@ -288,9 +288,9 @@ impl LivingEntityHandle {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let slots_to_clear: Vec<(InternalEquipmentSlot, pumpkin_data::item_stack::ItemStack)> =
                 equipment
-                    .equipment
-                    .drain()
-                    .map(|(slot, _)| (slot, pumpkin_data::item_stack::ItemStack::EMPTY.clone()))
+                    .take_all()
+                    .into_keys()
+                    .map(|slot| (slot, pumpkin_data::item_stack::ItemStack::EMPTY.clone()))
                     .collect();
             drop(equipment);
 
