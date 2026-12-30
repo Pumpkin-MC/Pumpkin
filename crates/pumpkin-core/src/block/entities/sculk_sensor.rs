@@ -303,8 +303,7 @@ mod tests {
     async fn sculk_sensor_distinguishes_manual_and_automatic_activation()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::block::{BlockHitResult, blocks::redstone::lever::LeverBlock};
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         load_chunks(&world);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "LeverSource")?;
@@ -334,15 +333,13 @@ mod tests {
             take_candidate(&sensor),
             Some((GameEvent::BlockDeactivate, None))
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sculk_sensor_hears_only_first_viewer_and_last_viewer()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         load_chunks(&world);
         let (first, _peer1) = test_support::java_sound_recipient(&server, &world, "FirstViewer")?;
@@ -393,7 +390,6 @@ mod tests {
         take_candidate(&sensor);
         first.close_handled_screen();
         assert_eq!(take_candidate(&sensor), None);
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -401,8 +397,7 @@ mod tests {
     async fn sculk_sensor_tracks_consumption_damage_and_riding_sources()
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_data::{item::Item, item_stack::ItemStack};
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         load_chunks(&world);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "SourcePlayer")?;
@@ -452,7 +447,6 @@ mod tests {
             take_candidate(&sensor),
             Some((GameEvent::EntityDismount, source))
         );
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -461,8 +455,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_data::{data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack};
         use pumpkin_inventory::Inventory;
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         load_chunks(&world);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "ArmorSource")?;
@@ -488,7 +481,6 @@ mod tests {
         player.inventory.set_stack(slot, ItemStack::EMPTY.clone());
         player.tick(&server);
         assert_eq!(take_candidate(&sensor), Some((GameEvent::Unequip, source)));
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -526,8 +518,7 @@ mod tests {
     async fn sculk_sensor_relays_thrown_item_landing_through_amethyst()
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_data::{item::Item, item_stack::ItemStack};
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         load_chunks(&world);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "SensorDrop")?;
@@ -579,7 +570,6 @@ mod tests {
             world.tick(&server).await?;
         }
         assert!(shrieking());
-        world.level.shutdown().await;
         Ok(())
     }
 

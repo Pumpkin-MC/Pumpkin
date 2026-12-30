@@ -146,6 +146,16 @@ impl TestServer {
         Self::start(test_support::server).expect("test server")
     }
 
+    pub fn regional() -> Self {
+        Self::start(test_support::regional_server).expect("regional test server")
+    }
+
+    pub fn create_world(&self, name: String, dimension: Dimension) -> Arc<World> {
+        // Keep chunk I/O alive while the test thread waits for fixture cleanup.
+        let _runtime = self.runtime.enter();
+        self.0.create_world(name, dimension)
+    }
+
     pub fn start(
         create: impl AsyncFnOnce(&TempDir) -> Result<Arc<Server>, WorldInfoError> + Send + 'static,
     ) -> Result<Self, WorldInfoError> {
@@ -195,12 +205,11 @@ impl TestServer {
         // on this worker until even slow server tasks finish publishing worlds.
         server.await_tasks().await;
         server.close_world_creation();
-        server
-            .worlds
-            .load()
-            .iter()
-            .map(|world| world.level.clone())
-            .collect()
+        // Unload records pending generation before removing the world. Read in
+        // reverse order so a concurrent unload cannot escape both collections.
+        let worlds = server.worlds.load_full();
+        cleanup.include_unloaded(&server.unloaded_levels);
+        worlds.iter().map(|world| world.level.clone()).collect()
     }
 }
 
@@ -286,6 +295,11 @@ async fn failed_setup_closes_prepared_levels_before_removing_the_directory() {
 
 #[tokio::test]
 async fn server_drains_queued_generation_before_removing_the_world() {
+    check_generation_drain(false).await;
+    check_generation_drain(true).await;
+}
+
+async fn check_generation_drain(unload: bool) {
     use crossbeam::channel;
     use pumpkin_util::math::vector2::Vector2;
     use pumpkin_world::{
@@ -342,7 +356,12 @@ async fn server_drains_queued_generation_before_removing_the_world() {
             TestServer::close,
         )
         .unwrap();
-        let world = owner.get_loaded_world(&Dimension::OVERWORLD).unwrap();
+        let owner = TestServer(owner);
+        let world = if unload {
+            owner.create_world("arena".into(), Dimension::OVERWORLD)
+        } else {
+            owner.get_loaded_world(&Dimension::OVERWORLD).unwrap()
+        };
         let level = &world.level;
         let directory = level.level_folder.root_folder.clone();
         let generator = Arc::new(WorldGenerator::Custom(Arc::new(GatedGenerator {
@@ -362,6 +381,10 @@ async fn server_drains_queued_generation_before_removing_the_world() {
             .recv_timeout(Duration::from_secs(10))
             .expect("generation job queued");
 
+        if unload {
+            owner.runtime.block_on(owner.unload_world("arena")).unwrap();
+            assert!(owner.get_world_by_name("arena").is_none());
+        }
         started
             .send((directory, level.chunk_system_tasks.clone()))
             .unwrap();

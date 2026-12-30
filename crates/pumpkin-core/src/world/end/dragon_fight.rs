@@ -1917,10 +1917,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dragon_fight_busy_unload_keeps_world_open() -> Result<(), Box<dyn std::error::Error>> {
         let server = TestServer::new();
-        let world = {
-            let _runtime = server.runtime.enter();
-            server.create_world("arena".into(), pumpkin_data::dimension::Dimension::THE_END)
-        };
+        let world =
+            server.create_world("arena".into(), pumpkin_data::dimension::Dimension::THE_END);
         let mutex = world.dragon_fight.as_ref().ok_or("missing fight")?;
         let update = ArenaUpdate::begin(
             mutex,

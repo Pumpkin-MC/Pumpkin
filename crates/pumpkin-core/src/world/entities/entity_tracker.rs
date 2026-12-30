@@ -2779,10 +2779,9 @@ mod tests {
     #[tokio::test]
     async fn a_deferred_viewer_loses_sight_of_a_moving_entity()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::{Entity, ai::test_support, passive::cow::CowEntity};
+        use crate::entity::{Entity, passive::cow::CowEntity};
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = java_sound_recipient(&server, &world, "Viewer")?;
         player.get_entity().set_pos(Vector3::new(8., 64., 8.));
@@ -2816,17 +2815,15 @@ mod tests {
         assert!(pending.is_empty());
         assert!(!tracked.is_seen_by(&player.gameprofile.id));
         assert!(player.get_entity().velocity_dirty.load(Relaxed));
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn an_unwatched_arrival_pairs_with_a_stationary_viewer_in_another_batch()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::{Entity, ai::test_support, passive::cow::CowEntity};
+        use crate::entity::{Entity, passive::cow::CowEntity};
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = java_sound_recipient(&server, &world, "Destination")?;
         let destination = Vector2::new(0, 0);
@@ -2876,18 +2873,16 @@ mod tests {
             .await?;
         assert!(tracked.is_seen_by(&player.gameprofile.id));
         assert!(player.get_entity().velocity_dirty.load(Relaxed));
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn tracking_retries_only_busy_regions_and_drops_removed_entities()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::{Entity, ai::test_support, passive::cow::CowEntity};
+        use crate::entity::{Entity, passive::cow::CowEntity};
         use pumpkin_world::chunk::ChunkData;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let chunks = [Vector2::new(0, 0), Vector2::new(256, 0)];
         let cows = chunks.map(|chunk| {
@@ -2936,7 +2931,6 @@ mod tests {
         );
         assert_eq!(tracked[0].tick_count.load(Relaxed), 2);
         assert_eq!(tracked[1].tick_count.load(Relaxed), 1);
-        server.shutdown().await;
         Ok(())
     }
 

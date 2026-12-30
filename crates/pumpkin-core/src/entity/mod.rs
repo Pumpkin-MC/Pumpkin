@@ -8590,14 +8590,14 @@ mod cross_dimension_teleport_tests {
     use super::{Entity, RemovalReason};
     use crate::entity::r#type::from_type;
     use crate::plugin::api::events::player::player_teleport::TeleportCause;
-    use crate::test_support::TestWorld;
+    use crate::test_support::{TestServer, TestWorld};
     use crate::world::portal::TeleportTransition;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn teleport_during_end_platform_construction_supersedes_the_crossing() -> TestResult {
-        use crate::entity::{EntityBase, ai::test_support};
+        use crate::entity::EntityBase;
         use crate::plugin::{
             BoxFuture, EventPriority, EventRwHandler, block::block_break::BlockBreakEvent,
         };
@@ -8627,8 +8627,7 @@ mod cross_dimension_teleport_tests {
             }
         }
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let end = server.create_world("end".into(), Dimension::THE_END);
         let spawn = BlockPos::new(100, 50, 0);
@@ -8666,7 +8665,6 @@ mod cross_dimension_teleport_tests {
         assert_eq!(cow.get_entity().pos.load(), target);
         assert!(source.get_entity_by_uuid(id).is_some());
         assert!(end.get_entity_by_uuid(id).is_none());
-        server.shutdown().await;
         Ok(())
     }
 

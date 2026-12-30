@@ -694,7 +694,7 @@ impl EntityIndex {
 mod tests {
     use super::*;
     use crate::entity::{Entity, interaction::InteractionEntity, passive::cow::CowEntity};
-    use crate::test_support::TestWorld;
+    use crate::test_support::{TestServer, TestWorld};
     use pumpkin_data::entity::EntityType;
 
     fn ids(world: &crate::world::World, area: &BoundingBox) -> Vec<i32> {
@@ -712,8 +712,7 @@ mod tests {
         use pumpkin_data::dimension::Dimension;
         use pumpkin_util::GameMode;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let mut players = Vec::new();
         for i in 0..MIN_PLAYERS_TO_SORT {
@@ -744,7 +743,6 @@ mod tests {
         second.get_entity().set_pos(Vector3::new(0.0, 64.0, -4.5));
         first.gamemode.store(GameMode::Spectator);
         assert_eq!(world.nearest_player_distance_sq(center), Some(0.25));
-        server.shutdown().await;
         Ok(())
     }
 
@@ -754,8 +752,7 @@ mod tests {
         use crate::entity::ai::test_support;
         use pumpkin_data::dimension::Dimension;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let area = BoundingBox::new(Vector3::new(0.0, 63.0, 0.0), Vector3::new(2.0, 66.0, 2.0));
         assert!(world.get_players_at_box(&area).is_empty());
@@ -768,7 +765,6 @@ mod tests {
         assert!(world.get_all_at_box(&area).is_empty());
         assert!(Arc::ptr_eq(&matches.next().unwrap(), &player));
         assert!(matches.next().is_none());
-        server.shutdown().await;
         Ok(())
     }
 

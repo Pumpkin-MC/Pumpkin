@@ -328,10 +328,8 @@ mod tests {
 
         let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let other_world = {
-            let _runtime = server.runtime.enter();
-            server.create_world("target-transfer".into(), Dimension::THE_NETHER.clone())
-        };
+        let other_world =
+            server.create_world("target-transfer".into(), Dimension::THE_NETHER.clone());
         let creaking = add_linked_creaking(&world);
         let cow = CowEntity::new(Entity::new(
             world.clone(),

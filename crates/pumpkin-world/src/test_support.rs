@@ -7,17 +7,20 @@ use std::marker::PhantomData;
 use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::rc::Rc;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::{level::Level, world_info::WorldInfoError};
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 #[cfg(test)]
+use pumpkin_config::world::LevelConfig;
+#[cfg(test)]
 use pumpkin_data::dimension::Dimension;
 use tempfile::TempDir;
 use tokio::runtime::Builder;
 use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
 
 // A constructor can fail before publishing its worlds. Only levels opened directly
 // by the setup future belong here. Spawned tasks do not inherit this scope.
@@ -163,12 +166,14 @@ impl<T: Send + Sync + 'static> Fixture<T> {
                                     (result, SETUP_LEVELS.with(RefCell::take))
                                 })
                                 .await;
+                            let mut shutdown = Shutdown::default();
                             let (resource, levels) = match created {
                                 Ok(Ok(resource)) => {
                                     drop(partial);
                                     let _ = ready.send(Ok(resource.clone()));
                                     let _ = stopped.await;
-                                    let levels = close(&resource, &Cleanup(&events)).await;
+                                    let levels =
+                                        close(&resource, &Cleanup(&events, &shutdown)).await;
                                     (Some(resource), levels)
                                 }
                                 Ok(Err(error)) => {
@@ -181,7 +186,7 @@ impl<T: Send + Sync + 'static> Fixture<T> {
                                     (None, partial)
                                 }
                             };
-                            let mut shutdown = close_levels(levels, &events).await;
+                            close_levels(levels, &events, &shutdown).await;
                             let expired =
                                 tokio::time::timeout(GENERATION_GRACE, shutdown.drain(&events))
                                     .await
@@ -246,8 +251,7 @@ impl Shutdown {
 }
 
 // Request shutdown in every dimension before waiting for generation.
-async fn close_levels(levels: Vec<Arc<Level>>, events: &mpsc::Sender<Notice>) -> Shutdown {
-    let shutdown = Shutdown::default();
+async fn close_levels(levels: Vec<Arc<Level>>, events: &mpsc::Sender<Notice>, shutdown: &Shutdown) {
     let mut stops = FuturesUnordered::new();
     for level in &levels {
         stops.push(AssertUnwindSafe(level.shutdown()).catch_unwind());
@@ -265,12 +269,37 @@ async fn close_levels(levels: Vec<Arc<Level>>, events: &mpsc::Sender<Notice>) ->
     while let Some(result) = stops.next().await {
         report(events, result);
     }
-    shutdown
 }
 
-pub struct Cleanup<'a>(&'a mpsc::Sender<Notice>);
+/// Storage can close while a generator callback still uses the fixture directory.
+/// Keep only the completion signal so unload can release the world and level.
+#[derive(Default)]
+pub struct UnloadedLevels(Mutex<Vec<CancellationToken>>);
+
+impl UnloadedLevels {
+    pub fn track(&self, level: &Level) {
+        if !level.generation_stopped.is_cancelled() {
+            self.0
+                .lock()
+                .expect("unloaded levels")
+                .push(level.generation_stopped.clone());
+        }
+    }
+}
+
+pub struct Cleanup<'a>(&'a mpsc::Sender<Notice>, &'a Shutdown);
 
 impl Cleanup<'_> {
+    pub fn include_unloaded(&self, levels: &UnloadedLevels) {
+        for stopped in levels.0.lock().expect("unloaded levels").drain(..) {
+            self.1.pending.push(
+                AssertUnwindSafe(stopped.cancelled_owned())
+                    .catch_unwind()
+                    .boxed(),
+            );
+        }
+    }
+
     /// Report a panic to the test without skipping subsequent shutdown steps.
     pub fn run(&self, step: impl FnOnce()) {
         report(self.0, std::panic::catch_unwind(AssertUnwindSafe(step)));
@@ -291,12 +320,33 @@ impl TestLevel {
     }
 
     pub(crate) fn in_dimension(directory: Arc<TempDir>, seed: i64, dimension: Dimension) -> Self {
+        Self::configured(directory, seed, dimension, LevelConfig::default())
+    }
+
+    pub(crate) fn regional(enabled: bool) -> Self {
+        Self::configured(
+            Arc::new(tempfile::tempdir().expect("test directory")),
+            0,
+            Dimension::OVERWORLD,
+            LevelConfig {
+                region_tick_scheduler: enabled,
+                ..LevelConfig::default()
+            },
+        )
+    }
+
+    fn configured(
+        directory: Arc<TempDir>,
+        seed: i64,
+        dimension: Dimension,
+        config: LevelConfig,
+    ) -> Self {
         Self::open(
             Builder::new_current_thread(),
             directory,
             async move |root| {
                 Ok(Level::from_root_folder(
-                    &pumpkin_config::world::LevelConfig::default(),
+                    &config,
                     root.path().to_path_buf(),
                     seed,
                     dimension,

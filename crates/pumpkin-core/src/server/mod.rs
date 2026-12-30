@@ -183,6 +183,8 @@ pub struct Server {
     pub worlds: ArcSwap<Vec<Arc<World>>>,
     /// Held from the loaded-world check until the new world is published.
     world_creation_closed: std::sync::Mutex<bool>,
+    #[cfg(test)]
+    pub(crate) unloaded_levels: pumpkin_world::test_support::UnloadedLevels,
     metadata_save: std::sync::Mutex<()>,
     /// All the dimensions that exist on the server.
     pub dimensions: Vec<Dimension>,
@@ -472,6 +474,8 @@ impl Server {
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
             worlds: ArcSwap::from_pointee(vec![]),
             world_creation_closed: std::sync::Mutex::new(false),
+            #[cfg(test)]
+            unloaded_levels: pumpkin_world::test_support::UnloadedLevels::default(),
             metadata_save: std::sync::Mutex::default(),
             dimensions,
             command_dispatcher,
@@ -1112,6 +1116,8 @@ impl Server {
         // Break the Level-to-World reference after the last unload callback.
         world_to_unload.level.world_portal.store(Arc::new(None));
 
+        #[cfg(test)]
+        self.unloaded_levels.track(&world_to_unload.level);
         self.worlds.rcu(|w_list| {
             let mut new_list = (**w_list).clone();
             new_list.retain(|w| !Arc::ptr_eq(w, &world_to_unload));
@@ -2543,15 +2549,13 @@ mod worldgen_tests {
         use crate::world::region::RegionAccessError;
         use pumpkin_scheduler::SchedulerError;
 
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = crate::test_support::TestWorld::new();
         super::Server::check_world_turn(
             &world,
             Err(RegionAccessError::Unavailable { x: 1, z: 2 }),
         )?;
         let failure = SchedulerError::Backend("worker panicked".into());
         assert!(super::Server::check_world_turn(&world, Err(failure.into())).is_err());
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -3032,10 +3036,7 @@ mod tests {
             );
 
         for retain_world in [false, true] {
-            let world = {
-                let _runtime = server.runtime.enter();
-                server.create_world("arena".to_owned(), Dimension::OVERWORLD)
-            };
+            let world = server.create_world("arena".to_owned(), Dimension::OVERWORLD);
             let root = world.level.level_folder.root_folder.clone();
             let chunk = ChunkData::empty_sync(pos.x, pos.y);
             chunk.mark_dirty(true);

@@ -992,13 +992,13 @@ mod tests {
             .plugin_manager
             .register_blocking(cancel_place.clone(), EventPriority::Normal, None);
 
-        let switch_world = Arc::new(SwitchWorld(AtomicBool::new(false), {
-            let _runtime = server.runtime.enter();
+        let switch_world = Arc::new(SwitchWorld(
+            AtomicBool::new(false),
             server.create_world(
                 "other-world".into(),
                 pumpkin_data::dimension::Dimension::THE_NETHER.clone(),
-            )
-        }));
+            ),
+        ));
         server
             .plugin_manager
             .register_blocking(switch_world.clone(), EventPriority::Normal, None);

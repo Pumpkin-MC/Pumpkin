@@ -668,14 +668,7 @@ mod generator_changes {
 
     #[tokio::test(flavor = "current_thread")]
     async fn foreign_generator_updates_reject_a_stored_current_thread_runtime() {
-        let folder = tempfile::tempdir().unwrap();
-        let level = Level::from_root_folder(
-            &pumpkin_config::world::LevelConfig::default(),
-            folder.path().to_path_buf(),
-            1,
-            Dimension::OVERWORLD,
-        )
-        .unwrap();
+        let level = crate::test_support::TestLevel::overworld(1);
         let foreign = level.clone();
         let (tx, rx) = oneshot::channel();
         std::thread::spawn(move || {
@@ -686,7 +679,6 @@ mod generator_changes {
             let _ = tx.send((sync, asynchronous));
         });
         let (sync, asynchronous) = rx.await.unwrap();
-        level.shutdown().await;
         assert!(sync.unwrap_err().contains("multithreaded world runtime"));
         assert!(
             asynchronous

@@ -11721,8 +11721,7 @@ mod tests {
         use pumpkin_util::math::vector2::Vector2;
         use pumpkin_world::chunk::ChunkData;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Awaiting")?;
         let position = Vector2::new(0, 0);
@@ -11788,7 +11787,6 @@ mod tests {
         }
         drop(held);
         tokio::time::timeout(Duration::from_secs(5), pairing).await?;
-        server.shutdown().await;
         Ok(())
     }
 
@@ -11800,8 +11798,7 @@ mod tests {
         use pumpkin_util::math::vector2::Vector2;
         use pumpkin_world::chunk::ChunkData;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let destination = server.create_world("joining".into(), Dimension::OVERWORLD);
         let chunk = Vector2::new(0, 0);
@@ -11831,7 +11828,6 @@ mod tests {
                 );
             }
         }
-        server.shutdown().await;
         Ok(())
     }
 
@@ -11843,8 +11839,7 @@ mod tests {
         use pumpkin_util::math::vector2::Vector2;
         use pumpkin_world::chunk::ChunkData;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let destination = server.create_world("superseded".into(), Dimension::OVERWORLD);
         let chunk = Vector2::new(0, 0);
@@ -11896,7 +11891,6 @@ mod tests {
         assert_eq!(player.get_entity().teleport_revision(), current);
         assert_eq!(player.position(), local);
         assert!(Arc::ptr_eq(&player.world(), &source));
-        server.shutdown().await;
         Ok(())
     }
 
@@ -11908,8 +11902,7 @@ mod tests {
         use pumpkin_util::math::vector2::Vector2;
         use pumpkin_world::chunk::ChunkData;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let destination = server.create_world("visit".into(), Dimension::OVERWORLD);
         let pos = Vector2::new(0, 0);
@@ -11946,7 +11939,6 @@ mod tests {
                 .await
         );
         assert!(Arc::ptr_eq(&player.world(), &source));
-        server.shutdown().await;
         Ok(())
     }
 

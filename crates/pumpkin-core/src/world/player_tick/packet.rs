@@ -175,8 +175,7 @@ mod tests {
     #[tokio::test]
     async fn a_loaded_packet_target_waits_for_publication() -> Result<(), Box<dyn std::error::Error>>
     {
-        let folder = tempfile::tempdir()?;
-        let world = test_support::world(&folder);
+        let world = crate::test_support::TestWorld::new();
         let source = Vector2::new(0, 0);
         world
             .level
@@ -196,7 +195,6 @@ mod tests {
         assert!(!regions.block(target));
         assert_eq!(regions.unpublished_chunk, Some(chunk));
         drop(session);
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -211,7 +209,7 @@ mod tests {
         use pumpkin_data::dimension::Dimension;
         use std::sync::atomic::Ordering::Relaxed;
 
-        let server = TestServer::start(test_support::regional_server)?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Attacker")?;
         player.set_client_loaded(true);
@@ -273,8 +271,7 @@ mod tests {
     #[tokio::test]
     async fn a_dragon_part_keeps_its_identity_across_an_interaction_retry()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = test_support::world(&folder);
+        let world = crate::test_support::TestWorld::new();
         let dragon = EnderDragonEntity::new(Entity::new(
             world.clone(),
             Vector3::new(4096.0, 64.0, 0.0),
@@ -318,7 +315,6 @@ mod tests {
             .ok_or("rejected dragon part")?;
         assert!(Arc::ptr_eq(&part, &accepted));
         drop(session);
-        world.level.shutdown().await;
         Ok(())
     }
 }

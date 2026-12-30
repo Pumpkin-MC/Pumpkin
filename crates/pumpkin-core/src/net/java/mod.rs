@@ -1774,8 +1774,7 @@ mod tests {
     #[tokio::test]
     async fn flushing_stays_suspended_until_both_world_ticks_finish()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = java_sound_recipient(&server, &world, "FlushTest")?;
         let client = player.client.java().ok_or("Expected Java client")?;
@@ -1785,15 +1784,13 @@ mod tests {
         assert_eq!(client.tick_packets.flush_holds.load(Ordering::Acquire), 1);
         client.resume_flushing();
         assert_eq!(client.tick_packets.flush_holds.load(Ordering::Acquire), 0);
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn late_region_packets_flush_when_the_last_region_finishes()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, mut peer) = java_sound_recipient(&server, &world, "RegionBatch")?;
         let client = player.client.java().ok_or("Expected Java client")?;
@@ -1814,7 +1811,6 @@ mod tests {
         let after = timeout(deadline, reader.get_raw_packet()).await??;
         assert_eq!(after.payload.as_ref(), &[2]);
         assert_eq!(client.pending_bytes.load(Ordering::Acquire), 0);
-        server.shutdown().await;
         Ok(())
     }
 

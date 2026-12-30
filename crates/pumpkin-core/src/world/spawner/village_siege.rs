@@ -243,7 +243,7 @@ fn find_random_spawn_pos(world: &Arc<World>, pos: BlockPos) -> Option<Vector3<f6
 #[cfg(test)]
 mod tests {
     use super::SiegeState;
-    use crate::entity::ai::test_support;
+    use crate::test_support::TestServer;
     use crate::world::TickingChunks;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_util::Difficulty;
@@ -259,8 +259,7 @@ mod tests {
     #[tokio::test]
     async fn a_deferred_tick_keeps_its_wave_if_an_earlier_roll_starts_a_siege()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         world.set_time_of_day(16500)?;
         let step = super::VillageSiege::deferred_tick(&world, true);
@@ -268,15 +267,13 @@ mod tests {
         set_up_wave(&world, 2);
         world.village_siege.run_tick(&world, true, step);
         assert_eq!(world.village_siege.siege.lock().unwrap().next_spawn_time, 1);
-        server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn a_completed_siege_resets_before_the_next_wave()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let siege = &world.village_siege;
         for (time, spawn_monsters) in [(6000, true), (16500, false)] {
@@ -298,7 +295,6 @@ mod tests {
                 .await?;
             assert!(!siege.siege.lock().unwrap().is_set_up);
         }
-        server.shutdown().await;
         Ok(())
     }
 
@@ -309,8 +305,7 @@ mod tests {
         use pumpkin_world::chunk::ChunkData;
         use std::sync::atomic::Ordering::Relaxed;
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::regional_server(&folder).await?;
+        let server = TestServer::regional();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = Vector2::new(8, 8);
         let chunk = ChunkData::empty_sync(pos.x, pos.y);
@@ -335,7 +330,6 @@ mod tests {
             .await?;
         assert_eq!(siege.siege.lock().unwrap().next_spawn_time, 1);
         assert_eq!(chunk.inhabited_time.load(Relaxed), 1);
-        server.shutdown().await;
         Ok(())
     }
 }

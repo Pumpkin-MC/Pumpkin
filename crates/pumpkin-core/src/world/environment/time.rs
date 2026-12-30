@@ -365,14 +365,13 @@ pub fn calculate_celestial_angle(time_of_day: i64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::TestServer;
+    use crate::test_support::{TestServer, TestWorld};
     use crate::world::time::ClockInstance;
 
     #[tokio::test]
     async fn a_packet_callback_cannot_overtake_the_clock_change_that_triggered_it()
     -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let world = TestWorld::new();
         let mut sent = Vec::new();
         world.update_clock_with(
             |clock| clock.set_time(1000),
@@ -384,7 +383,6 @@ mod tests {
             },
         )?;
         assert_eq!(sent, [1000, 2000]);
-        world.level.shutdown().await;
         Ok(())
     }
 

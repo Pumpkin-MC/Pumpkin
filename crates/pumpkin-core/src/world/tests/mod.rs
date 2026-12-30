@@ -213,8 +213,7 @@ async fn a_player_portal_keeps_the_exit_loaded_during_admission()
         }
     }
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::regional_server(&folder).await?;
+    let server = TestServer::regional();
     let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let destination = server.create_world("exit".into(), Dimension::OVERWORLD);
     let (player, _peer) = test_support::java_sound_recipient(&server, &source, "Traveler")?;
@@ -253,7 +252,6 @@ async fn a_player_portal_keeps_the_exit_loaded_during_admission()
     })
     .await?;
     assert!(Arc::ptr_eq(&player.world(), &source));
-    server.shutdown().await;
     Ok(())
 }
 
@@ -265,8 +263,7 @@ async fn a_regional_transfer_changes_rosters_before_waiting_for_a_save()
     use pumpkin_world::chunk::ChunkData;
     use std::time::Duration;
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::regional_server(&folder).await?;
+    let server = TestServer::regional();
     let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let destination = server.create_world("arena".into(), Dimension::OVERWORLD);
     let (player, _peer) = test_support::java_sound_recipient(&server, &source, "Transfer")?;
@@ -295,7 +292,6 @@ async fn a_regional_transfer_changes_rosters_before_waiting_for_a_save()
             .is_some_and(|p| Arc::ptr_eq(&p, &player))
     );
     drop(save);
-    server.shutdown().await;
     Ok(())
 }
 
@@ -3012,8 +3008,7 @@ async fn unvisited_structure_spawn_can_be_cancelled_after_reopening()
         }
     }
 
-    let folder = tempfile::tempdir()?;
-    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.create_world("arena".into(), Dimension::OVERWORLD);
     let pos = Vector2::new(0, 0);
     world
@@ -3028,7 +3023,6 @@ async fn unvisited_structure_spawn_can_be_cancelled_after_reopening()
     let chunk = reopened.level.load_entity_chunk(pos).await?;
     let loaded = reopened.activate_entity_chunk(&chunk).unwrap();
     assert!(matches!(&loaded[..], [mob] if mob.get_entity().entity_uuid == Uuid::from_u128(1)));
-    server.shutdown().await;
     Ok(())
 }
 
@@ -3064,8 +3058,7 @@ async fn unload_keeps_pending_spawns_when_the_entity_file_is_unreadable()
 -> Result<(), Box<dyn std::error::Error>> {
     use pumpkin_data::dimension::Dimension;
 
-    let folder = tempfile::tempdir()?;
-    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.create_world("arena".into(), Dimension::OVERWORLD);
     let pos = Vector2::new(0, 0);
     let path = unsupported_entity_file(&world, pos)?;
@@ -3081,7 +3074,6 @@ async fn unload_keeps_pending_spawns_when_the_entity_file_is_unreadable()
 
     let reopened = server.create_world("arena".into(), Dimension::OVERWORLD);
     assert!(has_replayable_batch(&reopened, pos).await?);
-    server.shutdown().await;
     Ok(())
 }
 
@@ -3520,14 +3512,17 @@ async fn failed_destination_flush_retries_before_an_unrelated_transfer()
 }
 
 #[tokio::test]
-async fn activating_a_destination_during_an_origin_retry_cannot_revive_a_removed_mob()
--> Result<(), Box<dyn std::error::Error>> {
-    use crate::entity::ai::test_support::world as test_world;
+async fn activating_a_destination_during_an_origin_retry_cannot_revive_a_removed_mob() {
+    TestWorld::run_on_level(async |world| check_activation_during_retry(world).await.unwrap())
+        .await;
+}
+
+async fn check_activation_during_retry(
+    world: Arc<super::World>,
+) -> Result<(), Box<dyn std::error::Error>> {
     use pumpkin_util::math::vector3::Vector3;
     use pumpkin_world::chunk::{format::pump::PumpFile, io::RegionFile};
 
-    let folder = tempfile::tempdir()?;
-    let world = test_world(&folder);
     let cow = cow_for_save_test(&world, 0.5);
     let origin = cow.get_entity().chunk_pos.load();
     let source = world.level.load_entity_chunk(origin).await?;
@@ -3565,7 +3560,6 @@ async fn activating_a_destination_during_an_origin_retry_cannot_revive_a_removed
     assert!(activated.is_empty());
     retry.await;
     assert!(world.entities.load().is_empty());
-    world.level.shutdown().await;
     Ok(())
 }
 
@@ -3712,8 +3706,7 @@ async fn slow_terrain_does_not_hold_up_ready_entity_chunks()
     use pumpkin_world::{chunk::ChunkData, cylindrical_chunk_iterator::Cylindrical};
     use std::{num::NonZeroU8, time::Duration};
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "WaitingForLand")?;
     let delayed = Vector2::new(4096, 0);
@@ -3757,7 +3750,6 @@ async fn slow_terrain_does_not_hold_up_ready_entity_chunks()
     world.level.mark_chunk_as_not_watched(delayed);
     world.level.mark_chunk_as_not_watched(ready);
     player.client.java().ok_or("missing Java client")?.close();
-    server.shutdown().await;
     Ok(())
 }
 
@@ -3819,14 +3811,13 @@ async fn a_gateway_waits_for_the_boats_destination_before_moving_it()
             BlockBehaviour, OnEntityCollisionArgs, blocks::end_gateway::EndGatewayBlock,
             entities::end_gateway::EndGatewayBlockEntity,
         },
-        entity::{ai::test_support, r#type::from_type},
+        entity::r#type::from_type,
     };
     use pumpkin_data::{dimension::Dimension, entity::EntityType};
     use pumpkin_util::math::vector3::Vector3;
     use pumpkin_world::chunk::ChunkData;
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::regional_server(&folder).await?;
+    let server = TestServer::regional();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let entry = BlockPos::new(8, 64, 8);
     let exit = BlockPos::new(4104, 64, 8);
@@ -3882,21 +3873,19 @@ async fn a_gateway_waits_for_the_boats_destination_before_moving_it()
     // A pending worker reply alone doesn't prove the gateway reserved the exit.
     assert_eq!(exit_owner.completed_operations(), released + 1);
     assert_eq!(boat.get_entity().pos.load(), exit.to_f64());
-    server.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
-async fn portal_lookup_retains_an_unloaded_exit_until_the_transfer_finishes()
--> Result<(), Box<dyn std::error::Error>> {
-    use crate::entity::{
-        Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
-    };
+async fn portal_lookup_retains_an_unloaded_exit_until_the_transfer_finishes() {
+    TestWorld::run_on_level(async |world| check_portal_lookup(world).await.unwrap()).await;
+}
+
+async fn check_portal_lookup(world: Arc<super::World>) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{Entity, EntityBase, passive::cow::CowEntity};
     use pumpkin_data::entity::EntityType;
     use pumpkin_util::math::vector3::Vector3;
 
-    let folder = tempfile::tempdir()?;
-    let world = test_world(&folder);
     let cow = CowEntity::new(Entity::new(
         world.clone(),
         Vector3::new(0.5, 64.0, 0.5),
@@ -3953,21 +3942,17 @@ async fn portal_lookup_retains_an_unloaded_exit_until_the_transfer_finishes()
     world.drain_pending_portal_teleports().await?;
     assert_eq!(cow.get_entity().pos.load(), newer);
     assert!(!world.level.is_chunk_retained(&chunk));
-    world.level.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn entity_saves_do_not_replace_records_during_activation()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::entity::{
-        Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
-    };
+    use crate::entity::{Entity, EntityBase, passive::cow::CowEntity};
     use pumpkin_data::entity::EntityType;
     use pumpkin_util::math::vector3::Vector3;
 
-    let folder = tempfile::tempdir()?;
-    let world = test_world(&folder);
+    let world = TestWorld::new();
     let cow = CowEntity::new(Entity::new(
         world.clone(),
         Vector3::new(0.5, 64.0, 0.5),
@@ -3990,7 +3975,6 @@ async fn entity_saves_do_not_replace_records_during_activation()
     world.remove_entities_in_chunks([pos]).await;
     assert!(world.entities.load().is_empty());
     assert_eq!(chunk.data.lock().unwrap().len(), 1);
-    world.level.shutdown().await;
     Ok(())
 }
 
@@ -4048,8 +4032,7 @@ async fn entity_chunk_request_can_retry_after_a_read_error()
         tick::TickPriority,
     };
 
-    let folder = tempfile::tempdir()?;
-    let world = crate::entity::ai::test_support::world(&folder);
+    let world = TestWorld::new();
     let pos = Vector2::new(0, 0);
     world
         .level
@@ -4087,18 +4070,15 @@ async fn entity_chunk_request_can_retry_after_a_read_error()
     request().await?;
     world.level.get_tick_data(&mut ticks, &active, 0);
     assert_eq!(ticks.block_ticks.len(), 1);
-    world.level.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn entity_chunk_activation_cannot_publish_an_uncached_placeholder() {
-    use crate::entity::ai::test_support::world as test_world;
     use pumpkin_util::math::vector2::Vector2;
     use std::sync::Arc;
 
-    let folder = tempfile::tempdir().unwrap();
-    let world = test_world(&folder);
+    let world = TestWorld::new();
     let pos = Vector2::new(0, 0);
     let placeholder = Arc::new(pumpkin_world::chunk::ChunkEntityData::default());
     assert!(world.activate_entity_chunk(&placeholder).is_none());
@@ -4107,7 +4087,6 @@ async fn entity_chunk_activation_cannot_publish_an_uncached_placeholder() {
     let valid = world.level.get_entity_chunk(pos).await;
     assert!(world.activate_entity_chunk(&placeholder).is_none());
     assert!(world.activate_entity_chunk(&valid).is_some());
-    world.level.shutdown().await;
 }
 
 #[tokio::test]
@@ -4280,8 +4259,7 @@ async fn regional_spawning_advances_inhabited_time_outside_spawn_range()
     use pumpkin_world::chunk::ChunkData;
     use std::sync::atomic::Ordering::Relaxed;
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::regional_server(&folder).await?;
+    let server = TestServer::regional();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Spawner")?;
     player
@@ -4316,7 +4294,6 @@ async fn regional_spawning_advances_inhabited_time_outside_spawn_range()
             "{pos:?}"
         );
     }
-    server.shutdown().await;
     Ok(())
 }
 
@@ -4690,8 +4667,7 @@ async fn active_chunks_follow_loads_and_unloads_without_player_movement()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::sync::atomic::Ordering::Relaxed;
 
-    let folder = tempfile::tempdir()?;
-    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server
         .worlds
         .load()
@@ -4718,7 +4694,6 @@ async fn active_chunks_follow_loads_and_unloads_without_player_movement()
     .await?;
     world.update_active_chunks();
     assert!(world.level.loaded_active_chunks(&active).is_empty());
-    server.shutdown().await;
     Ok(())
 }
 

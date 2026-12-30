@@ -6513,7 +6513,7 @@ mod ai_step_tests {
     use crate::entity::ai::pathfinder::{NavigationTarget, Navigator, NavigatorGoal};
     use crate::entity::mob::{Mob, MobEntity};
     use crate::entity::{Entity, EntityBase};
-    use crate::test_support::TestWorld;
+    use crate::test_support::{TestServer, TestWorld};
     use crate::world::World;
     use pumpkin_data::{attributes::Attributes, entity::EntityType};
     use pumpkin_util::math::position::BlockPos;
@@ -6540,8 +6540,7 @@ mod ai_step_tests {
     async fn last_damage_source_expires_after_forty_ticks() -> TestResult {
         use pumpkin_data::damage::DamageType;
 
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let hit_time = 100;
         world.set_world_age(hit_time)?;
@@ -6563,7 +6562,6 @@ mod ai_step_tests {
         );
         world.set_world_age(hit_time + 41)?;
         assert!(living.get_last_damage_source().is_none());
-        server.shutdown().await;
         Ok(())
     }
 

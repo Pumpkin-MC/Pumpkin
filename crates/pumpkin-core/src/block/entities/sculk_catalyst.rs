@@ -415,7 +415,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_bloom_leaves_experience_available() -> Result<(), Box<dyn std::error::Error>>
     {
-        use crate::entity::{Entity, EntityBase, ai::test_support, mob::creeper::CreeperEntity};
+        use crate::entity::{Entity, EntityBase, mob::creeper::CreeperEntity};
         use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
         use crate::server::Server;
         use pumpkin_data::{dimension::Dimension, entity::EntityType};
@@ -434,8 +434,7 @@ mod tests {
             }
         }
 
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let cancel = Arc::new(CancelBloom(AtomicBool::new(false)));
         server
             .plugin_manager
@@ -461,7 +460,6 @@ mod tests {
                 .consume_experience()
         );
         assert!(!SculkCatalystLikeProperties::from_state_id(world.get_block_state_id(&pos)).bloom);
-        world.level.shutdown().await;
         Ok(())
     }
 
@@ -470,8 +468,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::ai::test_support;
         use pumpkin_data::dimension::Dimension;
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);
         world
@@ -502,7 +499,6 @@ mod tests {
             .ok_or("missing catalyst")?
             .write_nbt(&mut saved);
         assert!(saved.get_list("cursors").is_some_and(<[NbtTag]>::is_empty));
-        world.level.shutdown().await;
         Ok(())
     }
 

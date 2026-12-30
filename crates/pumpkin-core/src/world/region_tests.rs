@@ -1,3 +1,5 @@
+use crate::test_support::TestServer;
+use crate::test_support::TestWorld;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
@@ -6,17 +8,14 @@ use pumpkin_util::{GameMode, math::vector3::Vector3};
 use pumpkin_world::region::RegionMember;
 
 use crate::{
-    entity::{
-        Entity, EntityBase, ai::test_support::world, passive::cow::CowEntity, player::Player,
-    },
+    entity::{Entity, EntityBase, passive::cow::CowEntity, player::Player},
     net::{ClientPlatform, GameProfile, PlayerConfig},
 };
 
 #[tokio::test]
 async fn entity_region_membership_follows_spawn_movement_and_removal()
 -> Result<(), Box<dyn std::error::Error>> {
-    let folder = tempfile::tempdir()?;
-    let world = world(&folder);
+    let world = TestWorld::new();
     let cow = CowEntity::new(Entity::new(
         world.clone(),
         Vector3::new(0.0, 64.0, 0.0),
@@ -44,15 +43,13 @@ async fn entity_region_membership_follows_spawn_movement_and_removal()
     world.level.maintain_regions().await?;
     assert!(world.regions().region_for_member(member).is_none());
     assert!(world.regions().snapshots().is_empty());
-    world.level.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn player_region_membership_follows_world_registration_and_movement()
 -> Result<(), Box<dyn std::error::Error>> {
-    let server_folder = tempfile::tempdir()?;
-    let server = crate::entity::ai::test_support::server(&server_folder).await?;
+    let server = TestServer::new();
     let source = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let destination = server.create_world(
         "destination".to_owned(),
@@ -121,7 +118,6 @@ async fn player_region_membership_follows_world_registration_and_movement()
     destination.remove_player(&player, false).await;
     destination.level.maintain_regions().await?;
     assert!(destination.regions().snapshots().is_empty());
-    server.shutdown().await;
     Ok(())
 }
 
@@ -134,8 +130,7 @@ async fn region_access_changes_loaded_blocks_and_rejects_other_owners()
     use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
-    let folder = tempfile::tempdir()?;
-    let world = world(&folder);
+    let world = TestWorld::new();
     for x in [0, 128] {
         world
             .level
@@ -176,17 +171,14 @@ async fn region_access_changes_loaded_blocks_and_rejects_other_owners()
         })
         .await?;
     assert_eq!(world.get_block_state_id(&position), stone);
-    world.level.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn dimension_transfer_removes_the_source_region_member()
 -> Result<(), Box<dyn std::error::Error>> {
-    let source_folder = tempfile::tempdir()?;
-    let destination_folder = tempfile::tempdir()?;
-    let source = world(&source_folder);
-    let destination = world(&destination_folder);
+    let source = TestWorld::new();
+    let destination = TestWorld::new();
     let cow = CowEntity::new(Entity::new(
         source.clone(),
         Vector3::new(0.0, 64.0, 0.0),
@@ -216,8 +208,6 @@ async fn dimension_transfer_removes_the_source_region_member()
             .region_for_member(transferred.get_entity().region_member())
             .is_some()
     );
-    source.level.shutdown().await;
-    destination.level.shutdown().await;
     Ok(())
 }
 
@@ -229,8 +219,7 @@ async fn player_interactions_recheck_their_regions_after_admission()
     use pumpkin_world::chunk::ChunkData;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let folder = tempfile::tempdir()?;
-    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     for x in [0, 256] {
         world
@@ -290,7 +279,6 @@ async fn player_interactions_recheck_their_regions_after_admission()
     drop(held);
     tokio::time::timeout(std::time::Duration::from_secs(5), batch).await??;
     assert_eq!(calls.load(Ordering::Relaxed), 1);
-    server.shutdown().await;
     Ok(())
 }
 
@@ -301,8 +289,7 @@ async fn queued_transfer_runs_once_after_the_destination_merges()
     use pumpkin_world::chunk::ChunkData;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let folder = tempfile::tempdir()?;
-    let server = crate::entity::ai::test_support::regional_server(&folder).await?;
+    let server = TestServer::regional();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let cow = CowEntity::new(Entity::new(
         world.clone(),
@@ -350,7 +337,6 @@ async fn queued_transfer_runs_once_after_the_destination_merges()
     assert!(!world.regions().is_current(old));
     tokio::time::timeout(std::time::Duration::from_secs(5), transfer).await??;
     assert_eq!(calls.load(Ordering::Relaxed), 1);
-    server.shutdown().await;
     Ok(())
 }
 
@@ -360,8 +346,7 @@ async fn plugin_teleport_prepares_an_unpublished_destination()
     use pumpkin_util::math::vector2::Vector2;
     use pumpkin_world::chunk::ChunkData;
 
-    let folder = tempfile::tempdir()?;
-    let server = crate::entity::ai::test_support::regional_server(&folder).await?;
+    let server = TestServer::regional();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let cow = CowEntity::new(Entity::new(
         world.clone(),
@@ -399,7 +384,6 @@ async fn plugin_teleport_prepares_an_unpublished_destination()
     })
     .await?;
     assert!(world.regions().region_at(pos).is_some());
-    server.shutdown().await;
     Ok(())
 }
 
@@ -407,7 +391,7 @@ async fn plugin_teleport_prepares_an_unpublished_destination()
 async fn redirected_plugin_teleport_checks_the_region_before_waking_a_player()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::{
-        entity::ai::test_support::{java_sound_recipient, regional_server},
+        entity::ai::test_support::java_sound_recipient,
         plugin::{
             BoxFuture, EventRwHandler,
             api::events::EventPriority,
@@ -434,8 +418,7 @@ async fn redirected_plugin_teleport_checks_the_region_before_waking_a_player()
         }
     }
 
-    let folder = tempfile::tempdir()?;
-    let server = regional_server(&folder).await?;
+    let server = TestServer::regional();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let (player, _peer) = java_sound_recipient(&server, &world, "Sleeper")?;
     player.sleep(BlockPos::new(1, 64, 1));
@@ -471,7 +454,6 @@ async fn redirected_plugin_teleport_checks_the_region_before_waking_a_player()
             Ok(())
         })
         .await?;
-    server.shutdown().await;
     Ok(())
 }
 
@@ -482,8 +464,7 @@ async fn player_world_change_waits_for_destination_ownership()
     use pumpkin_util::math::vector2::Vector2;
     use pumpkin_world::chunk::ChunkData;
 
-    let folder = tempfile::tempdir()?;
-    let server = crate::entity::ai::test_support::regional_server(&folder).await?;
+    let server = TestServer::regional();
     let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let destination = server.create_world("target".into(), Dimension::OVERWORLD);
     let pos = Vector2::new(128, 0);
@@ -552,7 +533,6 @@ async fn player_world_change_waits_for_destination_ownership()
         })
         .await?;
     assert!(dirty.load(std::sync::atomic::Ordering::Relaxed));
-    server.shutdown().await;
     Ok(())
 }
 
@@ -560,7 +540,7 @@ async fn player_world_change_waits_for_destination_ownership()
 async fn opposite_world_changes_release_the_source_before_waiting()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::{
-        entity::ai::test_support::{java_sound_recipient, regional_server},
+        entity::ai::test_support::java_sound_recipient,
         plugin::{
             BoxFuture, EventRwHandler, api::events::EventPriority,
             player::player_change_world::PlayerChangeWorldEvent,
@@ -586,8 +566,7 @@ async fn opposite_world_changes_release_the_source_before_waiting()
         }
     }
 
-    let folder = tempfile::tempdir()?;
-    let server = regional_server(&folder).await?;
+    let server = TestServer::regional();
     let a = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let b = server.create_world("target".into(), Dimension::OVERWORLD);
     let (first, _peer) = java_sound_recipient(&server, &a, "First")?;
@@ -619,7 +598,6 @@ async fn opposite_world_changes_release_the_source_before_waiting()
     assert!(Arc::ptr_eq(&second.world(), &a));
     assert_eq!(first.get_entity().pos.load(), end);
     assert_eq!(second.get_entity().pos.load(), start);
-    server.shutdown().await;
     Ok(())
 }
 
@@ -630,8 +608,7 @@ async fn player_chunk_completion_retries_after_region_merge()
     use pumpkin_util::math::vector2::Vector2;
     use pumpkin_world::chunk::ChunkData;
 
-    let folder = tempfile::tempdir()?;
-    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     for x in [0, 64, 192] {
         world
@@ -710,19 +687,17 @@ async fn player_chunk_completion_retries_after_region_merge()
     let completed = tokio::time::timeout(std::time::Duration::from_secs(5), completion).await?;
     assert_eq!(completed?, Some(player.entity_id()));
     assert!(!world.regions().is_current(route));
-    server.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn player_chunk_delivery_keeps_its_result_when_the_region_merges()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::entity::ai::test_support::{java_sound_recipient, regional_server};
+    use crate::entity::ai::test_support::java_sound_recipient;
     use pumpkin_util::math::vector2::Vector2;
     use std::time::Duration;
 
-    let folder = tempfile::tempdir()?;
-    let server = regional_server(&folder).await?;
+    let server = TestServer::regional();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let (player, _peer) = java_sound_recipient(&server, &world, "Delivery")?;
     player.get_entity().set_pos(Vector3::new(8.0, 64.0, 8.0));
@@ -752,7 +727,6 @@ async fn player_chunk_delivery_keeps_its_result_when_the_region_merges()
         tokio::time::timeout(limit, delivery).await??,
         Some(player.entity_id())
     );
-    server.shutdown().await;
     Ok(())
 }
 
@@ -763,8 +737,7 @@ async fn chunk_ticks_finish_ready_regions_before_waiting_for_a_busy_region()
     use pumpkin_util::math::vector2::Vector2;
     use pumpkin_world::chunk::ChunkData;
 
-    let folder = tempfile::tempdir()?;
-    let world = world(&folder);
+    let world = TestWorld::new();
     let workers = CpuExecutor::shared(CpuWorkClass::Simulation)?.current_num_threads();
     let chunks: Vec<_> = (0..i32::try_from(workers * 4)?)
         .map(|i| Vector2::new(i * 256, 0))
@@ -822,7 +795,6 @@ async fn chunk_ticks_finish_ready_regions_before_waiting_for_a_busy_region()
     .await?;
     result?;
     observed?;
-    world.level.shutdown().await;
     Ok(())
 }
 
@@ -854,8 +826,7 @@ async fn region_merges_preserve_results_from_running_tick_groups()
 
     let limit = Duration::from_secs(5);
     for (count, fail) in [(1, false), (2, false), (2, true)] {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         load_player_regions(&world, &[Vector2::new(0, 0), Vector2::new(64, 0)]).await?;
         let mut routes = world.regions().routes();
         assert_eq!(routes.len(), 2);
@@ -894,7 +865,6 @@ async fn region_merges_preserve_results_from_running_tick_groups()
         }
         tokio::time::timeout(limit, merge).await??;
         assert_eq!(world.regions().routes().len(), 1);
-        world.level.shutdown().await;
     }
     Ok(())
 }
@@ -905,8 +875,7 @@ async fn player_steps_retry_only_when_the_selected_region_retires()
     use pumpkin_scheduler::SchedulerError;
     use pumpkin_util::math::vector2::Vector2;
 
-    let folder = tempfile::tempdir()?;
-    let world = world(&folder);
+    let world = TestWorld::new();
     load_player_regions(&world, &[Vector2::new(0, 0), Vector2::new(64, 0)]).await?;
     let route = world.regions().routes()[0];
     let owner = world.regions().owner(route)?;
@@ -921,7 +890,6 @@ async fn player_steps_retry_only_when_the_selected_region_retires()
     world.regions().close();
     assert!(matches!(attempt(), Err(SchedulerError::Stopped)));
     drop(held);
-    world.level.shutdown().await;
     Ok(())
 }
 
@@ -932,8 +900,7 @@ async fn closing_a_world_stops_tick_groups_waiting_for_admission()
     use pumpkin_scheduler::SchedulerError;
     use pumpkin_util::math::vector2::Vector2;
 
-    let folder = tempfile::tempdir()?;
-    let world = world(&folder);
+    let world = TestWorld::new();
     load_player_regions(&world, &[Vector2::new(0, 0)]).await?;
     let route = world.regions().routes()[0];
     let held = world.regions().owner(route)?.begin(route).await?;
@@ -946,18 +913,15 @@ async fn closing_a_world_stops_tick_groups_waiting_for_admission()
         Err(RegionAccessError::Scheduler(SchedulerError::Stopped))
     ));
     drop(held);
-    world.level.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn chunk_updates_sum_region_counts_and_keep_unrouted_updates_together()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::entity::ai::test_support::regional_server;
     use pumpkin_util::math::vector2::Vector2;
 
-    let folder = tempfile::tempdir()?;
-    let server = regional_server(&folder).await?;
+    let server = TestServer::regional();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let [a, b, c, d] = [0, 1, 256, 257].map(|x| Vector2::new(x, 0));
     load_player_regions(&world, &[a, b, c, d]).await?;
@@ -989,20 +953,18 @@ async fn chunk_updates_sum_region_counts_and_keep_unrouted_updates_together()
         )
         .await?;
     assert_eq!(total, 9);
-    server.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn waiting_player_tick_follows_a_move_and_locks_the_mining_target()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::entity::ai::test_support::{java_sound_recipient, regional_server};
+    use crate::entity::ai::test_support::java_sound_recipient;
     use pumpkin_scheduler::RegionContext;
     use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-    let folder = tempfile::tempdir()?;
-    let server = regional_server(&folder).await?;
+    let server = TestServer::regional();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let (player, _peer) = java_sound_recipient(&server, &world, "Miner")?;
     player.get_entity().set_pos(Vector3::new(0.0, 64.0, 0.0));
@@ -1048,21 +1010,19 @@ async fn waiting_player_tick_follows_a_move_and_locks_the_mining_target()
     drop(held);
     tokio::time::timeout(std::time::Duration::from_secs(5), ticks).await??;
     assert_eq!(calls.load(Relaxed), 1);
-    server.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn player_packet_turn_runs_for_block_acknowledgements_resyncs_and_input()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::entity::ai::test_support::{java_sound_recipient, regional_server};
+    use crate::entity::ai::test_support::java_sound_recipient;
     use pumpkin_data::packet::CURRENT_MC_VERSION;
     use pumpkin_protocol::{MultiVersionJavaPacket, RawPacket, java::server::play::SPlayerLoaded};
     use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
     use std::sync::atomic::Ordering::Relaxed;
 
-    let folder = tempfile::tempdir()?;
-    let server = regional_server(&folder).await?;
+    let server = TestServer::regional();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let (player, _peer) = java_sound_recipient(&server, &world, "Miner")?;
     let client = player.client.java().ok_or("Expected Java client")?;
@@ -1126,20 +1086,18 @@ async fn player_packet_turn_runs_for_block_acknowledgements_resyncs_and_input()
     world.process_player_packets(&server).await?;
     assert!(player.has_client_loaded());
     assert!(!player.needs_packet_processing());
-    server.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn players_in_end_credits_receive_packets_until_disconnect()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::entity::ai::test_support::{java_sound_recipient, regional_server};
+    use crate::entity::ai::test_support::java_sound_recipient;
     use pumpkin_data::packet::CURRENT_MC_VERSION;
     use pumpkin_protocol::{MultiVersionJavaPacket, RawPacket, java::server::play::SPlayerLoaded};
     use pumpkin_world::region::DeferredRegions;
 
-    let folder = tempfile::tempdir()?;
-    let server = regional_server(&folder).await?;
+    let server = TestServer::regional();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let (player, _peer) = java_sound_recipient(&server, &world, "Explorer")?;
     let member = player.get_entity().region_member();
@@ -1161,7 +1119,6 @@ async fn players_in_end_credits_receive_packets_until_disconnect()
     assert!(world.remove_player(&player, false).await.is_some());
     world.maintain_regions().await?;
     assert!(world.regions().region_for_member(member).is_none());
-    server.shutdown().await;
     Ok(())
 }
 
@@ -1173,7 +1130,7 @@ tokio::task_local! {
 async fn rewritten_move_changes_the_next_packet_owner_without_resetting_the_limit()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::{
-        entity::ai::test_support::{java_sound_recipient, regional_server},
+        entity::ai::test_support::java_sound_recipient,
         plugin::{
             BoxFuture, EventRwHandler, api::events::EventPriority,
             server::packet::PacketReceivedEvent,
@@ -1221,8 +1178,7 @@ async fn rewritten_move_changes_the_next_packet_owner_without_resetting_the_limi
             })
         }
     }
-    let folder = tempfile::tempdir()?;
-    let server = regional_server(&folder).await?;
+    let server = TestServer::regional();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let (player, _peer) = java_sound_recipient(&server, &world, "Moving")?;
     player.get_entity().set_pos(Vector3::new(0.0, 64.0, 0.0));
@@ -1266,7 +1222,6 @@ async fn rewritten_move_changes_the_next_packet_owner_without_resetting_the_limi
     let seen = input.seen.lock().unwrap().clone();
     assert_eq!(seen.len(), Player::MAX_PACKETS_PER_TICK);
     assert!(seen[1..].iter().all(|&route| route == target));
-    server.shutdown().await;
     Ok(())
 }
 
@@ -1306,7 +1261,7 @@ fn attack_packet(
 async fn redirected_attack_waits_for_the_target_without_repeating_the_event()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::{
-        entity::ai::test_support::{java_sound_recipient, regional_server},
+        entity::ai::test_support::java_sound_recipient,
         plugin::{
             BoxFuture, EventRwHandler, api::events::EventPriority,
             player::player_interact_entity_event::PlayerInteractEntityEvent,
@@ -1333,8 +1288,7 @@ async fn redirected_attack_waits_for_the_target_without_repeating_the_event()
         }
     }
 
-    let folder = tempfile::tempdir()?;
-    let server = regional_server(&folder).await?;
+    let server = TestServer::regional();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let (player, _peer) = java_sound_recipient(&server, &world, "Attacker")?;
     player.get_entity().set_pos(Vector3::new(8.0, 64.0, 8.0));
@@ -1399,20 +1353,18 @@ async fn redirected_attack_waits_for_the_target_without_repeating_the_event()
             assert!(health() < before);
         }
     }
-    server.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn player_ticks_retry_after_a_merge_and_skip_disconnected_players()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::entity::ai::test_support::{java_sound_recipient, regional_server};
+    use crate::entity::ai::test_support::java_sound_recipient;
     use pumpkin_scheduler::RegionContext;
     use pumpkin_util::math::vector2::Vector2;
     use std::sync::Mutex;
 
-    let folder = tempfile::tempdir()?;
-    let server = regional_server(&folder).await?;
+    let server = TestServer::regional();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let (player, _peer) = java_sound_recipient(&server, &world, "Waiting")?;
     let (leaving, _other_peer) = java_sound_recipient(&server, &world, "Leaving")?;
@@ -1454,7 +1406,6 @@ async fn player_ticks_retry_after_a_merge_and_skip_disconnected_players()
         .ok_or("Missing merged region")?;
     assert_ne!(merged, route);
     assert_eq!(*calls.lock().unwrap(), [(player.entity_id(), merged)]);
-    server.shutdown().await;
     Ok(())
 }
 
@@ -1462,7 +1413,7 @@ async fn player_ticks_retry_after_a_merge_and_skip_disconnected_players()
 async fn move_event_cannot_redirect_a_player_outside_the_locked_regions()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::{
-        entity::ai::test_support::{java_sound_recipient, regional_server},
+        entity::ai::test_support::java_sound_recipient,
         plugin::{
             BoxFuture, EventRwHandler, api::events::EventPriority,
             player::player_move::PlayerMoveEvent,
@@ -1496,8 +1447,7 @@ async fn move_event_cannot_redirect_a_player_outside_the_locked_regions()
         }
     }
 
-    let folder = tempfile::tempdir()?;
-    let server = regional_server(&folder).await?;
+    let server = TestServer::regional();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let (player, _peer) = java_sound_recipient(&server, &world, "Redirected")?;
     let initial = Vector3::new(0.0, 64.0, 0.0);
@@ -1527,15 +1477,13 @@ async fn move_event_cannot_redirect_a_player_outside_the_locked_regions()
         assert_eq!(player.get_entity().pos.load(), initial);
         assert!(player.awaiting_teleport.lock().unwrap().take().is_some());
     }
-    server.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn unloading_an_entity_releases_its_last_region_member()
 -> Result<(), Box<dyn std::error::Error>> {
-    let folder = tempfile::tempdir()?;
-    let world = world(&folder);
+    let world = TestWorld::new();
     let cow = CowEntity::new(Entity::new(
         world.clone(),
         Vector3::new(4096.0, 64.0, 0.0),
@@ -1550,7 +1498,6 @@ async fn unloading_an_entity_releases_its_last_region_member()
     world.level.maintain_regions().await?;
     assert!(world.regions().region_for_member(member).is_none());
     assert!(world.regions().region_at(pos).is_none());
-    world.level.shutdown().await;
     Ok(())
 }
 
@@ -1562,8 +1509,7 @@ async fn deferred_teleport_cannot_override_a_newer_request_or_enter_another_worl
     use pumpkin_world::chunk::ChunkData;
     use std::time::Duration;
 
-    let folder = tempfile::tempdir()?;
-    let server = crate::entity::ai::test_support::regional_server(&folder).await?;
+    let server = TestServer::regional();
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
     let other = server.create_world(
         "other".into(),
@@ -1623,7 +1569,6 @@ async fn deferred_teleport_cannot_override_a_newer_request_or_enter_another_worl
     .await?;
     assert!(Arc::ptr_eq(&cow.get_entity().world.load(), &world));
     assert_eq!(cow.get_entity().pos.load(), newer);
-    server.shutdown().await;
     Ok(())
 }
 
@@ -1631,8 +1576,7 @@ async fn deferred_teleport_cannot_override_a_newer_request_or_enter_another_worl
 async fn a_spawn_during_a_recount_counts_once_towards_the_cap()
 -> Result<(), Box<dyn std::error::Error>> {
     use super::natural_spawner::SpawnState;
-    let folder = tempfile::tempdir()?;
-    let world = world(&folder);
+    let world = TestWorld::new();
     let cow = CowEntity::new(Entity::new(
         world.clone(),
         Vector3::new(8., 64., 8.),
@@ -1660,7 +1604,6 @@ async fn a_spawn_during_a_recount_counts_once_towards_the_cap()
             .load()
             .can_spawn_for_category_global(category)
     );
-    world.level.shutdown().await;
     Ok(())
 }
 
@@ -1702,8 +1645,7 @@ async fn a_recount_during_registration_counts_the_entity_before_publication()
         }
     }
 
-    let folder = tempfile::tempdir()?;
-    let world = world(&folder);
+    let world = TestWorld::new();
     let entity: Arc<dyn EntityBase> = Arc::new(RecountingCow(
         Entity::new(world.clone(), Vector3::new(8., 64., 8.), &EntityType::COW),
         AtomicBool::new(false),
@@ -1723,7 +1665,6 @@ async fn a_recount_during_registration_counts_the_entity_before_publication()
             .load()
             .can_spawn_for_category_global(category)
     );
-    world.level.shutdown().await;
     Ok(())
 }
 
@@ -1733,8 +1674,7 @@ async fn patrols_and_phantoms_can_be_enabled_during_precipitation()
     use super::{Difficulty, Precipitation, TickingChunks};
     use pumpkin_data::dimension::Dimension;
 
-    let folder = tempfile::tempdir()?;
-    let server = crate::entity::ai::test_support::regional_server(&folder).await?;
+    let server = TestServer::regional();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let set_rules = |enabled| {
         world.level_info.rcu(|info| {
@@ -1757,6 +1697,5 @@ async fn patrols_and_phantoms_can_be_enabled_during_precipitation()
     world.apply_weather_and_spawning(plan);
     assert!(!world.patrol_spawner.is_due());
     assert!(!world.phantom_spawner.is_due());
-    server.shutdown().await;
     Ok(())
 }
