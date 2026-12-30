@@ -1917,6 +1917,115 @@ impl Mob for VillagerEntity {
         ai::make_brain(self, packed)
     }
 
+    fn custom_audited_reach(&self) -> Option<crate::world::entity_islands::AuditedReach> {
+        if self.is_trading.load(Ordering::Relaxed)
+            || self.is_sleeping()
+            || self.mob_entity.living_entity.is_baby()
+            || self
+                .increase_profession_level_on_update
+                .load(Ordering::Relaxed)
+        {
+            return None;
+        }
+        let profession = self
+            .villager_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .profession_enum();
+        if profession == VillagerProfession::Farmer {
+            return None;
+        }
+        let entity = self.get_entity();
+        let world = entity.world.load();
+        if world.has_any_poi_cached() || world.has_any_raid_cached() {
+            return None;
+        }
+
+        let mut links = crate::world::entity_islands::links_of(self);
+        let (brain_blocks_audit, walk_speed) =
+            collect_villager_brain_audit(self, &world, &mut links)?;
+        if brain_blocks_audit {
+            return None;
+        }
+
+        let (route, path_length, speed_mod) = {
+            let navigator = self
+                .mob_entity
+                .navigator
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let path_length = f64::from(navigator.max_path_length(&self.mob_entity.living_entity));
+            if let Some(path) = navigator.get_path().filter(|path| !path.is_done()) {
+                let end = path.get_end_node()?.pos.0.to_f64();
+                let middle = (end + entity.pos.load()) * 0.5;
+                let radius = (path.get_node_count() - path.get_next_node_index()) as f64 + 1.0;
+                (
+                    Some(
+                        pumpkin_util::math::boundingbox::BoundingBox::new(middle, middle)
+                            .expand(radius, radius, radius),
+                    ),
+                    path_length,
+                    navigator.get_speed_modifier().max(walk_speed).max(0.8),
+                )
+            } else {
+                (None, path_length, walk_speed.max(0.8))
+            }
+        };
+
+        let (horizontal, vertical) = self.mob_entity.audited_motion_bounds(self, speed_mod);
+        let moved = entity
+            .bounding_box
+            .load()
+            .expand(horizontal, vertical, horizontal);
+        let door_scan = moved.expand(2.0, 2.0, 2.0);
+        // Any mob-interactable door reachable this tick could be toggled by `InteractWithDoor`.
+        if crate::world::entity_islands::sections_have_interactable_door(&world, &door_scan)
+            || route.is_some_and(|r| {
+                crate::world::entity_islands::sections_have_interactable_door(&world, &r)
+            })
+        {
+            return None;
+        }
+        let follow_range = self
+            .mob_entity
+            .living_entity
+            .get_attribute_value(&Attributes::FOLLOW_RANGE);
+        // PlayerSensor filters by follow range before visibility. A player it can
+        // select could gain Hero of the Village before GiveGiftToHero runs.
+        let players = world.players.load_full();
+        if !players.is_empty()
+            && world
+                .entity_index
+                .query_players(&players, moved.expand_all(follow_range))
+                .next()
+                .is_some()
+        {
+            return None;
+        }
+        crate::entity::mob::game_event_listener_links(
+            &world,
+            self.movement_emission().emits_events(),
+            &moved,
+            &mut links,
+        );
+        let mut reach = crate::world::entity_islands::AuditedReach {
+            bounding_box: entity.bounding_box.load(),
+            motion: (horizontal, vertical),
+            // Covers NearestItems (32), NearestLivingEntities (16), GolemDetected (16), gossip/POI competitor (16).
+            entities: follow_range.max(32.0),
+            players: follow_range,
+            // NearestItemSensor runs line-of-sight up to 32 blocks horizontally.
+            block_reads: (path_length + 1.0).max(32.0),
+            route,
+            can_knock_back: false,
+            changes_blocks: false,
+            global: false,
+            links,
+        };
+        reach.scan_contact_blocks(&world);
+        Some(reach)
+    }
+
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
         self.mob_entity.tick_brain(self);
         self.villager_ai_step();
@@ -1990,6 +2099,100 @@ impl Mob for VillagerEntity {
 
         true
     }
+}
+
+fn collect_villager_brain_audit(
+    villager: &VillagerEntity,
+    world: &World,
+    links: &mut Vec<i32>,
+) -> Option<(bool, f64)> {
+    villager.mob_entity.try_with_existing_brain(|brain| {
+        use crate::entity::ai::brain::behavior::door::interact_with_door::is_mob_interactable_door;
+        use crate::entity::ai::brain::memory::types;
+        // Any stored POI/bed/door/breeding/golem memory can trigger POI mutations,
+        // door toggles, baby spawns, or iron golem spawns outside audited bounds.
+        if brain.has_memory_value(types::NEAREST_VISIBLE_PLAYER.id())
+            || brain.has_memory_value(types::LAST_SLEPT.id())
+            || brain.has_memory_value(types::HOME.id())
+            || brain.has_memory_value(types::JOB_SITE.id())
+            || brain.has_memory_value(types::POTENTIAL_JOB_SITE.id())
+            || brain.has_memory_value(types::MEETING_POINT.id())
+            || brain.has_memory_value(types::BREED_TARGET.id())
+            || brain.has_memory_value(types::HIDING_PLACE.id())
+            || brain
+                .get(types::DOORS_TO_CLOSE)
+                .is_some_and(|doors| !doors.is_empty())
+            || brain
+                .get(types::SECONDARY_JOB_SITE)
+                .is_some_and(|sites| !sites.is_empty())
+        {
+            return (true, 0.0);
+        }
+        // `InteractWithDoor` reads `types::PATH` from Brain memory (priority 0, before MoveToTargetSink).
+        if let Some(path) = brain.get(types::PATH)
+            && !path.not_started()
+            && !path.is_done()
+        {
+            for pos in [
+                path.get_previous_node().map(|n| n.pos),
+                path.get_next_node().map(|n| n.pos),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if is_mob_interactable_door(world.get_block(&pos)) {
+                    return (true, 0.0);
+                }
+            }
+        }
+        for entity_ref in [
+            brain.get(types::HURT_BY_ENTITY),
+            brain.get(types::INTERACTION_TARGET),
+            brain.get(types::NEAREST_HOSTILE),
+            brain.get(types::NEAREST_VISIBLE_ADULT),
+            brain.get(types::ATTACK_TARGET),
+            brain.get(types::AVOID_TARGET),
+            brain.get(types::NEAREST_ATTACKABLE),
+            brain.get(types::NEAREST_VISIBLE_WANTED_ITEM),
+            brain.get(types::NEAREST_VISIBLE_NEMESIS),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            links.push(entity_ref.get_entity().entity_id);
+        }
+        if let Some(visible) = brain.get(types::NEAREST_VISIBLE_LIVING_ENTITIES) {
+            for entity_ref in visible.nearby() {
+                if entity_ref.get_entity().entity_type
+                    == &pumpkin_data::entity::EntityType::VILLAGER
+                {
+                    links.push(entity_ref.get_entity().entity_id);
+                }
+            }
+        }
+        for player_ref in [
+            brain.get(types::NEAREST_VISIBLE_ATTACKABLE_PLAYER),
+            brain.get(types::TEMPTING_PLAYER),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            links.push(player_ref.entity_id());
+        }
+        if let Some(tracker) = brain.get(types::LOOK_TARGET)
+            && let Some(tracked) = tracker.tracked_entity()
+        {
+            links.push(tracked.get_entity().entity_id);
+        }
+        let mut walk_speed = 0.0f64;
+        if let Some(walk_target) = brain.get(types::WALK_TARGET) {
+            walk_speed = f64::from(walk_target.speed_modifier());
+            if let Some(tracked) = walk_target.target().tracked_entity() {
+                links.push(tracked.get_entity().entity_id);
+            }
+        }
+        (false, walk_speed)
+    })
 }
 
 #[cfg(test)]

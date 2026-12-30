@@ -666,6 +666,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     /// The team on the server's scoreboard, ignoring any scoreboard a plugin gave the player.
     fn get_shared_team(&self) -> Option<crate::world::scoreboard::Team> {
         let world = self.get_entity().world.load();
+        if !world.scoreboard_has_teams.load(Ordering::Acquire) {
+            return None;
+        }
         let scoreboard = world
             .scoreboard
             .lock()
@@ -690,6 +693,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     fn get_shared_team_name(&self) -> Option<String> {
         let world = self.get_entity().world.load();
+        if !world.scoreboard_has_teams.load(Ordering::Acquire) {
+            return None;
+        }
         let scoreboard = world
             .scoreboard
             .lock()
@@ -1871,6 +1877,8 @@ pub enum LeashTick {
     CloseRange(Arc<dyn EntityBase>),
 }
 
+pub(crate) type ActivePathEnd = Arc<AtomicCell<Option<(BlockPos, u32)>>>;
+
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
 #[repr(C)]
 pub struct Entity {
@@ -1996,6 +2004,8 @@ pub struct Entity {
 
     pub current_biome: ArcSwap<&'static Biome>,
     pub last_biome_update_pos: AtomicCell<BlockPos>,
+    /// Active navigation path endpoint and node count, for sound `send_block_updated` reach bounds.
+    pub(crate) active_path_end: ActivePathEnd,
 
     pub portal_cooldown: AtomicU32,
 
@@ -2164,6 +2174,16 @@ impl EntityBoundingBox {
 
     /// Publishes bounds and their spatial index membership together.
     pub fn store(&self, bounds: BoundingBox) {
+        let prev = self.value.load();
+        if prev.min.x.to_bits() == bounds.min.x.to_bits()
+            && prev.min.y.to_bits() == bounds.min.y.to_bits()
+            && prev.min.z.to_bits() == bounds.min.z.to_bits()
+            && prev.max.x.to_bits() == bounds.max.x.to_bits()
+            && prev.max.y.to_bits() == bounds.max.y.to_bits()
+            && prev.max.z.to_bits() == bounds.max.z.to_bits()
+        {
+            return;
+        }
         let index = self
             .index
             .read()
@@ -2356,6 +2376,7 @@ impl Entity {
             bounding_box,
             entity_dimension: AtomicCell::new(bounding_box_size),
             default_dimensions: AtomicCell::new(None),
+            active_path_end: Arc::new(AtomicCell::new(None)),
             behavior: None,
             scale: AtomicCell::new(1.0),
             invulnerable: AtomicBool::new(false),
@@ -2887,6 +2908,11 @@ impl Entity {
         let pos = self.pos.load();
         if pos != new_position {
             self.pos.store(new_position);
+            if let Some((end, nodes)) = self.active_path_end.load() {
+                let reach = World::navigation_path_reach(end, new_position, nodes);
+                self.world.load().record_navigation_path_reach(reach);
+            }
+
             let bounds = self.current_bounding_box(new_position, &self.entity_dimension.load());
             let new_block_pos = BlockPos::floored_v(new_position);
             if new_block_pos == old_block_pos {

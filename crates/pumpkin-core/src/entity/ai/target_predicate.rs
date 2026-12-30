@@ -1,3 +1,4 @@
+use pumpkin_data::data_component_impl::MobVisibilityImpl;
 use pumpkin_util::Difficulty;
 
 use crate::entity::EntityBase;
@@ -5,7 +6,12 @@ use crate::entity::living::LivingEntity;
 use crate::world::World;
 use std::sync::Arc;
 
-const MIN_DISTANCE: f64 = 2.0;
+pub const MIN_DISTANCE: f64 = 2.0;
+
+// Commands in another dimension can change equipment between planning and targeting.
+pub(crate) fn max_player_distance(range: f64) -> f64 {
+    (range * f64::from(MobVisibilityImpl::MAX_VISIBILITY)).max(MIN_DISTANCE)
+}
 
 pub type PredicateFn = dyn Fn(&LivingEntity, &World) -> bool + Send + Sync;
 
@@ -140,18 +146,22 @@ impl TargetPredicate {
         }
 
         if self.base_max_distance > 0.0 {
-            let modifier = if self.use_distance_scaling_factor {
-                target_living.visibility_percent(Some(tester.get_entity().entity_type))
-            } else {
-                1.0
-            };
-            let max_dist = (self.base_max_distance * modifier).max(MIN_DISTANCE);
             let dist_sq = tester
                 .get_entity()
                 .pos
                 .load()
                 .squared_distance_to_vec(&target.get_entity().pos.load());
 
+            let modifier = if self.use_distance_scaling_factor {
+                let limit = max_player_distance(self.base_max_distance);
+                if dist_sq > limit * limit {
+                    return false;
+                }
+                target_living.visibility_percent(Some(tester.get_entity().entity_type))
+            } else {
+                1.0
+            };
+            let max_dist = (self.base_max_distance * modifier).max(MIN_DISTANCE);
             if dist_sq > max_dist * max_dist {
                 return false;
             }

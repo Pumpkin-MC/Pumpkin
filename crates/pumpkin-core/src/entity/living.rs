@@ -2420,7 +2420,9 @@ impl LivingEntity {
             hand: 0,
         };
 
-        world.broadcast_editioned(&je_packet, &be_packet);
+        if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity_id) {
+            tracked.send_to_tracking_players_and_self_editioned(&je_packet, &be_packet, &world);
+        }
     }
 
     pub fn swing_off_hand(&self) {
@@ -2436,7 +2438,9 @@ impl LivingEntity {
             hand: 1,
         };
 
-        world.broadcast_editioned(&je_packet, &be_packet);
+        if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity_id) {
+            tracked.send_to_tracking_players_and_self_editioned(&je_packet, &be_packet, &world);
+        }
     }
 
     fn tick_movement(&self, caller: &dyn EntityBase) {
@@ -6111,7 +6115,7 @@ impl LivingEntity {
                 }
             }
         }
-        percent.clamp(0.0, 10.0)
+        percent.clamp(0.0, f64::from(MobVisibilityImpl::MAX_VISIBILITY))
     }
 }
 

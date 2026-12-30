@@ -2383,11 +2383,26 @@ impl Level {
         id.flatten()
     }
 
-    /// Resolves a block biome using the same quart cells as the chunk sent to the client.
+    /// Resolves a block biome using an already-loaded `chunk` when `position` lies inside it.
     #[must_use]
-    pub fn try_get_biome(&self, position: &BlockPos) -> Option<&'static Biome> {
+    pub fn try_get_biome_in_chunk(
+        &self,
+        chunk: &Arc<ChunkData>,
+        position: &BlockPos,
+    ) -> Option<&'static Biome> {
         let origin = position.chunk_position();
-        let chunk = self.read_chunk_sync(&origin, Arc::clone)?;
+        if origin.x != chunk.x || origin.y != chunk.z {
+            return self.try_get_biome(position);
+        }
+        self.try_get_biome_loaded(origin, chunk, position)
+    }
+
+    fn try_get_biome_loaded(
+        &self,
+        origin: Vector2<i32>,
+        chunk: &ChunkData,
+        position: &BlockPos,
+    ) -> Option<&'static Biome> {
         let min_y = chunk.section.min_y;
         let max_y = min_y + (chunk.section.count as i32) * 16 - 1;
         let quart = crate::generation::biome::get_biome_blend_unclamped(
@@ -2417,11 +2432,33 @@ impl Level {
         )?)
     }
 
+    /// Resolves a block biome using the same quart cells as the chunk sent to the client.
+    #[must_use]
+    pub fn try_get_biome(&self, position: &BlockPos) -> Option<&'static Biome> {
+        let origin = position.chunk_position();
+        let chunk = self.read_chunk_sync(&origin, Arc::clone)?;
+        self.try_get_biome_loaded(origin, &chunk, position)
+    }
+
     /// Resolves the biome at `position` using vanilla's Voronoi `BiomeManager.getBiome` zoom,
     /// falling back to `THE_VOID` when unloaded.
     #[must_use]
     pub fn get_biome(&self, position: &BlockPos) -> &'static Biome {
         self.try_get_biome(position).unwrap_or(&Biome::THE_VOID)
+    }
+
+    pub fn with_structure_spawn_bounds_in_chunk<R>(
+        &self,
+        chunk: &Arc<ChunkData>,
+        position: &BlockPos,
+        f: impl FnOnce(&[crate::chunk::ChunkStructureBounds]) -> R,
+    ) -> Option<R> {
+        let chunk_pos = position.chunk_position();
+        if chunk_pos.x == chunk.x && chunk_pos.y == chunk.z {
+            Some(self.with_structure_spawn_bounds_loaded(chunk, f))
+        } else {
+            self.with_structure_spawn_bounds(position, f)
+        }
     }
 
     pub fn with_structure_spawn_bounds<R>(
@@ -2431,6 +2468,14 @@ impl Level {
     ) -> Option<R> {
         let chunk_pos = position.chunk_position();
         let chunk = self.loaded_chunks.get(&chunk_pos)?.value().clone();
+        Some(self.with_structure_spawn_bounds_loaded(&chunk, f))
+    }
+
+    fn with_structure_spawn_bounds_loaded<R>(
+        &self,
+        chunk: &Arc<ChunkData>,
+        f: impl FnOnce(&[crate::chunk::ChunkStructureBounds]) -> R,
+    ) -> R {
         let world_gen = self.world_gen();
         if let Some(cached) = chunk.structure_spawn_bounds.load().as_ref()
             && cached
@@ -2438,7 +2483,7 @@ impl Level {
                 .as_ref()
                 .is_none_or(|source| std::ptr::eq(source.as_ptr(), Arc::as_ptr(&world_gen)))
         {
-            return Some(f(&cached.bounds));
+            return f(&cached.bounds);
         }
         let mut failed = false;
         let bounds = world_gen
@@ -2471,7 +2516,7 @@ impl Level {
         if !failed {
             chunk.structure_spawn_bounds.store(Some(cached.clone()));
         }
-        Some(f(&cached.bounds))
+        f(&cached.bounds)
     }
 
     pub fn get_entity_chunk_sync(&self, pos: &Vector2<i32>) -> Option<SyncEntityChunk> {

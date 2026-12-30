@@ -1497,6 +1497,7 @@ impl World {
         players: &[Arc<crate::entity::player::Player>],
         active_chunks: TickingChunks,
     ) -> EntityTicks {
+        self.refresh_island_world_caches();
         let entities_to_tick = self.entities.load_full();
         let entity_count = entities_to_tick.len();
         let tickable = self.tickable_entities(&entities_to_tick, &active_chunks);
@@ -1588,6 +1589,11 @@ impl World {
         schedule: &Mutex<entity_islands::Schedule>,
     ) -> Option<entity_islands::Islands> {
         let plan_islands = !entity_islands::plugins_observe_entity_ticks(plugins)
+            && !tickable.iter().any(|(idx, _)| {
+                entities_to_tick[*idx]
+                    .get_mob()
+                    .is_some_and(|mob| mob.requires_serial_tick(plugins))
+            })
             && schedule
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1608,12 +1614,15 @@ impl World {
                 }
                 let reports: Vec<_> = tickable
                     .par_iter()
-                    .map(|(index, _)| {
-                        entity_islands::EntityReach::of(
-                            entities_to_tick[*index].as_ref(),
-                            islands_config,
-                        )
-                    })
+                    .map_init(
+                        entity_islands::ContactSectionCacheGuard::new,
+                        |_, (index, _)| {
+                            entity_islands::EntityReach::of(
+                                entities_to_tick[*index].as_ref(),
+                                islands_config,
+                            )
+                        },
+                    )
                     .collect();
                 let block_write_checks: Vec<_> = reports
                     .iter()

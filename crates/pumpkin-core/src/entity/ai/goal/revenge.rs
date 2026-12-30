@@ -1,6 +1,6 @@
 use std::sync::{Arc, Weak};
 
-use super::{Controls, Goal};
+use super::{Controls, Goal, GoalReach};
 use crate::entity::EntityBase;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 
@@ -136,6 +136,29 @@ impl RevengeGoal {
 }
 
 impl Goal for RevengeGoal {
+    fn tick_reach(&self, mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        let mob_entity = mob.get_mob_entity();
+        let follow_range = self.track_target_goal.follow_range(mob_entity);
+        let mut links = Vec::new();
+        if let Some(target) = self.target.as_ref().and_then(Weak::upgrade) {
+            links.push(target.get_entity().entity_id);
+        }
+        if let Some(attacker) = mob_entity.living_entity.get_last_hurt_by_mob() {
+            links.push(attacker.get_entity().entity_id);
+        }
+        // Another entity in the same island may hurt this mob earlier in the tick and trigger alert_others.
+        let entities = if self.alert_others || self.alarm_when.is_some() {
+            follow_range.max(crate::entity::ai::util::goal_utils::ALERT_RANGE_Y) + 1.0
+        } else {
+            0.0
+        };
+        Some(GoalReach {
+            entities,
+            links,
+            ..GoalReach::default()
+        })
+    }
+
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         let mob_entity = mob.get_mob_entity();
         let living = &mob_entity.living_entity;
