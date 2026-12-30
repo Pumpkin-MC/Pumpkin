@@ -302,6 +302,8 @@ struct TrackingViewer {
     position_result: AtomicCell<Option<tokio::sync::oneshot::Receiver<bool>>>,
     bedrock_spawn_queued: AtomicBool,
     forgotten: AtomicBool,
+    missing_equipment_snapshot: AtomicBool,
+    missing_effects_snapshot: AtomicBool,
     player: Arc<Player>,
 }
 
@@ -317,6 +319,7 @@ pub struct TrackedEntity {
     pub track_deltas: bool,
     seen_by: RwLock<FxHashMap<Uuid, Arc<TrackingViewer>>>,
     deferred_player_moves: AtomicBool,
+    missing_pairing_snapshots: AtomicBool,
     retired: AtomicBool,
     /// Bedrock players in `seen_by`.
     bedrock_watchers: AtomicU32,
@@ -364,6 +367,7 @@ impl TrackedEntity {
             track_deltas,
             seen_by: RwLock::default(),
             deferred_player_moves: AtomicBool::new(false),
+            missing_pairing_snapshots: AtomicBool::new(false),
             retired: AtomicBool::new(false),
             bedrock_watchers: AtomicU32::new(0),
             last_section_pos: AtomicCell::new(last_section_pos),
@@ -1246,6 +1250,12 @@ impl TrackedEntity {
                         {
                             self.enqueue_java_pairing(client, viewer, data, None);
                         }
+                    } else {
+                        viewer
+                            .missing_equipment_snapshot
+                            .store(true, Ordering::Release);
+                        self.missing_pairing_snapshots
+                            .store(true, Ordering::Release);
                     }
                     if let Ok(effects) = living.active_effects.try_lock() {
                         for effect in effects.values() {
@@ -1259,6 +1269,12 @@ impl TrackedEntity {
                                 self.enqueue_java_pairing(client, viewer, data, None);
                             }
                         }
+                    } else {
+                        viewer
+                            .missing_effects_snapshot
+                            .store(true, Ordering::Release);
+                        self.missing_pairing_snapshots
+                            .store(true, Ordering::Release);
                     }
                 }
                 ClientPlatform::Bedrock(client) => {
@@ -1273,6 +1289,107 @@ impl TrackedEntity {
         self.send_pairing_passengers(viewer, entity);
         if let Some(vehicle) = entity.get_vehicle() {
             self.send_pairing_passengers(viewer, vehicle.get_entity());
+        }
+    }
+
+    fn flush_missing_pairing_snapshots(&self) {
+        if !self.missing_pairing_snapshots.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(living) = self.entity.get_living_entity() else {
+            self.missing_pairing_snapshots
+                .store(false, Ordering::Release);
+            return;
+        };
+        self.missing_pairing_snapshots
+            .store(false, Ordering::Release);
+        let viewers: Vec<Arc<TrackingViewer>> = {
+            let seen_by = self
+                .seen_by
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            seen_by
+                .values()
+                .filter(|viewer| {
+                    viewer.missing_equipment_snapshot.load(Ordering::Acquire)
+                        || viewer.missing_effects_snapshot.load(Ordering::Acquire)
+                })
+                .cloned()
+                .collect()
+        };
+        for viewer in &viewers {
+            let need_equipment = viewer
+                .missing_equipment_snapshot
+                .swap(false, Ordering::AcqRel);
+            let need_effects = viewer
+                .missing_effects_snapshot
+                .swap(false, Ordering::AcqRel);
+            match viewer.player.client.as_ref() {
+                ClientPlatform::Java(client) => {
+                    let Some(_guard) = self.lock_current_viewer(viewer) else {
+                        continue;
+                    };
+                    if need_equipment {
+                        if let Ok(gear) = living.entity_equipment.try_lock() {
+                            let equipment: Vec<_> = gear
+                                .equipment
+                                .iter()
+                                .filter(|(_, stack)| !stack.is_empty())
+                                .map(|(slot, stack)| {
+                                    (
+                                        slot.discriminant(),
+                                        ItemStackSerializer::from(stack.clone()),
+                                    )
+                                })
+                                .collect();
+                            if !equipment.is_empty()
+                                && let Ok(data) = client.serialize_packet(&CSetEquipment::new(
+                                    self.entity_id.into(),
+                                    equipment,
+                                ))
+                            {
+                                self.enqueue_java_pairing(client, viewer, data, None);
+                            }
+                        } else {
+                            viewer
+                                .missing_equipment_snapshot
+                                .store(true, Ordering::Release);
+                            self.missing_pairing_snapshots
+                                .store(true, Ordering::Release);
+                        }
+                    }
+                    if need_effects {
+                        if let Ok(effects) = living.active_effects.try_lock() {
+                            for effect in effects.values() {
+                                let (packet, _) = crate::entity::effect::effect_update_packets(
+                                    self.entity_id,
+                                    effect,
+                                    false,
+                                    pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
+                                );
+                                if let Ok(data) = client.serialize_packet(&packet) {
+                                    self.enqueue_java_pairing(client, viewer, data, None);
+                                }
+                            }
+                        } else {
+                            viewer
+                                .missing_effects_snapshot
+                                .store(true, Ordering::Release);
+                            self.missing_pairing_snapshots
+                                .store(true, Ordering::Release);
+                        }
+                    }
+                }
+                ClientPlatform::Bedrock(client) => {
+                    if need_equipment {
+                        self.send_bedrock_equipment(viewer, client, living);
+                    }
+                    if need_effects {
+                        self.send_bedrock_effects(viewer, client, living);
+                    }
+                }
+                ClientPlatform::SimulatedPlayer(_) => {}
+            }
         }
     }
 
@@ -1494,6 +1611,11 @@ impl TrackedEntity {
         use pumpkin_data::data_component_impl::EquipmentSlot;
         use pumpkin_data::item_stack::ItemStack;
         let Ok(guard) = living.entity_equipment.try_lock() else {
+            viewer
+                .missing_equipment_snapshot
+                .store(true, Ordering::Release);
+            self.missing_pairing_snapshots
+                .store(true, Ordering::Release);
             return;
         };
         let gear = guard.clone();
@@ -1851,6 +1973,8 @@ impl TrackedEntity {
             position_result: AtomicCell::new(None),
             bedrock_spawn_queued: AtomicBool::new(false),
             forgotten: AtomicBool::new(false),
+            missing_equipment_snapshot: AtomicBool::new(false),
+            missing_effects_snapshot: AtomicBool::new(false),
             player: player.clone(),
         });
         entry.insert(viewer.clone());
@@ -2958,6 +3082,7 @@ impl EntityTracker {
         }
 
         let send_changes = |tracked: &Arc<TrackedEntity>| {
+            tracked.flush_missing_pairing_snapshots();
             if tracked.entity.get_player().is_none() {
                 tracked.send_changes(world);
             } else if tracked.entity.get_entity().synched_data.is_dirty() {

@@ -334,8 +334,9 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Scoped thread-local cache for [`Level::read_chunk_sync`], tied to an [`UnloadHold`].
-pub struct ChunkReadCacheGuard<'a> {
+/// Scoped thread-local cache guard for [`Level::read_chunk_sync`], private so callers
+/// can only nest caches via [`UnloadHold::with_chunk_read_cache`] in strict LIFO order.
+struct ChunkReadCacheGuard<'a> {
     previous: Option<ChunkReadCache>,
     active: bool,
     _not_send: std::marker::PhantomData<(&'a UnloadHold<'a>, *const ())>,
@@ -359,10 +360,9 @@ impl Drop for ChunkReadCacheGuard<'_> {
 pub struct UnloadHold<'a>(&'a Level);
 
 impl UnloadHold<'_> {
-    /// Enables a thread-local 4x4 chunk cache for [`Level::read_chunk_sync`] on the current
-    /// thread while this hold prevents chunk unloads.
-    #[must_use]
-    pub fn chunk_read_cache(&self) -> ChunkReadCacheGuard<'_> {
+    /// Runs `f` with a thread-local 4x4 chunk cache enabled for [`Level::read_chunk_sync`]
+    /// on the current thread while this hold prevents chunk unloads.
+    pub fn with_chunk_read_cache<R>(&self, f: impl FnOnce() -> R) -> R {
         let cache = ChunkReadCache {
             level_ptr: std::ptr::from_ref(self.0) as usize,
             entries: std::array::from_fn(|_| None),
@@ -375,7 +375,7 @@ impl UnloadHold<'_> {
             })
             .ok()
             .flatten();
-        installed.map_or_else(
+        let _guard = installed.map_or_else(
             || ChunkReadCacheGuard {
                 previous: None,
                 active: false,
@@ -386,7 +386,8 @@ impl UnloadHold<'_> {
                 active: true,
                 _not_send: std::marker::PhantomData,
             },
-        )
+        );
+        f()
     }
 }
 

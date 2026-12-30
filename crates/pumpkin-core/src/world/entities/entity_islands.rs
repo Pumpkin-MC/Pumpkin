@@ -399,6 +399,8 @@ fn changes_on_contact(block: &Block) -> bool {
         || block.id == Block::CALIBRATED_SCULK_SENSOR.id
         || block.id == Block::LILY_PAD.id
         || block.id == Block::FARMLAND.id
+        || block.id == Block::WATER_CAULDRON.id
+        || block.id == Block::POWDER_SNOW_CAULDRON.id
         || block.id == Block::NETHER_PORTAL.id
         || block.id == Block::END_PORTAL.id
 }
@@ -783,18 +785,26 @@ fn prune_contacts(
     if reaches.len() >= 128 {
         let unloads = world.level.hold_unloads();
         let can_prune: Vec<bool> = reaches
-            .par_iter()
-            .zip(checks.par_iter())
-            .map_init(
-                || (unloads.chunk_read_cache(), FxHashMap::default()),
-                |(_chunk_cache, sections), (reach, check)| {
-                    if reach.block_writes.is_none() || !matches!(check, BlockWriteCheck::Contact) {
-                        return false;
-                    }
-                    let contact = contact_box(reach.body);
-                    !contact_may_change_blocks(world, &contact, sections)
-                },
-            )
+            .par_chunks(64)
+            .zip(checks.par_chunks(64))
+            .flat_map(|(reach_chunk, check_chunk)| {
+                unloads.with_chunk_read_cache(|| {
+                    let mut sections = FxHashMap::default();
+                    reach_chunk
+                        .iter()
+                        .zip(check_chunk.iter())
+                        .map(|(reach, check)| {
+                            if reach.block_writes.is_none()
+                                || !matches!(check, BlockWriteCheck::Contact)
+                            {
+                                return false;
+                            }
+                            let contact = contact_box(reach.body);
+                            !contact_may_change_blocks(world, &contact, &mut sections)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
             .collect();
         for (slot, prunable) in can_prune.into_iter().enumerate() {
             if prunable {
