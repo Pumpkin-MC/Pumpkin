@@ -4415,15 +4415,18 @@ impl LivingEntity {
     /// Vanilla `getLastDamageSource`: the last damage type and the entity id of its causing
     /// entity (0 when none), forgotten after 40 ticks.
     pub fn get_last_damage_source(&self) -> Option<(DamageType, i32)> {
-        let stamp = self.last_damage_stamp.load(Ordering::Relaxed);
         let mut last = self
             .last_damage_type
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Most mobs have no recent damage. Only lock the world clock to check an expiry.
+        let damage_type = (*last)?;
+        let stamp = self.last_damage_stamp.load(Relaxed);
         if self.entity.world.load().get_world_age() - stamp > 40 {
             *last = None;
+            return None;
         }
-        last.map(|damage_type| (damage_type, self.last_damage_attacker.load(Relaxed)))
+        Some((damage_type, self.last_damage_attacker.load(Relaxed)))
     }
 
     /// Entity id of the direct entity in `get_last_damage_source`.
@@ -5127,21 +5130,22 @@ impl LivingEntity {
         let success = !was_blocked || amount > 0.0;
 
         if success {
-            *self
+            let attacker = cause
+                .or(source)
+                .map_or(0, |attacker| attacker.get_entity().entity_id);
+            let stamp = world.get_world_age();
+            // Readers must see the type, attacker and timestamp of the same hit.
+            let mut last = self
                 .last_damage_type
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(damage_type);
-            self.last_damage_attacker.store(
-                cause
-                    .or(source)
-                    .map_or(0, |attacker| attacker.get_entity().entity_id),
-                Relaxed,
-            );
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.last_damage_attacker.store(attacker, Relaxed);
             self.last_damage_direct_entity.store(
                 source.map_or(0, |source| source.get_entity().entity_id),
                 Relaxed,
             );
-            self.last_damage_stamp.store(world.get_world_age(), Relaxed);
+            self.last_damage_stamp.store(stamp, Relaxed);
+            *last = Some(damage_type);
         }
 
         let Some(server) = world.server.upgrade() else {
@@ -6843,6 +6847,37 @@ mod ai_step_tests {
         fn is_mob_immobile(&self) -> bool {
             self.immobile || self.mob.living_entity.is_dead_or_dying()
         }
+    }
+
+    #[tokio::test]
+    async fn last_damage_source_expires_after_forty_ticks() -> TestResult {
+        use pumpkin_data::damage::DamageType;
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let hit_time = 100;
+        world.set_world_age(hit_time)?;
+        let mob = ProbeMob {
+            mob: MobEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(0.5, 64.0, 0.5),
+                &EntityType::COW,
+            )),
+            immobile: false,
+        };
+        let living = &mob.mob.living_entity;
+        assert!(living.get_last_damage_source().is_none());
+        assert!(living.damage(&mob, 1.0, DamageType::DROWN));
+        world.set_world_age(hit_time + 40)?;
+        assert_eq!(
+            living.get_last_damage_source(),
+            Some((DamageType::DROWN, 0))
+        );
+        world.set_world_age(hit_time + 41)?;
+        assert!(living.get_last_damage_source().is_none());
+        server.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]

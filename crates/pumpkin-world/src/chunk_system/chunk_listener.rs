@@ -1,13 +1,23 @@
 use super::ChunkPos;
 use crate::level::SyncChunk;
 use crossbeam::channel::{Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::sync::{Mutex, Weak};
 use tokio::sync::oneshot;
 
+struct ChunkRequest {
+    pos: ChunkPos,
+    holds_guest_admission: bool,
+    reply: oneshot::Sender<Result<SyncChunk, String>>,
+}
+
 #[expect(clippy::type_complexity)]
 pub struct ChunkListener {
-    single: Mutex<Vec<(ChunkPos, oneshot::Sender<Result<SyncChunk, String>>)>>,
+    closed: AtomicBool,
+    single: Mutex<Vec<ChunkRequest>>,
     global: Mutex<Vec<Sender<(ChunkPos, Weak<crate::chunk::ChunkData>)>>>,
 }
 
@@ -21,6 +31,7 @@ impl ChunkListener {
     #[must_use]
     pub const fn new() -> Self {
         Self {
+            closed: AtomicBool::new(false),
             single: Mutex::new(Vec::new()),
             global: Mutex::new(Vec::new()),
         }
@@ -30,11 +41,33 @@ impl ChunkListener {
         &self,
         pos: ChunkPos,
     ) -> oneshot::Receiver<Result<SyncChunk, String>> {
+        self.listen_or_loaded(pos, false, || None)
+    }
+
+    pub(crate) fn listen_or_loaded(
+        &self,
+        pos: ChunkPos,
+        holds_guest_admission: bool,
+        loaded: impl FnOnce() -> Option<SyncChunk>,
+    ) -> oneshot::Receiver<Result<SyncChunk, String>> {
         let (tx, rx) = oneshot::channel();
-        self.single
+        let mut single = self
+            .single
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((pos, tx));
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.closed.load(Ordering::Acquire) {
+            let _ = tx.send(Err("Level is shutting down".to_owned()));
+        } else if let Some(chunk) = loaded() {
+            // Publication may already have sent the only notification for
+            // this chunk. The listener lock closes the gap before registration.
+            let _ = tx.send(Ok(chunk));
+        } else {
+            single.push(ChunkRequest {
+                pos,
+                holds_guest_admission,
+                reply: tx,
+            });
+        }
         rx
     }
 
@@ -46,9 +79,8 @@ impl ChunkListener {
         let mut i = 0;
         let mut len = single.len();
         while i < len {
-            if single[i].0 == pos {
-                let (_, send) = single.remove(i);
-                let _ = send.send(Err(error.to_owned()));
+            if single[i].pos == pos {
+                let _ = single.remove(i).reply.send(Err(error.to_owned()));
                 len -= 1;
                 continue;
             }
@@ -58,11 +90,40 @@ impl ChunkListener {
 
     pub fn add_global_chunk_listener(&self) -> Receiver<(ChunkPos, Weak<crate::chunk::ChunkData>)> {
         let (tx, rx) = crossbeam::channel::unbounded();
+        let mut global = self
+            .global
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.closed.load(Ordering::Acquire) {
+            global.push(tx);
+        }
+        rx
+    }
+
+    // Registration checks closed under the same locks that drain the senders.
+    // Wake waiters outside the lock so a waker can register another request.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        let pending = std::mem::take(
+            &mut *self
+                .single
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         self.global
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(tx);
-        rx
+            .clear();
+        for request in pending {
+            let _ = request.reply.send(Err("Level is shutting down".to_owned()));
+        }
+    }
+
+    pub(super) fn cancel_guest_requests(&self, mut needs_generation: impl FnMut(ChunkPos) -> bool) {
+        self.single
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|request| !request.holds_guest_admission || !needs_generation(request.pos));
     }
 
     pub(super) fn has_pending_requests(&self) -> bool {
@@ -77,7 +138,7 @@ impl ChunkListener {
         self.single
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|(pos, _)| !blocked.contains(pos));
+            .retain(|request| !blocked.contains(&request.pos));
     }
 
     pub fn process_new_chunk(&self, pos: ChunkPos, chunk: &SyncChunk) {
@@ -89,9 +150,8 @@ impl ChunkListener {
             let mut i = 0;
             let mut len = single.len();
             while i < len {
-                if single[i].0 == pos {
-                    let (_, send) = single.remove(i);
-                    let _ = send.send(Ok(chunk.clone()));
+                if single[i].pos == pos {
+                    let _ = single.remove(i).reply.send(Ok(chunk.clone()));
                     // log::debug!("single listener {i} send {pos:?}");
                     len -= 1;
                     continue;
@@ -120,4 +180,24 @@ impl ChunkListener {
             }
         }
     }
+}
+
+#[test]
+fn closing_rejects_outstanding_and_late_chunk_requests() {
+    let listeners = ChunkListener::new();
+    let pos = ChunkPos::new(0, 0);
+    let mut pending = listeners.add_single_chunk_listener(pos);
+    let global = listeners.add_global_chunk_listener();
+    listeners.close();
+    listeners.process_new_chunk(pos, &crate::chunk::ChunkData::empty_sync(0, 0));
+    assert!(matches!(pending.try_recv(), Ok(Err(_))));
+    assert!(matches!(
+        listeners.add_single_chunk_listener(pos).try_recv(),
+        Ok(Err(_))
+    ));
+    assert!(matches!(
+        global.try_recv(),
+        Err(crossbeam::channel::TryRecvError::Disconnected)
+    ));
+    assert!(!listeners.has_pending_requests());
 }

@@ -289,12 +289,12 @@ async fn shared_locations_use_saved_structure_pieces_and_damage_uses_separate_am
     let mut level_info = (*world.level_info.load_full()).clone();
     level_info.day_time = 12000;
     world.level_info.store(std::sync::Arc::new(level_info));
-    world.set_time_of_day(12000);
+    assert!(world.set_time_of_day(12000).is_ok());
     assert!(loot::evaluate_predicate_value(
         &json!({"type":"time_check", "value":{"min":12000,"max":12000}}),
         &params
     ));
-    world.set_time_of_day(12001);
+    assert!(world.set_time_of_day(12001).is_ok());
     assert!(!loot::evaluate_predicate_value(
         &json!({"type":"time_check", "value":{"min":12000,"max":12000}}),
         &params

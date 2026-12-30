@@ -2,15 +2,12 @@
 use super::*;
 
 impl JavaClient {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Keep interaction validation and dispatch in order"
-    )]
-    pub fn handle_interact(
+    pub(crate) fn handle_interact(
         &self,
         player: &Arc<Player>,
         interact: &SInteract,
         server: &Arc<Server>,
+        regions: &mut crate::world::PacketRegions<'_>,
     ) {
         if !player.has_client_loaded() {
             return;
@@ -45,87 +42,39 @@ impl JavaClient {
                 player.try_send_client_packet(&CSetCamera::new(entity_id));
                 return;
             }
-            send_cancellable_blocking! {{
-                server;
+            let event = server.plugin_manager.fire_blocking(
+                server,
                 PlayerInteractEntityEvent::new(
                     player,
                     Arc::clone(&target),
                     action,
                     interact.target_position,
                     sneaking,
-                );
-
-                'after: {
-                    if !valid_target(player, &target, &event.target) {
-                        return;
-                    }
-                    match event.action {
-                        ActionType::Attack => {
-                            let config = &server.advanced_config.pvp;
-                            if !config.enabled {
-                                return;
-                            }
-
-                            if super::attack::is_invalid_attack_target(
-                                player,
-                                event.target.as_ref(),
-                            ) {
-                                if action == ActionType::Attack && Arc::ptr_eq(&target, &event.target)
-                                {
-                                    self.try_kick(&TextComponent::translate_cross(
-                                        translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED,
-                                        translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED,
-                                        [],
-                                    ));
-                                }
-                                return;
-                            }
-
-                            if let Some(player_victim) = event.target.get_player() {
-                                if player_victim.living_entity.health.load() <= 0.0 {
-                                    return;
-                                }
-                                if config.protect_creative
-                                    && player_victim.gamemode.load() == GameMode::Creative
-                                {
-                                    world
-                                        .play_sound(
-                                            Sound::EntityPlayerAttackNodamage,
-                                            SoundCategory::Players,
-                                            &player_victim.position(),
-                                        )
-                                        ;
-                                    return;
-                                }
-                            }
-                            player.attack(&event.target);
-                        }
-                        ActionType::Interact | ActionType::InteractAt => {
-                            if event.action == ActionType::InteractAt
-                                && let Some(pos) = interact.target_position
-                            {
-                                let mut at_event = crate::plugin::api::events::player::player_interact_at_entity::PlayerInteractAtEntityEvent::new(
-                                    player.clone(),
-                                    entity_id.0,
-                                    pos.x,
-                                    pos.y,
-                                    pos.z,
-                                    u8::from(interact.hand.map_or(0, |h| h.0) != 0),
-                                );
-                                at_event = server.plugin_manager.fire_blocking(server, at_event);
-                                if at_event.cancelled || !valid_target(player, &target, &event.target) {
-                                    return;
-                                }
-                            }
-                            let packet_hand = interact.hand.map_or(0, |hand| hand.0);
-                            let Ok(hand) = pumpkin_util::Hand::from_packet_id(packet_hand) else {
-                                return;
-                            };
-                            player.interact_on(server, &event.target, hand);
-                        }
-                    }
+                ),
+            );
+            if !event.cancelled && can_route_target(&target, &event.target) {
+                if event.action == ActionType::Attack
+                    && server.advanced_config.pvp.enabled
+                    && action == ActionType::Attack
+                    && Arc::ptr_eq(&target, &event.target)
+                    && super::attack::is_invalid_attack_target(player, event.target.as_ref())
+                {
+                    self.try_kick(&TextComponent::translate_cross(
+                        translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED,
+                        translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED,
+                        [],
+                    ));
+                    return;
                 }
-            }}
+                Self::finish_interaction(
+                    player,
+                    interact,
+                    event.target,
+                    event.action,
+                    server,
+                    regions,
+                );
+            }
         } else {
             // Entity not found
             send_cancellable_blocking! {{
@@ -145,18 +94,75 @@ impl JavaClient {
             }}
         }
     }
+
+    pub(crate) fn finish_interaction(
+        player: &Arc<Player>,
+        interact: &SInteract,
+        target: Arc<dyn EntityBase>,
+        action: ActionType,
+        server: &Arc<Server>,
+        regions: &mut crate::world::PacketRegions<'_>,
+    ) {
+        if action == ActionType::Attack {
+            if server.advanced_config.pvp.enabled {
+                Self::finish_attack(player, interact.entity_id.0, target, server, regions);
+            }
+            return;
+        }
+        if !player.has_client_loaded() || player.gamemode.load() == GameMode::Spectator {
+            return;
+        }
+        let Some(target) = regions.interaction_target(target, action) else {
+            return;
+        };
+        if !valid_target(player, interact.entity_id.0, &target) {
+            return;
+        }
+        if action == ActionType::InteractAt
+            && let Some(pos) = interact.target_position
+        {
+            let mut at_event = crate::plugin::api::events::player::player_interact_at_entity::PlayerInteractAtEntityEvent::new(
+                player.clone(),
+                target.get_entity().entity_id,
+                pos.x,
+                pos.y,
+                pos.z,
+                u8::from(interact.hand.map_or(0, |h| h.0) != 0),
+            );
+            at_event = server.plugin_manager.fire_blocking(server, at_event);
+            if at_event.cancelled || !valid_target(player, interact.entity_id.0, &target) {
+                return;
+            }
+        }
+        let packet_hand = interact.hand.map_or(0, |hand| hand.0);
+        let Ok(hand) = pumpkin_util::Hand::from_packet_id(packet_hand) else {
+            return;
+        };
+        player.interact_on(server, &target, hand);
+    }
+}
+
+// Retries keep the packet ID and the chosen target. Only the original object
+// can use that ID to skip the replacement checks.
+pub(super) fn can_route_target(
+    original: &Arc<dyn EntityBase>,
+    target: &Arc<dyn EntityBase>,
+) -> bool {
+    !target.get_entity().is_removed()
+        && (Arc::ptr_eq(original, target)
+            || original.get_entity().entity_id != target.get_entity().entity_id)
 }
 
 pub(super) fn valid_target(
     player: &Player,
-    original: &Arc<dyn EntityBase>,
+    original_id: i32,
     target: &Arc<dyn EntityBase>,
 ) -> bool {
     let entity = target.get_entity();
-    if entity.is_removed() {
+    if entity.is_removed() || !player.can_interact_with_entity(target.as_ref(), 1.0) {
         return false;
     }
-    if Arc::ptr_eq(original, target) {
+    if entity.entity_id == original_id {
         return true;
     }
     let world = player.world();
@@ -168,5 +174,32 @@ pub(super) fn valid_target(
         && target
             .get_living_entity()
             .is_none_or(crate::entity::living::LivingEntity::is_alive)
-        && player.can_interact_with_entity(target.as_ref(), 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        entity::{Entity, passive::cow::CowEntity},
+        test_support::TestWorld,
+    };
+    use pumpkin_data::entity::EntityType;
+
+    #[test]
+    fn another_entity_cannot_use_the_original_targets_id() {
+        let world = TestWorld::new();
+        let id = Entity::reserve_ids(1);
+        let cow = || -> Arc<dyn EntityBase> {
+            CowEntity::new(Entity::from_uuid_with_id(
+                id,
+                uuid::Uuid::new_v4(),
+                world.clone(),
+                Vector3::default(),
+                &EntityType::COW,
+            ))
+        };
+        let original = cow();
+        assert!(can_route_target(&original, &original));
+        assert!(!can_route_target(&original, &cow()));
+    }
 }
