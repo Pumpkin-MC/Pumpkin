@@ -167,10 +167,10 @@ impl<S: Send> ReservationState for Mutex<RegionState<S>> {
     }
 }
 
-#[derive(Default)]
 struct OperationStatus {
     running: AtomicBool,
     completed: AtomicU64,
+    stopped: Shared<oneshot::Receiver<()>>,
 }
 
 struct RegionReservation {
@@ -375,6 +375,20 @@ impl RegionContext {
     #[must_use]
     pub fn route(&self) -> RegionRoute {
         self.inner.route
+    }
+
+    /// Resolves when a held owner stops. A callback waiting to enter a plugin
+    /// can release its invocation so shutdown can finish draining this owner.
+    pub async fn wait_for_stop(&self) {
+        let signals: Vec<_> = self
+            .held_contexts()
+            .flat_map(|context| std::iter::once(context).chain(&context.inner.owners))
+            .filter_map(|context| context.inner.session.upgrade())
+            .map(|session| session.status.stopped.clone())
+            .collect();
+        if !signals.is_empty() {
+            let _ = futures::future::select_all(signals).await;
+        }
     }
 
     #[must_use]
@@ -838,7 +852,6 @@ pub struct RegionOwner<S> {
     state: Arc<Mutex<RegionState<S>>>,
     identity: Arc<()>,
     operation_lock: Arc<AsyncMutex<()>>,
-    stopped: Shared<oneshot::Receiver<()>>,
 }
 
 impl<S> Clone for RegionOwner<S> {
@@ -849,7 +862,6 @@ impl<S> Clone for RegionOwner<S> {
             state: self.state.clone(),
             identity: self.identity.clone(),
             operation_lock: self.operation_lock.clone(),
-            stopped: self.stopped.clone(),
         }
     }
 }
@@ -929,7 +941,11 @@ impl<S: Send + 'static> RegionOwner<S> {
     pub fn new(route: RegionRoute, state: S) -> Self {
         let (stop, stopped) = oneshot::channel();
         Self {
-            status: Arc::default(),
+            status: Arc::new(OperationStatus {
+                running: AtomicBool::new(false),
+                completed: AtomicU64::new(0),
+                stopped: stopped.shared(),
+            }),
             route,
             state: Arc::new(Mutex::new(RegionState {
                 state: Some(state),
@@ -944,7 +960,6 @@ impl<S: Send + 'static> RegionOwner<S> {
             })),
             identity: Arc::new(()),
             operation_lock: Arc::new(AsyncMutex::new(())),
-            stopped: stopped.shared(),
         }
     }
 
@@ -1154,7 +1169,7 @@ impl<S: Send + 'static> RegionOwner<S> {
             permit
         } else {
             let acquire = self.operation_lock.clone().lock_owned().fuse();
-            let stopped = self.stopped.clone().fuse();
+            let stopped = self.status.stopped.clone().fuse();
             futures::pin_mut!(acquire, stopped);
             futures::select_biased! {
                 _ = stopped => return Err(SchedulerError::Stopped),
@@ -1280,7 +1295,7 @@ impl<S: Send + 'static> RegionOwner<S> {
                 match reserved.poll(cx) {
                     Poll::Ready(result) => Poll::Ready(result),
                     Poll::Pending => {
-                        let signal = stopped.get_or_insert_with(|| self.stopped.clone());
+                        let signal = stopped.get_or_insert_with(|| self.status.stopped.clone());
                         let _ = ready!(signal.poll_unpin(cx));
                         Poll::Ready(Err(SchedulerError::Stopped))
                     }
@@ -1415,7 +1430,8 @@ impl<S: Send + 'static> RegionOwner<S> {
         // Subscribe only when work suspends. A successful admission still
         // validates every reservation before entering the callback.
         let stopped = async {
-            futures::future::select_all(owners.iter().map(|owner| owner.stopped.clone())).await
+            futures::future::select_all(owners.iter().map(|owner| owner.status.stopped.clone()))
+                .await
         }
         .fuse();
         let work = work.fuse();

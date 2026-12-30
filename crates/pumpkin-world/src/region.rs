@@ -334,6 +334,13 @@ impl DeferredRegions {
         Arc::make_mut(self.packet_origins.get_or_insert_with(Arc::default)).insert(id, origin);
     }
 
+    /// Keeps a player on the same turn if they move before a delayed region resumes.
+    pub fn pin_player(&mut self, id: i32, chunk: ChunkPos) -> Option<ChunkPos> {
+        *Arc::make_mut(self.packet_origins.get_or_insert_with(Arc::default))
+            .entry(id)
+            .or_insert(Some(chunk))
+    }
+
     /// Share the regular tick's player list with a delayed turn.
     pub fn copy_player_selection(&mut self, other: &Self) {
         self.packet_origins.clone_from(&other.packet_origins);
@@ -349,7 +356,7 @@ impl DeferredRegions {
         match origin {
             Some(None) => true,
             Some(Some(pos)) => self.contains_chunk(*pos),
-            None => self.contains_chunk(chunk),
+            None => self.only || self.contains_chunk(chunk),
         }
     }
 

@@ -348,7 +348,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .world_age = time + elapsed;
-            f.world.tick(&f.server);
+            f.world.tick(&f.server).await?;
             observed.push(f.shrieking());
         }
         assert_eq!(observed, [false, false, false, true]);
@@ -395,7 +395,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .world_age = time * 2 + 1;
-            f.world.tick(&server);
+            f.world.tick(&server).await?;
             let shrieks = positions
                 .iter()
                 .filter(|pos| {

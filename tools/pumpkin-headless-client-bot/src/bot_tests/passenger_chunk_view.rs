@@ -34,7 +34,7 @@ pub async fn run_passenger_chunk_view_test(
 
     let mut player = None;
     for _ in 0..MAX_POLL_TICKS {
-        server.tick();
+        server.tick().await.map_err(|error| error.to_string())?;
         tokio::time::sleep(Duration::from_millis(5)).await;
         player = world.get_player_by_name(BOT_NAME);
         if player.is_some() {
@@ -82,7 +82,7 @@ pub async fn run_passenger_chunk_view_test(
         break;
     }
     for _ in 0..10 {
-        server.tick();
+        server.tick().await.map_err(|error| error.to_string())?;
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
@@ -100,7 +100,7 @@ pub async fn run_passenger_chunk_view_test(
             horizontal_collision: false,
         })
         .await?;
-        server.tick();
+        server.tick().await.map_err(|error| error.to_string())?;
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 
@@ -111,7 +111,7 @@ pub async fn run_passenger_chunk_view_test(
     }
     let mut watched = player.watched_section.load().center;
     for _ in 0..MAX_POLL_TICKS {
-        server.tick();
+        server.tick().await.map_err(|error| error.to_string())?;
         tokio::time::sleep(Duration::from_millis(5)).await;
         watched = player.watched_section.load().center;
         if watched == expected {

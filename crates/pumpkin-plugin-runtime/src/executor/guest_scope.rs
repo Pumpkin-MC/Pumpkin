@@ -4,6 +4,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+use pumpkin_scheduler::RegionContext;
 use tokio::sync::oneshot;
 use wasmtime::component::{Accessor, ComponentNamedList, Func, Lift, Lower, TypedFunc};
 
@@ -14,7 +15,7 @@ use crate::chain::{ReentryContext, ReentryState, RootAdmissionGuard, sync_scope}
 ///
 /// Store data may only be borrowed by a synchronous closure. The underlying
 /// Wasmtime Store context is never exposed outside this crate.
-pub struct LegacyGuestScope<'a, T: 'static> {
+pub struct GuestScope<'a, T: 'static> {
     pub(super) accessor: &'a Accessor<T>,
     pub(super) guest_call_failure: Arc<GuestCallFailure>,
     pub(super) admission: RootAdmissionGuard,
@@ -24,13 +25,13 @@ pub struct LegacyGuestScope<'a, T: 'static> {
 }
 
 #[cfg(test)]
-impl<'a, T> LegacyGuestScope<'a, T> {
+impl<'a, T> GuestScope<'a, T> {
     pub(crate) const fn accessor(&self) -> &'a Accessor<T> {
         self.accessor
     }
 }
 
-impl<T> LegacyGuestScope<'_, T>
+impl<T> GuestScope<'_, T>
 where
     T: Send + 'static,
 {
@@ -104,19 +105,26 @@ where
         }
         let result = {
             let context = self.context;
+            let region = RegionContext::current();
+            let region_guard = region.as_ref().map(RegionContext::retain).transpose()?;
             // The export keeps running if this call is dropped, so it stays an active call of
             // this chain and keeps the admission until it returns.
             let active_context = self.reentry.enter_active_context(context);
             let lease = self.admission.clone();
             let (tx, rx) = oneshot::channel();
             let job: NativeExportJob = Box::new(move || {
-                let outcome = catch_unwind(AssertUnwindSafe(move || sync_scope(context, call)))
-                    .unwrap_or_else(|payload| {
-                        Err(wasmtime::Error::msg(format!(
-                            "Native WIT guest export panicked: {}",
-                            panic_message(&*payload)
-                        )))
-                    });
+                // A native export waits for imports on the Store thread. Each import
+                // acquires the region while it runs, so the export only carries its identity.
+                let outcome = catch_unwind(AssertUnwindSafe(move || {
+                    RegionContext::with_optional(region, || sync_scope(context, call))
+                }))
+                .unwrap_or_else(|payload| {
+                    Err(wasmtime::Error::msg(format!(
+                        "Native WIT guest export panicked: {}",
+                        panic_message(&*payload)
+                    )))
+                });
+                drop(region_guard);
                 drop(active_context);
                 drop(lease);
                 let _ = tx.send(outcome);

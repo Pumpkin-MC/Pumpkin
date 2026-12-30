@@ -247,6 +247,7 @@ impl ChunkEntityData {
 pub struct ChunkSections {
     pub count: usize,
     pub block_sections: RwLock<Box<[BlockPalette]>>,
+    block_revision: AtomicU64,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
     pub randomly_ticking_mask: RandomTickMask,
     pub biome_sections: RwLock<Box<[BiomePalette]>>,
@@ -594,6 +595,7 @@ impl ChunkSections {
         Self {
             count: num_sections,
             block_sections: RwLock::new(block_sections),
+            block_revision: AtomicU64::new(0),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
@@ -619,11 +621,18 @@ impl ChunkSections {
         Self {
             count,
             block_sections: RwLock::new(block_sections),
+            block_revision: AtomicU64::new(0),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
             min_y,
         }
+    }
+
+    /// Identifies block changes within this chunk's lifetime, including between saves.
+    #[must_use]
+    pub fn block_revision(&self) -> u64 {
+        self.block_revision.load(Ordering::Acquire)
     }
 
     #[must_use]
@@ -800,6 +809,7 @@ impl ChunkSections {
             if replaced_block_state_id == block_state_id {
                 return Some(replaced_block_state_id);
             }
+            self.block_revision.fetch_add(1, Ordering::Release);
 
             if (has_random_ticks(block_state_id) || has_random_ticking_fluid(block_state_id))
                 && random_tick_sections_guard.is_none()
@@ -1088,6 +1098,7 @@ impl ChunkData {
         }
 
         if modified {
+            self.section.block_revision.fetch_add(1, Ordering::Release);
             self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
         }
 
