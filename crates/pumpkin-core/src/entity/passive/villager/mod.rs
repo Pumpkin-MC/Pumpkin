@@ -1940,6 +1940,23 @@ impl Mob for VillagerEntity {
         if profession == VillagerProfession::Farmer {
             return None;
         }
+        // `ShowTradesToPlayer` equips offer outputs in the main hand mid-tick; reject custom
+        // offers with attribute modifiers that could raise `MOVEMENT_SPEED` after planning.
+        let has_custom_offer_modifiers = self
+            .offers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|offer| {
+                offer
+                    .output
+                    .0
+                    .get_data_component::<pumpkin_data::data_component_impl::AttributeModifiersImpl>()
+                    .is_some_and(|mods| !mods.attribute_modifiers.is_empty())
+            });
+        if has_custom_offer_modifiers {
+            return None;
+        }
         let entity = self.get_entity();
         let world = entity.world.load();
         if world.has_any_poi_cached() || world.has_any_raid_cached() {

@@ -1194,31 +1194,75 @@ impl World {
                     let chunk_cache = unload_hold.chunk_read_cache();
                     let contact_cache = entity_islands::ContactSectionCacheGuard::new();
                     let mut contact_sections = rustc_hash::FxHashMap::default();
-                    let mut read_only_players: Vec<&Arc<crate::entity::player::Player>> =
+                    let mut read_only_players: Vec<(usize, &Arc<crate::entity::player::Player>)> =
                         Vec::with_capacity(players.len());
-                    let mut local_write_players: Vec<&Arc<crate::entity::player::Player>> =
+                    let mut local_write_players: Vec<(usize, &Arc<crate::entity::player::Player>)> =
                         Vec::new();
-                    let mut serial_players: Vec<&Arc<crate::entity::player::Player>> = Vec::new();
-                    for player in &players {
+                    let mut serial_players: Vec<(usize, &Arc<crate::entity::player::Player>)> =
+                        Vec::new();
+                    let mut serial_chunks: rustc_hash::FxHashSet<(i32, i32)> =
+                        rustc_hash::FxHashSet::default();
+                    for (player_idx, player) in players.iter().enumerate() {
                         if !Arc::ptr_eq(&player.world(), &world) {
                             continue;
                         }
-                        let has_cross_chunk_side_effects =
-                            player.mining.load(std::sync::atomic::Ordering::Relaxed)
-                                || player
-                                    .has_delayed_destroy
-                                    .load(std::sync::atomic::Ordering::Relaxed)
-                                || player.camera_target_id.load().is_some()
-                                || player.is_sleeping()
-                                || player
-                                    .living_entity
-                                    .has_effect(&pumpkin_data::effect::StatusEffect::RAID_OMEN)
-                                || player
-                                    .living_entity
-                                    .has_effect(&pumpkin_data::effect::StatusEffect::BAD_OMEN)
-                                || !entity_islands::links_of(player.as_ref()).is_empty();
+                        let active_spear_use = player
+                            .living_entity
+                            .item_use_time
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                            > 0
+                            && player
+                                .living_entity
+                                .item_in_use
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .as_ref()
+                                .is_some_and(|stack| {
+                                    stack
+                                        .get_data_component::<pumpkin_data::data_component_impl::KineticWeaponImpl>()
+                                        .is_some()
+                                });
+                        let is_mining = player.mining.load(std::sync::atomic::Ordering::Relaxed);
+                        let is_delayed_destroy = player
+                            .has_delayed_destroy
+                            .load(std::sync::atomic::Ordering::Relaxed);
+                        let has_cross_chunk_side_effects = is_mining
+                            || is_delayed_destroy
+                            || player.camera_target_id.load().is_some()
+                            || player.is_sleeping()
+                            || player
+                                .living_entity
+                                .auto_spin_attack_ticks
+                                .load(std::sync::atomic::Ordering::Relaxed)
+                                > 0
+                            || active_spear_use
+                            || player
+                                .living_entity
+                                .has_effect(&pumpkin_data::effect::StatusEffect::RAID_OMEN)
+                            || player
+                                .living_entity
+                                .has_effect(&pumpkin_data::effect::StatusEffect::BAD_OMEN)
+                            || !entity_islands::links_of(player.as_ref()).is_empty();
                         if has_cross_chunk_side_effects {
-                            serial_players.push(player);
+                            let c = player.get_entity().chunk_pos.load();
+                            serial_chunks.insert((c.x, c.y));
+                            if is_mining {
+                                let mc = player
+                                    .mining_pos
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .chunk_position();
+                                serial_chunks.insert((mc.x, mc.y));
+                            }
+                            if is_delayed_destroy {
+                                let dc = player
+                                    .delayed_destroy_pos
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .chunk_position();
+                                serial_chunks.insert((dc.x, dc.y));
+                            }
+                            serial_players.push((player_idx, player));
                             continue;
                         }
                         let has_boots = !player
@@ -1237,19 +1281,46 @@ impl World {
                                 &mut contact_sections,
                             );
                         if may_write_locally {
-                            local_write_players.push(player);
+                            local_write_players.push((player_idx, player));
                         } else {
-                            read_only_players.push(player);
+                            read_only_players.push((player_idx, player));
                         }
                     }
                     drop(contact_cache);
                     drop(chunk_cache);
+                    // Pull any player within 2 chunks of a serial player (or their mining target)
+                    // into `serial_players` so original world tick order is preserved around them.
+                    if !serial_chunks.is_empty() {
+                        let near_serial = |player: &Arc<crate::entity::player::Player>| {
+                            let c = player.get_entity().chunk_pos.load();
+                            (-2..=2).any(|dx| {
+                                (-2..=2).any(|dz| serial_chunks.contains(&(c.x + dx, c.y + dz)))
+                            })
+                        };
+                        read_only_players.retain(|&(idx, player)| {
+                            if near_serial(player) {
+                                serial_players.push((idx, player));
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        local_write_players.retain(|&(idx, player)| {
+                            if near_serial(player) {
+                                serial_players.push((idx, player));
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        serial_players.sort_unstable_by_key(|&(idx, _)| idx);
+                    }
                     if !read_only_players.is_empty() {
                         read_only_players
                             .par_iter()
                             .map_init(
                                 || unload_hold.chunk_read_cache(),
-                                |_cache, player| {
+                                |_cache, &(_, player)| {
                                     if Arc::ptr_eq(&player.world(), &world) {
                                         player.tick(&ticking_server);
                                     }
@@ -1258,7 +1329,7 @@ impl World {
                             .for_each(|()| {});
                     }
                     if local_write_players.len() <= 1 {
-                        for player in local_write_players {
+                        for (_, player) in local_write_players {
                             if Arc::ptr_eq(&player.world(), &world) {
                                 player.tick(&ticking_server);
                             }
@@ -1278,10 +1349,12 @@ impl World {
                                 n,
                                 rustc_hash::FxBuildHasher,
                             );
-                        for (idx, player) in local_write_players.iter().enumerate() {
+                        // Use 3-chunk radius (48-64 blocks) so writers on the same 41-block
+                        // tripwire line always share one ordered group.
+                        for (idx, &(_, player)) in local_write_players.iter().enumerate() {
                             let chunk = player.get_entity().chunk_pos.load();
-                            for dx in -1..=1 {
-                                for dz in -1..=1 {
+                            for dx in -3..=3 {
+                                for dz in -3..=3 {
                                     if let Some(&other) =
                                         chunk_owner.get(&(chunk.x + dx, chunk.y + dz))
                                     {
@@ -1299,7 +1372,7 @@ impl World {
                             usize,
                             Vec<&Arc<crate::entity::player::Player>>,
                         > = rustc_hash::FxHashMap::default();
-                        for (idx, player) in local_write_players.into_iter().enumerate() {
+                        for (idx, (_, player)) in local_write_players.into_iter().enumerate() {
                             let root = find(&mut parent, idx);
                             grouped.entry(root).or_default().push(player);
                         }
@@ -1314,7 +1387,7 @@ impl World {
                         });
                     }
                     drop(unload_hold);
-                    for player in serial_players {
+                    for (_, player) in serial_players {
                         if Arc::ptr_eq(&player.world(), &world) {
                             player.tick(&ticking_server);
                         }

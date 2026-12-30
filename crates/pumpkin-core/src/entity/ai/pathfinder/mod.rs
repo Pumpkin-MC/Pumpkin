@@ -987,6 +987,9 @@ impl PathNavigation {
         } else if let Some(target) = self.target_pos {
             self.path = None;
             self.path = self.create_path(entity, target.0.to_f64(), self.reach_range);
+            if self.path.as_ref().is_some_and(|path| !path.is_done()) {
+                self.trim_path_if_needed(entity);
+            }
             self.time_last_recompute = world_age;
             self.has_delayed_recomputation = self.publish_path(entity);
         }

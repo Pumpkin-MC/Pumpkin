@@ -3558,9 +3558,7 @@ impl LivingEntity {
                 .entity_equipment
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .equipment
-                .remove(slot)
-                .unwrap_or_else(|| ItemStack::EMPTY.clone());
+                .put(slot, ItemStack::EMPTY.clone());
             if item.is_empty() {
                 continue;
             }
@@ -4096,11 +4094,13 @@ impl LivingEntity {
                     .entity_equipment
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(stack) = equipment_guard.equipment.get_mut(&slot) {
+                let mut stack = equipment_guard.get(&slot);
+                if !stack.is_empty() {
                     let break_sound = stack
                         .get_data_component::<pumpkin_data::data_component_impl::BreakSoundImpl>()
                         .map(|bs| bs.sound.clone());
-                    if stack.damage_item(durability_damage) == DamageResult::Broken {
+                    let broken = stack.damage_item(durability_damage) == DamageResult::Broken;
+                    if broken {
                         if let Some(ref sound) = break_sound {
                             world.play_sound_event(sound, SoundCategory::Neutral, &player_pos);
                         }
@@ -4115,6 +4115,8 @@ impl LivingEntity {
 
                         self.sync_equipment_mutation(&slot, broken_stack);
                         self.clear_active_hand();
+                    } else {
+                        equipment_guard.put(&slot, stack);
                     }
                 }
             }

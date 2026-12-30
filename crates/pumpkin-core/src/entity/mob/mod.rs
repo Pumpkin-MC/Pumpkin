@@ -1840,11 +1840,22 @@ impl MobEntity {
             vertical + r.y + 1.0,
             horizontal + r.z + 1.0,
         );
+        // Expand search to catch moving items that can travel into `pickup_area` earlier this tick.
+        let search_area = pickup_area.expand(4.0, 4.0, 4.0);
         world
             .entity_index
-            .query_types_pure(&world.entities, pickup_area, |ty| ty == &EntityType::ITEM)
-            .next()
-            .is_some()
+            .query_types_pure(&world.entities, search_area, |ty| ty == &EntityType::ITEM)
+            .any(|item| {
+                let item_entity = item.get_entity();
+                let item_box = item_entity.bounding_box.load();
+                if item_box.intersects(&pickup_area) {
+                    return true;
+                }
+                let vel = item_entity.velocity.load();
+                let moved_box =
+                    item_box.expand(vel.x.abs() + 0.25, vel.y.abs() + 0.25, vel.z.abs() + 0.25);
+                moved_box.intersects(&pickup_area)
+            })
     }
 
     /// What this mob can touch next tick, if its species and goals are audited.
