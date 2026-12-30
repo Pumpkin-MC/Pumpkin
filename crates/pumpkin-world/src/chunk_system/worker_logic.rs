@@ -147,7 +147,7 @@ fn process_loaded_chunk(
         Chunk::Proto(Box::new(proto))
     }
 }
- 
+
 pub async fn io_read_work(
     recv: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Vec<ChunkPos>>>>,
     send: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
