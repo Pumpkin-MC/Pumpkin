@@ -8,9 +8,15 @@ use std::sync::Arc;
 
 pub const MIN_DISTANCE: f64 = 2.0;
 
-// Commands in another dimension can change equipment between planning and targeting.
+// Commands in another dimension can change equipment between planning and targeting,
+// so once any entity equips a visibility-amplifying item (> 1.0), fall back to MAX_VISIBILITY.
 pub(crate) fn max_player_distance(range: f64) -> f64 {
-    (range * f64::from(MobVisibilityImpl::MAX_VISIBILITY)).max(MIN_DISTANCE)
+    let scale = if pumpkin_inventory::entity_equipment::has_high_mob_visibility_equipped() {
+        f64::from(MobVisibilityImpl::MAX_VISIBILITY)
+    } else {
+        1.0
+    };
+    (range * scale).max(MIN_DISTANCE)
 }
 
 pub type PredicateFn = dyn Fn(&LivingEntity, &World) -> bool + Send + Sync;

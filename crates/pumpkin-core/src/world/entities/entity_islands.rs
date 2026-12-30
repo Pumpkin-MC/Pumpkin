@@ -673,8 +673,9 @@ fn resolve_motion(
                 threats.insert(threats.boxes.len(), reach.entities, &mut budget)?;
             }
             EntityReach::Audited(audited) if audited.can_knock_back => {
-                let reach = grown_body(audited, config.knockback_reach)
-                    .expand_all(audited.entities.max(3.0));
+                // Melee knockback only affects targets within movement + melee reach,
+                // not the mob's full target-sight (`audited.entities`) radius.
+                let reach = grown_body(audited, config.knockback_reach).expand_all(3.0);
                 threats.insert(threats.boxes.len(), reach, &mut budget)?;
             }
             EntityReach::Audited(_) => {}

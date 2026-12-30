@@ -1990,15 +1990,19 @@ impl Mob for VillagerEntity {
             .mob_entity
             .living_entity
             .get_attribute_value(&Attributes::FOLLOW_RANGE);
-        // PlayerSensor filters by follow range before visibility. A player it can
-        // select could gain Hero of the Village before GiveGiftToHero runs.
+        // GiveGiftToHero can throw gift items when a nearby player has Hero of the Village.
+        // Without active raids (checked above), no entity tick can grant Hero of the Village,
+        // so only nearby players currently holding the effect need conservative planning.
         let players = world.players.load_full();
         if !players.is_empty()
             && world
                 .entity_index
                 .query_players(&players, moved.expand_all(follow_range))
-                .next()
-                .is_some()
+                .any(|player| {
+                    player
+                        .living_entity
+                        .has_effect(&pumpkin_data::effect::StatusEffect::HERO_OF_THE_VILLAGE)
+                })
         {
             return None;
         }
@@ -2111,8 +2115,7 @@ fn collect_villager_brain_audit(
         use crate::entity::ai::brain::memory::types;
         // Any stored POI/bed/door/breeding/golem memory can trigger POI mutations,
         // door toggles, baby spawns, or iron golem spawns outside audited bounds.
-        if brain.has_memory_value(types::NEAREST_VISIBLE_PLAYER.id())
-            || brain.has_memory_value(types::LAST_SLEPT.id())
+        if brain.has_memory_value(types::LAST_SLEPT.id())
             || brain.has_memory_value(types::HOME.id())
             || brain.has_memory_value(types::JOB_SITE.id())
             || brain.has_memory_value(types::POTENTIAL_JOB_SITE.id())
@@ -2127,6 +2130,15 @@ fn collect_villager_brain_audit(
                 .is_some_and(|sites| !sites.is_empty())
         {
             return (true, 0.0);
+        }
+        if let Some(player) = brain.get(types::NEAREST_VISIBLE_PLAYER) {
+            if player
+                .living_entity
+                .has_effect(&pumpkin_data::effect::StatusEffect::HERO_OF_THE_VILLAGE)
+            {
+                return (true, 0.0);
+            }
+            links.push(player.entity_id());
         }
         // `InteractWithDoor` reads `types::PATH` from Brain memory (priority 0, before MoveToTargetSink).
         if let Some(path) = brain.get(types::PATH)
