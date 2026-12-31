@@ -1935,11 +1935,11 @@ impl BedrockClient {
                 .blob_cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for hash in packet.hit_hashes {
+            for hash in packet.found_ids {
                 cache.remove(hash);
             }
-            let mut missing_blobs = Vec::with_capacity(packet.miss_hashes.len());
-            for hash in packet.miss_hashes {
+            let mut missing_blobs = Vec::with_capacity(packet.missing_ids.len());
+            for hash in packet.missing_ids {
                 if let Some(blob) = cache.get(hash) {
                     missing_blobs.push(MissingBlobData {
                         blob_id: hash,

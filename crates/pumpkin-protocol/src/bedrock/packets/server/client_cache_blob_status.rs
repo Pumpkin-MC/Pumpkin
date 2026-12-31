@@ -7,15 +7,17 @@ use crate::serial::PacketRead;
 const MAX_BLOB_IDS: u32 = 4095;
 
 /// Sent by the client to report cache hits and misses for chunk blobs requested by the server.
+///
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/client-cache-blob-status-packet/>
 #[derive(PacketRead)]
 #[packet(135)]
 pub struct SClientCacheBlobStatus {
     /// Hashes of chunk blobs not found in the client cache, which the server must send.
     #[serial(max_items = MAX_BLOB_IDS)]
-    pub miss_hashes: Vec<u64>,
+    pub missing_ids: Vec<u64>,
     /// Hashes of chunk blobs successfully retrieved from the client cache.
     #[serial(max_items = MAX_BLOB_IDS)]
-    pub hit_hashes: Vec<u64>,
+    pub found_ids: Vec<u64>,
 }
 
 #[cfg(test)]
@@ -38,8 +40,8 @@ mod tests {
         let full =
             SClientCacheBlobStatus::read(&mut payload(MAX_BLOB_IDS, MAX_BLOB_IDS).as_slice())
                 .unwrap();
-        assert_eq!(full.miss_hashes.len(), MAX_BLOB_IDS as usize);
-        assert_eq!(full.hit_hashes.len(), MAX_BLOB_IDS as usize);
+        assert_eq!(full.missing_ids.len(), MAX_BLOB_IDS as usize);
+        assert_eq!(full.found_ids.len(), MAX_BLOB_IDS as usize);
 
         for (miss_count, hit_count) in [(MAX_BLOB_IDS + 1, 0), (0, MAX_BLOB_IDS + 1)] {
             let err = SClientCacheBlobStatus::read(&mut payload(miss_count, hit_count).as_slice())
