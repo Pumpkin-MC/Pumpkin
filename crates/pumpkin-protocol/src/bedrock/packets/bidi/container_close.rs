@@ -5,6 +5,8 @@ use pumpkin_macros::packet;
 use crate::serial::{PacketRead, PacketWrite};
 
 /// Sent by either client or server to close an open container inventory window.
+///
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/container-close-packet/>
 #[derive(Debug, PacketWrite, PacketRead)]
 #[packet(47)]
 pub struct BContainerClose {
