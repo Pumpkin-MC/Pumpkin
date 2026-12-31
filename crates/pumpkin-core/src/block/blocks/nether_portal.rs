@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::{
     block::{
         BlockBehaviour, GetStateForNeighborUpdateArgs, OnEntityCollisionArgs, OnStateReplacedArgs,
-        RandomTickArgs,
+        RandomTickArgs, is_face_sturdy,
     },
     entity::r#type::from_type,
     world::portal::nether::NetherPortal,
@@ -77,11 +77,7 @@ impl BlockBehaviour for NetherPortalBlock {
             bottom_pos = bottom_pos.down();
         }
 
-        if args
-            .world
-            .get_block_state(&bottom_pos)
-            .is_side_solid(BlockDirection::Up)
-        {
+        if is_face_sturdy(args.world, &bottom_pos, BlockDirection::Up) {
             let spawn_pos = Vector3::new(
                 bottom_pos.0.x as f64 + 0.5,
                 (bottom_pos.0.y + 1) as f64,

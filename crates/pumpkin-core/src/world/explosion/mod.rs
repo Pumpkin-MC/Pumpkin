@@ -774,6 +774,7 @@ impl<'a> Explosion<'a> {
                     {
                         continue;
                     }
+                    let target = world.get_block_entity(pos);
                     let items = drop_items.then(|| {
                         let params = LootContextParameters {
                             block_state: Some(state),
@@ -783,6 +784,9 @@ impl<'a> Explosion<'a> {
                         };
                         roll_loot(world, block, &params)
                     });
+                    if !world.still_has_block_entity(pos, target.as_ref()) {
+                        continue;
+                    }
                     let infested = block.id.host_by_infested().is_some();
                     let args = ExplodeArgs {
                         world,

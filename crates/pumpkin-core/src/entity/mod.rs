@@ -1,5 +1,6 @@
 use crate::block::blocks::bubble_column;
 use crate::block::entities::piston;
+use crate::block::is_collision_shape_full_block;
 use crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::{
@@ -4264,12 +4265,7 @@ impl Entity {
 
             let offset = dir.to_offset();
 
-            if self
-                .world
-                .load()
-                .get_block_state(&block_pos.offset(offset))
-                .is_full_cube()
-            {
+            if is_collision_shape_full_block(&**self.world.load(), &block_pos.offset(offset)) {
                 continue;
             }
 

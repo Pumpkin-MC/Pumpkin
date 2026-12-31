@@ -7,6 +7,7 @@ use pumpkin_data::{
         RepeaterLikeProperties, WallTorchLikeProperties,
     },
     data_component_impl::{ContainerImpl, ContainerLootImpl},
+    entity::EntityType,
     item::Item,
     item_stack::ItemStack,
 };
@@ -21,7 +22,11 @@ use pumpkin_util::{
 use crate::{
     block::entities::BlockEntity,
     data::datapack::loot_table_loader::parse_loot_table,
-    entity::{item::ItemEntity, player::Player},
+    entity::{
+        item::ItemEntity,
+        mob::{MobEntity, spawn::EntitySpawnReason},
+        player::Player,
+    },
     server::server_test_manager::server_world,
     world::{
         World,
@@ -39,6 +44,15 @@ async fn rotated(test: &GameTestContext, state_id: BlockStateId) -> GameTestResu
 
 async fn is_lit(test: &GameTestContext, pos: &BlockPos) -> bool {
     RedstoneOreLikeProperties::from_state_id(test.block_state_id(pos).await).lit
+}
+
+fn spawns_on(test: &GameTestContext, floor: &BlockPos) -> GameTestResult<bool> {
+    Ok(MobEntity::check_mob_spawn_rules(
+        &EntityType::ZOMBIE,
+        server_world(test)?.as_ref(),
+        &test.absolute_pos(floor).up(),
+        EntitySpawnReason::Natural,
+    ))
 }
 
 async fn set_loot_box(
@@ -310,6 +324,7 @@ pub(super) async fn test_shulker_box_open_lid(test: GameTestContext) -> GameTest
                 test.assert_block_present(&side_torch, &Block::WALL_TORCH)
                     .await?;
                 test.assert_true(is_lit(&test, &lamp).await, "A closed box conducts power")?;
+                test.assert_true(spawns_on(&test, &supporting)?, "Mobs spawn on a closed box")?;
                 opener.use_block(&test.absolute_pos(&supporting), Hand::Right)
             }
         })
@@ -319,6 +334,10 @@ pub(super) async fn test_shulker_box_open_lid(test: GameTestContext) -> GameTest
             async move {
                 test.assert_block_present(&side_torch, &Block::AIR).await?;
                 test.assert_false(is_lit(&test, &lamp).await, "An open box conducts no power")?;
+                test.assert_false(
+                    spawns_on(&test, &supporting)?,
+                    "No mob spawns on an open box",
+                )?;
                 player(server_world(&test)?.as_ref(), id)?.close_handled_screen();
                 opener.use_block(&test.absolute_pos(&carrying), Hand::Right)
             }

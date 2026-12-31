@@ -1,5 +1,5 @@
-use crate::block::PathComputationType;
 use crate::block::blocks::campfire::CampfireBlock;
+use crate::block::{PathComputationType, is_open_shulker_box_face};
 use crate::entity::EntityBase;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnRuleLevel, finalize_spawn};
 use crate::entity::r#type::{check_spawn_rules, from_type};
@@ -1091,7 +1091,7 @@ fn spawn_category_for_position_with(
 ) -> bool {
     let y_start = pos.0.y;
     let state = get_block_state_cached_or_world(world, Some((chunk_pos, chunk)), &pos);
-    if state.is_solid_block() {
+    if world.is_redstone_conductor(&pos, state) {
         return false;
     }
 
@@ -1539,29 +1539,36 @@ fn is_spawn_position_ok_with(
             if !Fluid::of_block_state(cur.id).has_tag(&MINECRAFT_WATER) {
                 return false;
             }
-            let above_state = get_block_state_cached_or_world(world, cached, &block_pos.up());
-            !above_state.is_solid_block()
+            let above_pos = block_pos.up();
+            let above_state = get_block_state_cached_or_world(world, cached, &above_pos);
+            !world.is_redstone_conductor(&above_pos, above_state)
         }
         SpawnLocation::OnGround => {
             if !within_bounds {
                 return false;
             }
-            let down = get_block_state_cached_or_world(world, cached, &block_pos.down());
-            if !is_valid_spawn_floor(down, entity_type) {
+            let down_pos = block_pos.down();
+            let down = get_block_state_cached_or_world(world, cached, &down_pos);
+            if !is_valid_spawn_floor(down, entity_type)
+                || is_open_shulker_box_face(world, &down_pos, BlockDirection::Up)
+            {
                 return false;
             }
             let cur = get_block_state_cached_or_world(world, cached, block_pos);
             if !is_valid_empty_spawn_block(
                 world.as_ref(),
+                block_pos,
                 cur,
                 Fluid::of_block_state(cur.id),
                 entity_type,
             ) {
                 return false;
             }
-            let up = get_block_state_cached_or_world(world, cached, &block_pos.up());
+            let up_pos = block_pos.up();
+            let up = get_block_state_cached_or_world(world, cached, &up_pos);
             is_valid_empty_spawn_block(
                 world.as_ref(),
+                &up_pos,
                 up,
                 Fluid::of_block_state(up.id),
                 entity_type,
@@ -1657,11 +1664,18 @@ pub fn is_spawn_position_ok_cache(
             is_valid_spawn_below
                 && is_valid_empty_spawn_block(
                     world,
+                    block_pos,
                     state,
                     Fluid::of_block_state(state.id),
                     entity_type,
                 )
-                && is_valid_empty_spawn_block(world, up, Fluid::of_block_state(up.id), entity_type)
+                && is_valid_empty_spawn_block(
+                    world,
+                    &block_pos.up(),
+                    up,
+                    Fluid::of_block_state(up.id),
+                    entity_type,
+                )
         }
         SpawnLocation::Unrestricted => true,
     }
@@ -1670,11 +1684,12 @@ pub fn is_spawn_position_ok_cache(
 #[must_use]
 pub fn is_valid_empty_spawn_block(
     level: &dyn SpawnRuleLevel,
+    pos: &BlockPos,
     state: &'static BlockState,
     fluid: &'static Fluid,
     entity_type: &'static EntityType,
 ) -> bool {
-    if state.is_full_cube() {
+    if state.is_full_cube() && level.open_shulker_box_lid(pos).is_none() {
         return false;
     }
     let block = Block::from_state_id(state.id);

@@ -1,6 +1,7 @@
 //! Block and entity collision queries on `World` (vanilla `CollisionGetter`).
 
 use super::World;
+use crate::block::{is_face_sturdy, is_open_shulker_box_side};
 use crate::entity::{Entity, EntityBase};
 use pumpkin_data::block_properties::blocks_movement;
 use pumpkin_data::fluid::FluidState;
@@ -119,7 +120,6 @@ impl World {
         }
 
         let block = Block::from_state_id(id);
-        let state = BlockState::from_id(id);
 
         // Doesn't count blue ice or packed ice
 
@@ -127,7 +127,7 @@ impl World {
             return false;
         }
 
-        state.is_side_solid(direction)
+        is_face_sturdy(self, &pos, direction)
     }
 
     pub fn check_outline<F>(
@@ -425,7 +425,7 @@ impl World {
                 |shape| BlockState::collision_shape_is_face_full(std::iter::once(shape), face),
             )
         } else {
-            state.is_collision_face_full(face)
+            state.is_collision_face_full(face) && !is_open_shulker_box_side(self, pos, face)
         }
     }
 
@@ -476,6 +476,7 @@ impl World {
         let max_y = state
             .get_block_collision_shapes_at(pos)
             .map(|s| s.max.y)
+            .chain(self.open_shulker_box_lid(pos).map(|(_, lid)| lid.max.y))
             .fold(f64::NEG_INFINITY, f64::max);
         if max_y != f64::NEG_INFINITY {
             return max_y;
@@ -486,6 +487,7 @@ impl World {
         let below_max_y = below_state
             .get_block_collision_shapes_at(&below)
             .map(|s| s.max.y)
+            .chain(self.open_shulker_box_lid(&below).map(|(_, lid)| lid.max.y))
             .fold(f64::NEG_INFINITY, f64::max);
         if below_max_y >= 1.0 {
             below_max_y - 1.0

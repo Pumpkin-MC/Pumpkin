@@ -1,5 +1,5 @@
 use super::{BlockEntity, BlockEntityChanges};
-use crate::block::push_entities_up;
+use crate::block::{is_open_shulker_box_face, is_open_shulker_box_side, push_entities_up};
 use crate::plugin::api::events::block::block_spread::BlockSpreadEvent;
 use crate::plugin::block::SculkBloomEvent;
 use crate::world::{
@@ -390,6 +390,11 @@ impl SculkLevel for CatalystLevel<'_> {
     fn sculk_is_face_sturdy(&self, pos: BlockPos, face: BlockDirection) -> bool {
         self.sculk_get(pos)
             .is_some_and(|s| s.to_state().is_side_solid(face))
+            && !is_open_shulker_box_face(self.0, &pos, face)
+    }
+
+    fn sculk_is_open_shulker_box_side(&self, pos: BlockPos, face: BlockDirection) -> bool {
+        is_open_shulker_box_side(self.0, &pos, face)
     }
 
     fn sculk_is_full_cube(&self, pos: BlockPos) -> bool {

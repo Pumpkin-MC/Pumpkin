@@ -279,6 +279,9 @@ impl HopperBlockEntity {
             // droppers, hoppers and crafters.
             if block.has_built_in_tag(&tag::Block::MINECRAFT_SHULKER_BOXES) {
                 unpack_loot_table(world, &entity, None);
+                if !world.still_has_block_entity(pos, Some(&entity)) {
+                    return None;
+                }
             }
             entity.get_container()
         }

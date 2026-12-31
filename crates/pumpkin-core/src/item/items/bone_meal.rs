@@ -2,6 +2,7 @@ use std::any::Any;
 use std::sync::Arc;
 
 use crate::block::registry::BlockActionResult;
+use crate::block::{is_collision_shape_full_block, is_face_sturdy};
 use crate::entity::player::Player;
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
@@ -111,7 +112,7 @@ impl BoneMealItem {
                 let dy = (rng.random_range(0..3i32) - 1) * rng.random_range(0..3i32) / 2;
                 let dz = rng.random_range(0..3i32) - 1;
                 test_pos = BlockPos::new(test_pos.0.x + dx, test_pos.0.y + dy, test_pos.0.z + dz);
-                if world.get_block_state(&test_pos).is_full_cube() {
+                if is_collision_shape_full_block(world, &test_pos) {
                     continue 'attempts;
                 }
             }
@@ -212,9 +213,8 @@ impl ItemBehaviour for BoneMealItem {
             return BlockActionResult::SuccessServer;
         }
 
-        let clicked_state = world.get_block_state(&location);
         let relative = location.offset(face.to_offset());
-        if clicked_state.is_side_solid(face)
+        if is_face_sturdy(&world, &location, face)
             && Self::grow_water_plant(item, &world, &relative, Some(face))
         {
             player

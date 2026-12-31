@@ -2,6 +2,7 @@ use super::{
     Entity, EntityBase, GearDamage, LeashTick, ai::pathfinder::Navigator, living::LivingEntity,
 };
 use crate::block::blocks::bubble_column::SURFACE_UPWARD_ACCELERATION;
+use crate::block::is_open_shulker_box_face;
 use crate::entity::ai::behavior::temperament::Temperament;
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::ai::brain::memory::value::MemoryValue;
@@ -1298,7 +1299,10 @@ impl MobEntity {
         pos: &BlockPos,
         reason: spawn::EntitySpawnReason,
     ) -> bool {
-        reason.is_spawner() || is_valid_spawn_floor(world.get_block_state(&pos.down()), entity_type)
+        let down = pos.down();
+        reason.is_spawner()
+            || is_valid_spawn_floor(world.get_block_state(&down), entity_type)
+                && !is_open_shulker_box_face(world, &down, pumpkin_data::BlockDirection::Up)
     }
 
     pub fn check_monster_spawn_rules(

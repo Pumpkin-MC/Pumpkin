@@ -3,6 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering},
 };
 
+use pumpkin_data::BlockState;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::{EntityStatus, EntityType};
@@ -10,13 +11,13 @@ use pumpkin_data::fluid::Fluid;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
-use pumpkin_data::{BlockDirection, BlockState};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::server::ActorEventID;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
 
+use crate::block::entity_can_stand_on;
 use crate::enchantment::EnchantmentHelper;
 use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::target_match::TargetMatch;
@@ -307,19 +308,16 @@ impl Mob for IronGolemEntity {
 
     fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
         let pos = self.get_entity().block_pos.load();
-        if !level
-            .get_block_state(&pos.down())
-            .is_side_solid(BlockDirection::Up)
-        {
+        if !entity_can_stand_on(level, &pos.down()) {
             return false;
         }
         let entity_type = &EntityType::IRON_GOLEM;
         [pos.up(), pos.up_height(2)].iter().all(|pos| {
             let state = level.get_block_state(pos);
-            is_valid_empty_spawn_block(level, state, Fluid::of_block_state(state.id), entity_type)
+            is_valid_empty_spawn_block(level, pos, state, Fluid::of_block_state(state.id), entity_type)
         })
             // Vanilla passes Fluids.EMPTY for the feet block, so golems can spawn standing in water.
-            && is_valid_empty_spawn_block(level, level.get_block_state(&pos), &Fluid::EMPTY, entity_type)
+            && is_valid_empty_spawn_block(level, &pos, level.get_block_state(&pos), &Fluid::EMPTY, entity_type)
             && level.world().is_unobstructed(self.get_entity())
     }
 

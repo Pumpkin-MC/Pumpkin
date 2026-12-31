@@ -13,6 +13,7 @@ use rand::RngExt;
 use super::spreading_snowy_block::{SnowyBlock, SpreadingSnowyBlock};
 use crate::block::{
     BlockBehaviour, BlockMetadata, GetStateForNeighborUpdateArgs, OnPlaceArgs, RandomTickArgs,
+    is_collision_shape_full_block,
 };
 
 pub struct GrassBlock;
@@ -83,7 +84,7 @@ impl BlockBehaviour for GrassBlock {
 
                 if !args.world.is_loaded(&target)
                     || args.world.get_block(&target.down()) != args.block
-                    || args.world.get_block_state(&target).is_full_cube()
+                    || is_collision_shape_full_block(args.world, &target)
                 {
                     valid = false;
                     break;

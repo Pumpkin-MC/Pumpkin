@@ -151,6 +151,18 @@ impl World {
         false
     }
 
+    /// False when a `LootGenerateEvent` handler broke the block, or placed another one there.
+    pub(crate) fn still_has_block_entity(
+        &self,
+        position: &BlockPos,
+        expected: Option<&Arc<dyn BlockEntity>>,
+    ) -> bool {
+        expected.is_none_or(|expected| {
+            self.get_block_entity(position)
+                .is_some_and(|live| Arc::ptr_eq(&live, expected))
+        })
+    }
+
     fn will_destroy(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -170,6 +182,7 @@ impl World {
             )?;
         // Block.playerWillDestroy runs after the break veto and before removal.
         if let Some(player) = cause.filter(|_| mining) {
+            let target = self.get_block_entity(position);
             ShulkerBoxBlock::player_will_destroy(
                 self,
                 position,
@@ -182,6 +195,7 @@ impl World {
                 &game_event::GameEventContext::new(Some(player.as_ref()), Some(broken_block_state)),
             );
             if self.get_block_state_id(position) != broken_block_state.id
+                || !self.still_has_block_entity(position, target.as_ref())
                 || !Arc::ptr_eq(&player.world(), self)
             {
                 return None;
@@ -268,23 +282,22 @@ impl World {
             None
         };
 
-        let creative_drop = if drops && cause.is_some_and(|player| player.is_creative()) {
-            BeehiveBlock::creative_drop_stack(self, position, broken_block, state.id)
-                .map(|stack| (position.to_f64(), stack))
-                .or_else(|| {
-                    ShulkerBoxBlock::creative_drop_stack(self, position, broken_block)
-                        .map(|stack| (position.to_centered_f64(), stack))
-                })
-        } else {
-            None
-        };
+        let target = self.get_block_entity(position);
+        let creative_drop = cause
+            .filter(|player| drops && player.is_creative())
+            .and_then(|_| self.creative_drop(position, broken_block, state.id));
+        let items = (drops && creative_drop.is_none()).then(|| {
+            rolled.unwrap_or_else(|| crate::block::roll_loot(self, broken_block, &params))
+        });
+        if !self.still_has_block_entity(position, target.as_ref()) {
+            return None;
+        }
         let pending = (removed.is_none() && committed.is_none()).then_some(state.id);
         let outgoing = committed
             .as_ref()
             .and_then(|(change, _)| change.outgoing_entity.as_deref());
-        if drops
-            && creative_drop.is_none()
-            && !self.drop_break_loot(position, broken_block, &params, rolled, pending, outgoing)
+        if let Some(items) = items
+            && !self.drop_break_loot(position, broken_block, &params, items, pending, outgoing)
         {
             return None;
         }
@@ -305,6 +318,20 @@ impl World {
         }
         self.notify_block_broken(position, broken_state_id, new_state_id, cause);
         Some(broken_state_id)
+    }
+
+    fn creative_drop(
+        &self,
+        position: &BlockPos,
+        broken_block: &Block,
+        state_id: BlockStateId,
+    ) -> Option<(Vector3<f64>, ItemStack)> {
+        BeehiveBlock::creative_drop_stack(self, position, broken_block, state_id)
+            .map(|stack| (position.to_f64(), stack))
+            .or_else(|| {
+                ShulkerBoxBlock::creative_drop_stack(self, position, broken_block)
+                    .map(|stack| (position.to_centered_f64(), stack))
+            })
     }
 
     fn drop_creative_stack(
@@ -354,11 +381,10 @@ impl World {
         position: &BlockPos,
         broken_block: &'static Block,
         params: &loot::LootContextParameters,
-        rolled: Option<Vec<ItemStack>>,
+        items: Vec<ItemStack>,
         pending: Option<BlockStateId>,
         outgoing: Option<&dyn BlockEntity>,
     ) -> bool {
-        let items = rolled.unwrap_or_else(|| crate::block::roll_loot(self, broken_block, params));
         if broken_block == &Block::DECORATED_POT && outgoing.is_some() {
             // The committed write already detached the pot that owns the decorations.
             for stack in crate::block::finish_loot_with_entity(
@@ -622,7 +648,11 @@ impl World {
             position: Some(position.to_f64()),
             ..Default::default()
         };
+        let target = self.get_block_entity(position);
         let items = claims_drops.then(|| crate::block::roll_loot(self, broken_block, &params));
+        if !self.still_has_block_entity(position, target.as_ref()) {
+            return false;
+        }
         flags.insert(BlockFlags::SKIP_DROPS);
         let removed = if infested {
             let Some(change) =

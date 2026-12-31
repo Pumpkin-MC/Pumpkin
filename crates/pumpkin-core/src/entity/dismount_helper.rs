@@ -114,6 +114,7 @@ fn non_climbable_shape_max_y(world: &World, pos: &BlockPos) -> Option<f64> {
     state
         .get_block_collision_shapes_at(pos)
         .map(|shape| shape.max.y)
+        .chain(world.open_shulker_box_lid(pos).map(|(_, lid)| lid.max.y))
         .reduce(f64::max)
 }
 

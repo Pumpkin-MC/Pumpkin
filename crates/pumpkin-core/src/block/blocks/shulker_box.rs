@@ -52,6 +52,12 @@ impl ScreenHandlerFactory for ShulkerBoxScreenFactory {
             &self.entity,
             player.as_any().downcast_ref::<Player>(),
         );
+        if !self
+            .world
+            .still_has_block_entity(&self.entity.get_position(), Some(&self.entity))
+        {
+            return None;
+        }
         let inventory = self.entity.clone().get_inventory()?;
         let mut handler = create_shulker_box(sync_id, player_inventory, inventory, player);
         let entity = self.entity.clone();
@@ -173,11 +179,8 @@ impl ShulkerBoxBlock {
         let entity = world.get_block_entity(position)?;
         let packed = entity.has_loot_table();
         unpack_loot_table(world, &entity, None);
-        // A `LootGenerateEvent` handler can break this box: that drop keeps the table, the outer one adds no second box.
-        let broken = world
-            .get_block_entity(position)
-            .is_none_or(|live| !Arc::ptr_eq(&live, &entity));
-        if broken || !entity.has_loot_table() && entity.clone().get_inventory()?.is_empty() {
+        // Still packed when a `LootGenerateEvent` handler of this box breaks it, the item keeps the table.
+        if !entity.has_loot_table() && entity.clone().get_inventory()?.is_empty() {
             return packed.then(|| ItemStack::EMPTY.clone());
         }
         let mut stack = ItemStack::new(1, Item::from_id(block.item_id)?);
@@ -231,12 +234,22 @@ impl ShulkerBoxBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block::blocks::snow;
+    use crate::block::entities::hopper::HopperBlockEntity;
+    use crate::block::{entity_can_stand_on, is_collision_shape_full_block, is_face_sturdy};
+    use crate::data::datapack::loot_table_loader::parse_loot_table;
     use crate::entity::ai::test_support;
     use crate::plugin::api::events::world::loot_generate::LootGenerateEvent;
     use crate::plugin::{BoxFuture, EventPriority, EventRwHandler};
     use crate::server::Server;
-    use pumpkin_data::{data_component_impl::ContainerLootImpl, dimension::Dimension};
-    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+    use crate::world::loot::{LootContextParameters, generate_dynamic_loot_with_context};
+    use crate::world::{BlockInteraction, Explosion};
+    use pumpkin_data::{BlockState, data_component_impl::ContainerLootImpl, dimension::Dimension};
+    use pumpkin_util::{GameMode, PermissionLvl};
+    use pumpkin_world::{
+        chunk::ChunkData,
+        world::{BlockAccessor, BlockFlags},
+    };
 
     #[test]
     fn lid_open_bounding_box_matches_vanilla() {
@@ -262,28 +275,83 @@ mod tests {
             assert!(close(bounds.max.z, max[2] - inset));
         }
     }
+
+    struct OpenBox(BlockDirection);
+
+    impl BlockAccessor for OpenBox {
+        fn get_block(&self, _: &BlockPos) -> &'static Block {
+            &Block::SHULKER_BOX
+        }
+
+        fn get_block_state(&self, _: &BlockPos) -> &'static BlockState {
+            Block::SHULKER_BOX.default_state
+        }
+
+        fn get_block_state_id(&self, _: &BlockPos) -> BlockStateId {
+            Block::SHULKER_BOX.default_state.id
+        }
+
+        fn get_block_and_state(&self, _: &BlockPos) -> (&'static Block, &'static BlockState) {
+            (&Block::SHULKER_BOX, Block::SHULKER_BOX.default_state)
+        }
+
+        fn open_shulker_box_lid(&self, _: &BlockPos) -> Option<(BlockDirection, BoundingBox)> {
+            Some((self.0, BoundingBox::new_array([0.0; 3], [1.0; 3])))
+        }
+    }
+
+    #[test]
+    fn mobs_stand_on_an_open_box_unless_it_opens_sideways() {
+        for (lid, stands, sturdy) in [
+            (BlockDirection::Up, true, false),
+            (BlockDirection::Down, true, true),
+            (BlockDirection::North, false, false),
+        ] {
+            assert_eq!(entity_can_stand_on(&OpenBox(lid), &POS), stands);
+            assert_eq!(snow::can_place_at(&OpenBox(lid), &POS), stands);
+            assert!(!is_collision_shape_full_block(&OpenBox(lid), &POS));
+            assert_eq!(
+                is_face_sturdy(&OpenBox(lid), &POS, BlockDirection::Up),
+                sturdy
+            );
+        }
+    }
+
     const POS: BlockPos = BlockPos::new(8, 64, 8);
 
-    #[derive(Default)]
-    struct BreakBox(Mutex<Option<ItemStack>>);
+    struct ReplaceBox(Arc<Player>);
 
-    impl EventRwHandler<LootGenerateEvent> for BreakBox {
+    impl EventRwHandler<LootGenerateEvent> for ReplaceBox {
         fn handle<'a>(
             &'a self,
-            server: &'a Arc<Server>,
+            _: &'a Arc<Server>,
             _: &'a mut LootGenerateEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-                *self.0.lock().unwrap() =
-                    ShulkerBoxBlock::creative_drop_stack(&world, &POS, &Block::SHULKER_BOX);
-                world.set_block_state(&POS, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+                let world = self.0.world();
+                self.0.gamemode.store(GameMode::Creative);
+                world.break_block(&POS, Some(&self.0), BlockFlags::NOTIFY_ALL);
+                world.set_block_state(
+                    &POS,
+                    Block::SHULKER_BOX.default_state.id,
+                    BlockFlags::NOTIFY_ALL,
+                );
             })
         }
     }
 
+    fn pack_box(world: &World) -> Option<()> {
+        let mut packed = ItemStack::new(1, &Item::SHULKER_BOX);
+        packed.set_data_component(ContainerLootImpl {
+            loot_table: "minecraft:chests/simple_dungeon".to_string(),
+            seed: 7,
+        });
+        world.get_block_entity(&POS)?.apply_item_components(&packed);
+        Some(())
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_box_broken_during_its_loot_event_drops_once_with_the_loot_table()
+    async fn a_box_replaced_during_its_loot_event_drops_once_with_the_loot_table()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
@@ -297,24 +365,83 @@ mod tests {
             Block::SHULKER_BOX.default_state.id,
             BlockFlags::NOTIFY_ALL,
         );
-        let mut packed = ItemStack::new(1, &Item::SHULKER_BOX);
-        packed.set_data_component(ContainerLootImpl {
-            loot_table: "minecraft:chests/simple_dungeon".to_string(),
-            seed: 7,
-        });
-        world
-            .get_block_entity(&POS)
-            .ok_or("missing box")?
-            .apply_item_components(&packed);
-        let handler = Arc::new(BreakBox::default());
-        server
-            .plugin_manager
-            .register_blocking(handler.clone(), EventPriority::Normal, None);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Breaker")?;
+        player.permission_lvl.store(PermissionLvl::Four);
+        server.plugin_manager.register_blocking(
+            Arc::new(ReplaceBox(player.clone())),
+            EventPriority::Normal,
+            None,
+        );
+        let packed_drops = || {
+            world
+                .get_nearby_entities(POS.to_centered_f64(), 2.0)
+                .values()
+                .filter_map(|entity| entity.get_item_entity())
+                .map(|item| {
+                    let stack = item.get_item_stack().lock().unwrap();
+                    stack.get_data_component::<ContainerLootImpl>().is_some()
+                })
+                .collect::<Vec<_>>()
+        };
 
-        let outer = ShulkerBoxBlock::creative_drop_stack(&world, &POS, &Block::SHULKER_BOX);
-        let inner = handler.0.lock().unwrap().take().ok_or("no inner drop")?;
-        assert!(inner.get_data_component::<ContainerLootImpl>().is_some());
-        assert!(outer.is_some_and(|stack| stack.is_empty()));
+        let table = Arc::new(
+            parse_loot_table(
+                r#"{"pools":[{"entries":[{"type":"minecraft:dynamic","name":"minecraft:contents"}]}]}"#,
+            )
+            .ok_or("invalid table")?,
+        );
+        server
+            .datapack_manager
+            .insert_loot_table("minecraft:blocks/shulker_box".to_string(), table.clone());
+        let flags = BlockFlags::NOTIFY_ALL;
+        let explosion = Explosion::new(2.0, POS.to_centered_f64(), BlockInteraction::Destroy);
+        let breaks: [&dyn Fn(); 5] = [
+            &|| assert_eq!(world.break_block(&POS, Some(&player), flags), None),
+            &|| {
+                player.gamemode.store(GameMode::Survival);
+                assert_eq!(
+                    world.mine_block(&POS, &player, flags, ItemStack::EMPTY),
+                    None
+                );
+            },
+            &|| assert_eq!(world.break_block(&POS, None, flags), None),
+            &|| assert!(!world.break_block_naturally(&POS, None, false, flags)),
+            &|| {
+                explosion.explode(&world);
+            },
+        ];
+        player.gamemode.store(GameMode::Creative);
+        for (index, break_box) in breaks.iter().enumerate() {
+            pack_box(&world).ok_or("missing box")?;
+            break_box();
+            assert_eq!(packed_drops(), vec![true; index + 1]);
+            assert_eq!(world.get_block(&POS), &Block::SHULKER_BOX);
+        }
+
+        pack_box(&world).ok_or("missing replacement")?;
+        let params = LootContextParameters {
+            world: Some(&world),
+            position: Some(POS.to_centered_f64()),
+            ..Default::default()
+        };
+        assert!(generate_dynamic_loot_with_context(&table, 0, &params).is_empty());
+        assert_eq!(packed_drops(), [true; 6]);
+
+        pack_box(&world).ok_or("missing replacement")?;
+        assert!(HopperBlockEntity::get_container_at(&world, &POS).is_none());
+        assert_eq!(packed_drops(), [true; 7]);
+
+        pack_box(&world).ok_or("missing replacement")?;
+        let screen = ShulkerBoxScreenFactory {
+            world: world.clone(),
+            entity: world.get_block_entity(&POS).ok_or("missing replacement")?,
+        };
+        assert!(
+            screen
+                .create_screen_handler(1, &player.inventory, player.as_ref())
+                .is_none()
+        );
+        assert_eq!(packed_drops(), [true; 8]);
         Ok(())
     }
 }

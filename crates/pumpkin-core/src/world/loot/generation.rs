@@ -477,6 +477,10 @@ impl<R: RandomImpl> Generator<'_, '_, R> {
                 .downcast_ref::<ShulkerBoxBlockEntity>()
                 .map(|shulker_box| {
                     unpack_loot_table(world, &entity, None);
+                    // A `LootGenerateEvent` handler can break the box, that drop keeps the table.
+                    if !world.still_has_block_entity(&entity.get_position(), Some(&entity)) {
+                        return Vec::new();
+                    }
                     (0..shulker_box.size())
                         .map(|slot| shulker_box.get_stack(slot))
                         .collect()

@@ -18,6 +18,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
 
+use crate::block::entity_can_stand_on;
 use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::control::move_control::{MoveControl, Operation};
 use crate::entity::ai::control::{Control, MoveControlTrait};
@@ -691,9 +692,7 @@ impl MoveToTargetPos for BeachTarget {
         let above = block_pos.up();
         world.get_block_state(&above).is_air()
             && world.get_block_state(&above.up()).is_air()
-            && world
-                .get_block_state(&block_pos)
-                .is_side_solid(pumpkin_data::BlockDirection::Up)
+            && entity_can_stand_on(world, &block_pos)
     }
 }
 
