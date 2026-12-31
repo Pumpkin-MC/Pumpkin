@@ -653,6 +653,79 @@ async fn bedrock_teleport_to_the_same_dimension_follows_its_arrival_chunks()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_held_teleport_ignores_the_confirmation_of_an_older_one()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::EntityBase;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_protocol::{
+        bedrock::server::player_auth_input::{InputData, SPlayerAuthInput},
+        codec::{bitset::Bitset, var_int::VarInt, var_uint::VarUInt, var_ulong::VarULong},
+    };
+    use pumpkin_util::math::vector3::Vector3;
+
+    let server = TestServer::new();
+    let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let arena = {
+        let _runtime = server.runtime.enter();
+        server.try_create_world_with_seed("arena".into(), Dimension::OVERWORLD, None)?
+    };
+    let (client, player) = bedrock_traveller(&server, &source).await?;
+
+    let pos = BlockPos::new(2, 64, 2).to_f64();
+    let confirm = || {
+        let mut input_data = Bitset::default();
+        input_data.set(InputData::HandledTeleport as usize, true);
+        let input = SPlayerAuthInput {
+            pitch: 0.0,
+            yaw: 0.0,
+            position: player.bedrock_pos().to_f32_lossy(),
+            move_vec: Vector2::default(),
+            head_yaw: 0.0,
+            input_data,
+            input_mode: VarUInt(0),
+            play_mode: VarUInt(0),
+            interaction_model: VarInt(0),
+            interact_pitch: 0.0,
+            interact_yaw: 0.0,
+            tick: VarULong(0),
+            delta: Vector3::default(),
+            block_actions: None,
+            item_interaction: None,
+            item_stack_request: None,
+            vehicle_rotation: None,
+            vehicle_unique_id: None,
+            analog_move: Vector2::default(),
+            camera_orientation: Vector3::default(),
+            raw_move: Vector2::default(),
+        };
+        client.handle_player_auth_input(&player, input, &server);
+    };
+
+    player.request_teleport(pos, 0.0, 0.0);
+    assert!(player.is_awaiting_teleport());
+    confirm();
+    assert!(!player.is_awaiting_teleport());
+
+    player.teleport_world(arena, pos, None, None).await;
+    assert!(player.bedrock_teleport_held_since.load().is_some());
+    confirm();
+    assert!(
+        player.is_awaiting_teleport(),
+        "confirmed before it was sent"
+    );
+
+    // No chunk arrives, so the limit releases it.
+    for _ in 0..=60 {
+        player.tick(&server);
+    }
+    assert!(player.bedrock_teleport_held_since.load().is_none());
+    assert!(player.is_awaiting_teleport());
+    confirm();
+    assert!(!player.is_awaiting_teleport());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
 -> Result<(), Box<dyn std::error::Error>> {
     use super::{CPlayerList, World};

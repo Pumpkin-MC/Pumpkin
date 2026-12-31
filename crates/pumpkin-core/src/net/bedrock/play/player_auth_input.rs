@@ -199,7 +199,9 @@ impl BedrockClient {
             .add_raw(0.0, player.bedrock_y_offset(), 0.0)
             .to_f32_lossy();
         let position = packet.position;
-        if packet.input_data.get(InputData::HandledTeleport as usize)
+        // A held teleport is not sent yet, so this can only be a late one for an older teleport.
+        if player.bedrock_teleport_held_since.load().is_none()
+            && packet.input_data.get(InputData::HandledTeleport as usize)
             && (position.x - target.x).abs() < TELEPORT_ERROR
             && (position.y - target.y).abs() < TELEPORT_ERROR
             && (position.z - target.z).abs() < TELEPORT_ERROR
