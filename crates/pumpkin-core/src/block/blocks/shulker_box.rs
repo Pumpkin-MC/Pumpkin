@@ -173,7 +173,11 @@ impl ShulkerBoxBlock {
         let entity = world.get_block_entity(position)?;
         let packed = entity.has_loot_table();
         unpack_loot_table(world, &entity, None);
-        if entity.clone().get_inventory()?.is_empty() {
+        // A `LootGenerateEvent` handler can break this box: that drop keeps the table, the outer one adds no second box.
+        let broken = world
+            .get_block_entity(position)
+            .is_none_or(|live| !Arc::ptr_eq(&live, &entity));
+        if broken || !entity.has_loot_table() && entity.clone().get_inventory()?.is_empty() {
             return packed.then(|| ItemStack::EMPTY.clone());
         }
         let mut stack = ItemStack::new(1, Item::from_id(block.item_id)?);
@@ -227,6 +231,12 @@ impl ShulkerBoxBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entity::ai::test_support;
+    use crate::plugin::api::events::world::loot_generate::LootGenerateEvent;
+    use crate::plugin::{BoxFuture, EventPriority, EventRwHandler};
+    use crate::server::Server;
+    use pumpkin_data::{data_component_impl::ContainerLootImpl, dimension::Dimension};
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
     #[test]
     fn lid_open_bounding_box_matches_vanilla() {
@@ -251,5 +261,60 @@ mod tests {
             assert!(close(bounds.max.y, max[1] - inset));
             assert!(close(bounds.max.z, max[2] - inset));
         }
+    }
+    const POS: BlockPos = BlockPos::new(8, 64, 8);
+
+    #[derive(Default)]
+    struct BreakBox(Mutex<Option<ItemStack>>);
+
+    impl EventRwHandler<LootGenerateEvent> for BreakBox {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            _: &'a mut LootGenerateEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+                *self.0.lock().unwrap() =
+                    ShulkerBoxBlock::creative_drop_stack(&world, &POS, &Block::SHULKER_BOX);
+                world.set_block_state(&POS, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_box_broken_during_its_loot_event_drops_once_with_the_loot_table()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world
+            .level
+            .loaded_chunks
+            .insert(POS.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &POS,
+            Block::SHULKER_BOX.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let mut packed = ItemStack::new(1, &Item::SHULKER_BOX);
+        packed.set_data_component(ContainerLootImpl {
+            loot_table: "minecraft:chests/simple_dungeon".to_string(),
+            seed: 7,
+        });
+        world
+            .get_block_entity(&POS)
+            .ok_or("missing box")?
+            .apply_item_components(&packed);
+        let handler = Arc::new(BreakBox::default());
+        server
+            .plugin_manager
+            .register_blocking(handler.clone(), EventPriority::Normal, None);
+
+        let outer = ShulkerBoxBlock::creative_drop_stack(&world, &POS, &Block::SHULKER_BOX);
+        let inner = handler.0.lock().unwrap().take().ok_or("no inner drop")?;
+        assert!(inner.get_data_component::<ContainerLootImpl>().is_some());
+        assert!(outer.is_some_and(|stack| stack.is_empty()));
+        Ok(())
     }
 }

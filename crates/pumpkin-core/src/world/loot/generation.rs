@@ -248,19 +248,14 @@ pub(super) fn generate_with_random(
     generator.table(table, &[], &mut stacks);
     let mut result = Vec::new();
     for stack in stacks {
-        let max_count = i32::from(ItemStack::new(1, stack.item).get_max_stack_size());
+        let mut item_stack = ItemStack::new(1, stack.item);
+        item_stack.patch = stack.patch;
+        // An item can carry a limit of 0, which would never end.
+        let max_count = i32::from(item_stack.get_max_stack_size()).max(1);
         let mut count = stack.count;
         while count > 0 {
             let split = count.min(max_count);
-            let mut item_stack = ItemStack::new(split as u8, stack.item);
-            item_stack.patch = stack
-                .patch
-                .iter()
-                .map(|(component, value)| {
-                    (*component, value.as_ref().map(|value| value.clone_dyn()))
-                })
-                .collect();
-            result.push(item_stack);
+            result.push(item_stack.copy_with_count(split as u8));
             count -= split;
         }
     }
