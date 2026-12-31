@@ -18,7 +18,7 @@ pub mod respawn;
 pub mod text;
 
 pub use actor_event::*;
-pub use animate::*;
+pub use animate::BAnimate;
 pub use block_actor_data::*;
 pub use boss_event::*;
 pub use container_close::*;

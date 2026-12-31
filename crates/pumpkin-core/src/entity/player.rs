@@ -9,7 +9,7 @@ pub mod statistics;
 pub use client_move::{ClientMove, ClientMoveOutcome};
 use pumpkin_protocol::bedrock::packets::client::move_player::PositionMode;
 use pumpkin_protocol::bedrock::types::{
-    ActorRuntimeID, ActorUniqueID, BuildPlatform, Color, CommandPermissionLevel,
+    ActorRuntimeID, ActorUniqueID, BuildPlatform, Color, CommandPermissionLevel, HandSlot,
     MovePlayerTeleportData, PlayerInputTick, PlayerPermissionLevel, SerializedAbilitiesData,
     SerializedAbilitiesDataSerializedLayer,
 };
@@ -39,7 +39,10 @@ use pumpkin_inventory::player::ender_chest_inventory::EnderChestInventory;
 use pumpkin_protocol::RawPacket;
 use pumpkin_protocol::bedrock::{
     packets::{
-        bidi::BRespawn,
+        bidi::{
+            BRespawn,
+            animate::{Action as AnimateAction, BAnimate},
+        },
         client::{
             CAddPlayer, CMovePlayer as CBedrockMovePlayer, CPlayStatus, CSetActorMotion, CSetTime,
             CUpdateAbilities, CUpdateAttributes as CBedrockAttributes,
@@ -47,8 +50,8 @@ use pumpkin_protocol::bedrock::{
         },
     },
     types::{
-        Ability, AnimateAction, AttributeData as BedrockAttribute, MetadataValue, PropertySyncData,
-        RespawnState, Skin, SpawnPositionType, TitleType,
+        Ability, AttributeData as BedrockAttribute, MetadataValue, PropertySyncData, RespawnState,
+        Skin, SpawnPositionType, TitleType,
     },
 };
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
@@ -2162,10 +2165,10 @@ impl Player {
                 CEntityAnimation::new(victim_entity.entity_id.into(), Animation::CriticalEffect);
             let be_packet = pumpkin_protocol::bedrock::packets::bidi::BAnimate {
                 action: AnimateAction::CriticalHit,
-                target_actor_runtime_id: victim_entity.entity_id as u64,
+                target_actor_runtime_id: (victim_entity.entity_id as u64).into(),
                 data: 0.0,
                 swing_source: None,
-                hand: 0,
+                hand: HandSlot::Mainhand,
             };
             world.broadcast_editioned(&je_packet, &be_packet);
         }
@@ -2177,12 +2180,12 @@ impl Player {
                 victim_entity.entity_id.into(),
                 Animation::MagicCriticaleffect,
             );
-            let be_packet = pumpkin_protocol::bedrock::packets::bidi::BAnimate {
-                action: pumpkin_protocol::bedrock::types::AnimateAction::MagicCriticalHit,
-                target_actor_runtime_id: victim_entity.entity_id as u64,
+            let be_packet = BAnimate {
+                action: AnimateAction::MagicCriticalHit,
+                target_actor_runtime_id: (victim_entity.entity_id as u64).into(),
                 data: 0.0,
                 swing_source: None,
-                hand: 0,
+                hand: HandSlot::Mainhand,
             };
             world.broadcast_editioned(&je_packet, &be_packet);
         }
@@ -9201,12 +9204,12 @@ impl Player {
             hand == Hand::Left,
         );
 
-        let be_packet = pumpkin_protocol::bedrock::packets::bidi::BAnimate {
+        let be_packet = BAnimate {
             action: AnimateAction::SwingArm,
-            target_actor_runtime_id: entity_id as u64,
+            target_actor_runtime_id: (entity_id as u64).into(),
             data: 0.0,
             swing_source: None,
-            hand: u8::from(hand == Hand::Left),
+            hand: hand.into(),
         };
 
         if all {

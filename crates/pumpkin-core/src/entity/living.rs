@@ -6,9 +6,16 @@ use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::tracked_data;
 use pumpkin_inventory::build_equipment_slots;
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
+use pumpkin_protocol::bedrock::types::HandSlot;
 use pumpkin_protocol::bedrock::{
-    packets::{bidi::BActorEvent, client::CTakeItemActor},
-    types::{ActorEventID, AnimateAction, MetadataValue, SyncedActorDataList},
+    packets::{
+        bidi::{
+            BActorEvent,
+            animate::{Action as AnimateAction, BAnimate},
+        },
+        client::CTakeItemActor,
+    },
+    types::{ActorEventID, MetadataValue, SyncedActorDataList},
 };
 use pumpkin_util::Difficulty;
 use pumpkin_util::GameMode;
@@ -2331,12 +2338,12 @@ impl LivingEntity {
 
         let je_packet =
             pumpkin_protocol::java::client::play::CSwingArm::new(entity_id.into(), false);
-        let be_packet = pumpkin_protocol::bedrock::packets::bidi::BAnimate {
+        let be_packet = BAnimate {
             action: AnimateAction::SwingArm,
-            target_actor_runtime_id: entity_id as u64,
+            target_actor_runtime_id: (entity_id as u64).into(),
             data: 0.0,
             swing_source: None,
-            hand: 0,
+            hand: HandSlot::Mainhand,
         };
 
         world.broadcast_editioned(&je_packet, &be_packet);
@@ -2347,12 +2354,12 @@ impl LivingEntity {
         let entity_id = self.entity_id();
 
         let je_packet = CSwingArm::new(entity_id.into(), true);
-        let be_packet = pumpkin_protocol::bedrock::packets::bidi::BAnimate {
+        let be_packet = BAnimate {
             action: AnimateAction::SwingArm,
-            target_actor_runtime_id: entity_id as u64,
+            target_actor_runtime_id: (entity_id as u64).into(),
             data: 0.0,
             swing_source: None,
-            hand: 1,
+            hand: HandSlot::Offhand,
         };
 
         world.broadcast_editioned(&je_packet, &be_packet);

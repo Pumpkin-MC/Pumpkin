@@ -19,7 +19,7 @@ impl BedrockClient {
 
         let be_packet = BAnimate {
             action: packet.action,
-            target_actor_runtime_id: entity.entity_id as u64,
+            target_actor_runtime_id: (entity.entity_id as u64).into(),
             data: 0.0,
             swing_source: None,
             hand: packet.hand,

@@ -20,8 +20,9 @@ use pumpkin_protocol::{
         },
         packets::{
             bidi::{
-                BActorEvent, BAnimate, BContainerClose, BEmote, BEmoteList, BMobEquipment,
-                BPlayerHotbar, BRespawn, BText,
+                BActorEvent, BContainerClose, BEmote, BEmoteList, BMobEquipment, BPlayerHotbar,
+                BRespawn, BText,
+                animate::{Action as AnimateAction, BAnimate},
             },
             client::{CChunkRadiusUpdated, CContainerOpen, CInventoryContent},
             server::{
@@ -31,8 +32,7 @@ use pumpkin_protocol::{
             },
         },
         types::{
-            Action, ActorEventID, AnimateAction, InputData, PlayerActionType as PlayerAction,
-            TransactionData,
+            Action, ActorEventID, InputData, PlayerActionType as PlayerAction, TransactionData,
         },
     },
     codec::var_int::VarInt,
