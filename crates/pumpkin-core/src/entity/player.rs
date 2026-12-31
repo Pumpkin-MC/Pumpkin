@@ -5834,8 +5834,9 @@ impl Player {
 
     /// Moves the player to another world, reporting `cause` to `PlayerTeleportEvent`.
     /// A `None` rotation axis stays relative, so the client keeps looking where it looks.
-    /// Returns true when the transfer completes or a regional callback queues it.
-    /// A queued transfer can still fail once the source region is released.
+    /// Returns true when the transfer completes or is queued. A regional callback queues it,
+    /// and so does [`TeleportCause::Plugin`] if a plugin still has to generate the destination.
+    /// A queued transfer can still fail.
     pub async fn teleport_world_with_cause(
         self: &Arc<Self>,
         new_world: Arc<World>,
@@ -6157,8 +6158,14 @@ impl Player {
         }
         // The events may have changed the destination. Let any enclosing
         // callback release the source before we acquire both regions in order.
+        // A plugin call must also return before a plugin can generate the destination.
         if pumpkin_scheduler::RegionContext::current()
             .is_some_and(|context| source.regions().contains_context(&context))
+            || (cause == TeleportCause::Plugin
+                && !transition
+                    .new_world
+                    .can_enter_chunk_in_plugin_call(self, transition.position)
+                    .await)
         {
             let player = self.clone();
             return self

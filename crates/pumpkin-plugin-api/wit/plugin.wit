@@ -14655,6 +14655,8 @@ interface player {
         /// Teleports the player to a position in a world.
         teleport: async func(position: position, yaw: option<f32>, pitch: option<f32>, %world: %world);
         /// Teleports the player to another world at a specific position.
+        /// If a plugin still has to generate the destination chunk, this returns first and the
+        /// player arrives once the chunk is ready.
         teleport-world: async func(world-ref: %world, position: position, yaw: option<f32>, pitch: option<f32>);
         /// Forces the player to respawn.
         respawn: async func();
