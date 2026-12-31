@@ -497,6 +497,65 @@ async fn tab_list_cleanup_keeps_a_reconnected_players_entry()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_dimension_change_is_reported_as_done() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        entity::player::Player,
+        net::{
+            ClientPlatform, GameProfile, PlayerConfig,
+            bedrock::nethernet::{test_client, test_packets},
+        },
+    };
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_protocol::{
+        bedrock::client::{CChangeDimension, CMovePlayer, CPlayerAction},
+        codec::var_uint::VarUInt,
+        packet::Packet,
+        serial::PacketRead,
+    };
+    use pumpkin_util::GameMode;
+
+    let server = TestServer::new();
+    let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let nether = {
+        let _runtime = server.runtime.enter();
+        server.try_create_world_with_seed("pit".into(), Dimension::THE_NETHER, None)?
+    };
+    let client = test_client(&server).await?;
+    let player = Arc::new(Player::new(
+        Arc::new(ClientPlatform::Bedrock(client.clone())),
+        GameProfile {
+            id: Uuid::new_v4(),
+            name: "Traveller".into(),
+            properties: arc_swap::ArcSwap::default(),
+            profile_actions: None,
+        },
+        PlayerConfig::default(),
+        &source,
+        GameMode::Survival,
+    ));
+    assert!(server.admit_player(&source, &player));
+
+    test_packets(&client).await;
+    player
+        .teleport_world(nether, BlockPos::new(2, 64, 2).to_f64(), None, None)
+        .await;
+    let expected = [
+        CChangeDimension::PACKET_ID,
+        CPlayerAction::PACKET_ID,
+        CMovePlayer::PACKET_ID,
+    ];
+    let sent: Vec<_> = test_packets(&client)
+        .await
+        .iter()
+        .filter_map(|packet| VarUInt::read(&mut packet.as_ref()).ok())
+        .map(|id| id.0 as i32)
+        .filter(|id| expected.contains(id))
+        .collect();
+    assert_eq!(sent, expected);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
 -> Result<(), Box<dyn std::error::Error>> {
     use super::{CPlayerList, World};

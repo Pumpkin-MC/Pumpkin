@@ -5,7 +5,7 @@ use pumpkin_util::math::position::BlockPos;
 
 use crate::{
     codec::{var_int::VarInt, var_ulong::VarULong},
-    serial::PacketRead,
+    serial::{PacketRead, PacketWrite},
 };
 
 /// Sent by the client when performing player actions such as mining, sprinting, sneaking, or dimensions changes.
@@ -25,7 +25,7 @@ pub struct SPlayerAction {
 }
 
 /// Category of action performed by a player.
-#[derive(Clone, Copy, Debug, PacketRead)]
+#[derive(Clone, Copy, Debug, PacketRead, PacketWrite)]
 #[repr(i32)]
 #[serial(varint)]
 pub enum PlayerActionType {

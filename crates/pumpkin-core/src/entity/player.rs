@@ -6425,7 +6425,18 @@ impl Player {
                         respawn: false,
                         loading_screen_id: None,
                     };
-                    if let Ok(data) = bedrock.serialize_packet(&change_dim_packet) {
+                    // Without it the client keeps the player frozen for several seconds.
+                    let done_packet =
+                        pumpkin_protocol::bedrock::client::CPlayerAction::dimension_change_done(
+                            VarULong(self.entity_id() as u64),
+                        );
+                    for data in [
+                        bedrock.serialize_packet(&change_dim_packet),
+                        bedrock.serialize_packet(&done_packet),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
                         if regional {
                             bedrock.try_enqueue_packet(data);
                         } else {

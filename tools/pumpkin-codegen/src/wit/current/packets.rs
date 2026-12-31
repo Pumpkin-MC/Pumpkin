@@ -234,6 +234,7 @@ fn bedrock_v02(item: &mut Item) -> bool {
                 | "CCreakingPropertySchema"
                 | "CSonicExplosion"
                 | "SShowCredits"
+                | "CPlayerAction"
         ),
         Item::Enum(e) if e.ident == "CreakingState" || e.ident == "VibrationTarget" => false,
         Item::Enum(e) if e.ident == "LevelEvent" => {
