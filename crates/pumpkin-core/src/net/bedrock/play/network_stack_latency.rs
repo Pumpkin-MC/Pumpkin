@@ -38,8 +38,8 @@ impl BedrockClient {
         drop(pending);
         self.last_latency_send.store(Instant::now());
         self.try_enqueue_client_packet(&BNetworkStackLatency {
-            timestamp: id,
-            from_server: true,
+            creation_time: id,
+            is_from_server: true,
         });
     }
 
@@ -52,7 +52,7 @@ impl BedrockClient {
             // Replies arrive in order, so older unmatched probes were lost.
             pending
                 .iter()
-                .position(|&(id, _)| id == packet.timestamp)
+                .position(|&(id, _)| id == packet.creation_time)
                 .and_then(|index| pending.drain(..=index).next_back())
                 .map(|(_, sent)| sent)
         };
@@ -65,7 +65,7 @@ impl BedrockClient {
                 .store(((previous * 3 + sample) / 4).max(1), Ordering::Relaxed);
             return;
         }
-        if !packet.from_server {
+        if !packet.is_from_server {
             self.try_enqueue_client_packet(&packet);
         }
     }
