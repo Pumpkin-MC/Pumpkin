@@ -529,15 +529,28 @@ async fn bedrock_traveller(
     Ok((client, player))
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn bedrock_changes_dimension_only_when_it_differs() -> Result<(), Box<dyn std::error::Error>>
-{
+/// How many dimension changes the client was sent since the last call.
+async fn dimension_changes(client: &crate::net::bedrock::BedrockClient) -> usize {
     use crate::net::bedrock::nethernet::test_packets;
-    use pumpkin_data::dimension::Dimension;
     use pumpkin_protocol::{
         bedrock::client::CChangeDimension, codec::var_uint::VarUInt, packet::Packet,
         serial::PacketRead,
     };
+
+    test_packets(client)
+        .await
+        .iter()
+        .filter(|packet| {
+            VarUInt::read(&mut packet.as_ref())
+                .is_ok_and(|id| id.0 as i32 == CChangeDimension::PACKET_ID)
+        })
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_changes_dimension_only_when_it_differs() -> Result<(), Box<dyn std::error::Error>>
+{
+    use pumpkin_data::dimension::Dimension;
     use pumpkin_world::chunk::ChunkData;
 
     let server = TestServer::new();
@@ -557,20 +570,69 @@ async fn bedrock_changes_dimension_only_when_it_differs() -> Result<(), Box<dyn 
             .level
             .loaded_chunks
             .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
-        test_packets(&client).await;
+        dimension_changes(&client).await;
         player
             .teleport_world(destination.clone(), pos.to_f64(), None, None)
             .await;
         assert!(Arc::ptr_eq(&player.world(), &destination));
-        let sent = test_packets(&client)
-            .await
-            .iter()
-            .filter(|packet| {
-                VarUInt::read(&mut packet.as_ref())
-                    .is_ok_and(|id| id.0 as i32 == CChangeDimension::PACKET_ID)
-            })
-            .count();
+        let sent = dimension_changes(&client).await;
         assert_eq!(sent, changes, "to {}", destination.dimension.minecraft_name);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_teleport_after_a_respawn_changes_from_the_dimension_the_client_knows()
+-> Result<(), Box<dyn std::error::Error>> {
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_world::chunk::ChunkData;
+
+    let server = TestServer::new();
+    let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (overworld, nether) = {
+        let _runtime = server.runtime.enter();
+        (
+            server.try_create_world_with_seed("arena".into(), Dimension::OVERWORLD, None)?,
+            server.try_create_world_with_seed("pit".into(), Dimension::THE_NETHER, None)?,
+        )
+    };
+    let pos = BlockPos::new(2, 64, 2);
+    for world in [&source, &overworld, &nether] {
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+    }
+
+    for (destination, changes) in [(overworld, 1), (nether.clone(), 0)] {
+        let (client, player) = bedrock_traveller(&server, &source).await?;
+        player
+            .teleport_world(nether.clone(), pos.to_f64(), None, None)
+            .await;
+        // The respawn waits for a packet to be written, which reading the queue stands in for.
+        let write = async {
+            loop {
+                dimension_changes(&client).await;
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        };
+        tokio::select! {
+            () = player.respawn() => {}
+            () = write => {}
+        }
+        assert!(Arc::ptr_eq(&player.world(), &source));
+
+        dimension_changes(&client).await;
+        player
+            .teleport_world(destination.clone(), pos.to_f64(), None, None)
+            .await;
+        assert!(Arc::ptr_eq(&player.world(), &destination));
+        assert_eq!(
+            dimension_changes(&client).await,
+            changes,
+            "to {}",
+            destination.dimension.minecraft_name
+        );
     }
     Ok(())
 }

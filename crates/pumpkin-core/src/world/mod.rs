@@ -3423,6 +3423,9 @@ impl World {
         client.send_packet(&CJigsawStructureData).await;
         client.send_packet(&CVoxelShapes).await;
         if let Ok(data) = client.serialize_packet(&start_game) {
+            player
+                .bedrock_dimension
+                .store(bedrock_dimension_id(&self.dimension), Ordering::Relaxed);
             client.send_game_packet(data).await;
         }
 

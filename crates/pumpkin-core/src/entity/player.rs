@@ -872,6 +872,8 @@ pub struct Player {
     /// Whether the client has reported that it has loaded.
     pub client_loaded: AtomicBool,
     pub bedrock_spawned: AtomicBool,
+    /// The dimension a Bedrock client was last told it is in. A respawn does not tell it.
+    pub bedrock_dimension: AtomicI32,
     /// The tick since which a Bedrock teleport waits for the chunks around its destination.
     pub bedrock_teleport_held_since: AtomicCell<Option<i32>>,
     /// Whether the player is frozen in place (movement locked for dialogues/cutscenes).
@@ -1236,6 +1238,7 @@ impl Player {
             last_attacked_ticks: AtomicU32::new(0),
             client_loaded: AtomicBool::new(initially_loaded),
             bedrock_spawned: AtomicBool::new(false),
+            bedrock_dimension: AtomicI32::new(bedrock_dimension_id(&world.dimension)),
             bedrock_teleport_held_since: AtomicCell::new(None),
             client_loaded_timeout: AtomicU32::new(if initially_loaded { 0 } else { 60 }),
             chat_spam_tick_count: AtomicU32::new(0),
@@ -6402,9 +6405,9 @@ impl Player {
             // Without a dimension change the client keeps the old world's blocks, and would
             // fall through or get stuck in them until the new chunks arrive.
             // Set after the reset, so the old world's chunks cannot release it.
+            let bedrock_dimension = bedrock_dimension_id(&new_world.dimension);
             let held = self.client.bedrock().is_some()
-                && bedrock_dimension_id(&new_world.dimension)
-                    == bedrock_dimension_id(&current_world.dimension);
+                && bedrock_dimension == self.bedrock_dimension.load(Ordering::Relaxed);
             self.bedrock_teleport_held_since
                 .store(held.then(|| self.tick_counter.load(Ordering::Relaxed)));
             if cause == TeleportCause::EndPortal && current_world.dimension == Dimension::THE_END {
@@ -6452,9 +6455,8 @@ impl Player {
                     }
                 }
                 ClientPlatform::Bedrock(bedrock) => {
-                    let bedrock_dimension = bedrock_dimension_id(&new_world.dimension);
                     // The client freezes the player if told to change to the dimension it is in.
-                    if bedrock_dimension != bedrock_dimension_id(&current_world.dimension) {
+                    if bedrock_dimension != self.bedrock_dimension.load(Ordering::Relaxed) {
                         let pos_f32 =
                             Vector3::new(position.x as f32, position.y as f32, position.z as f32);
                         let change_dim_packet =
@@ -6465,6 +6467,8 @@ impl Player {
                                 loading_screen_id: None,
                             };
                         if let Ok(data) = bedrock.serialize_packet(&change_dim_packet) {
+                            self.bedrock_dimension
+                                .store(bedrock_dimension, Ordering::Relaxed);
                             if regional {
                                 bedrock.try_enqueue_packet(data);
                             } else {
