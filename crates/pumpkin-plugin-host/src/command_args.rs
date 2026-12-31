@@ -70,13 +70,16 @@ pub fn build_consumed_args_from_context(
                 entities.insert(name.to_owned(), targets);
                 players.map_or_else(|| Arg::Simple(raw()), Arg::Players)
             }
-            Parser::GameProfile => match context.get_argument::<GameProfileResult>(name)? {
-                GameProfileResult::Name(name) => Arg::Simple(name.clone()),
-                GameProfileResult::Uuid(uuid) => Arg::Simple(uuid.to_string()),
-                GameProfileResult::Selector(selector) => {
-                    Arg::Players(selector.find_players(source)?)
+            Parser::GameProfile => {
+                let profile = context.get_argument::<GameProfileResult>(name)?;
+                match profile {
+                    GameProfileResult::Name(name) => Arg::Simple(name.clone()),
+                    GameProfileResult::Uuid(uuid) => Arg::Simple(uuid.to_string()),
+                    GameProfileResult::Selector(selector) => {
+                        Arg::Players(selector.find_players(source)?)
+                    }
                 }
-            },
+            }
             Parser::BlockPos
             | Parser::ColumnPos
             | Parser::Vec3 { .. }

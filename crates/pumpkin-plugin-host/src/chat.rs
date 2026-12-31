@@ -140,7 +140,8 @@ impl Audience {
     /// Sends a system message in each recipient's edition and locale.
     #[api(blocking)]
     pub fn send(&self, ctx: &HostContext<'_>, message: TextComponent) -> HostResult<()> {
-        for player in self.recipients(ctx)? {
+        let players = self.recipients(ctx)?;
+        for player in players {
             player.send_system_message(&message);
         }
         if self.0.console {
