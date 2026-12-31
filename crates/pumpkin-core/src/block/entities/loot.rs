@@ -1,7 +1,9 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, RwLock};
 
+use pumpkin_data::data_component_impl::ContainerLootImpl;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 
 use crate::block::entities::BlockEntity;
@@ -10,8 +12,34 @@ use crate::entity::player::Player;
 use crate::plugin::api::events::world::loot_generate::LootGenerateEvent;
 use crate::world::World;
 use crate::world::loot::{
-    LootContextParameters, LootUnpackGate, generate_loot_from_handle, unpack_loot_fields_with_gate,
+    LootContextParameters, LootUnpackGate, generate_loot_with_optional_seed,
+    unpack_loot_fields_with_gate,
 };
+
+pub fn read_pending_loot(nbt: &NbtCompound) -> Option<ContainerLootImpl> {
+    Some(ContainerLootImpl {
+        loot_table: nbt.get_string("LootTable")?.to_owned(),
+        seed: nbt.get_numeric_long("LootTableSeed").unwrap_or(0),
+    })
+}
+
+pub fn write_pending_loot(
+    loot_table: &Mutex<Option<ContainerLootImpl>>,
+    nbt: &mut NbtCompound,
+) -> bool {
+    let pending = loot_table
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let Some(loot) = pending else {
+        return false;
+    };
+    nbt.put_string("LootTable", loot.loot_table);
+    if loot.seed != 0 {
+        nbt.put_long("LootTableSeed", loot.seed);
+    }
+    true
+}
 
 thread_local! {
     /// Containers (world address, position) whose `LootGenerateEvent` is being handled on this thread.
@@ -47,8 +75,6 @@ pub fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: O
     // Fired before the loot lock -> a handler reading this container would unpack it again.
     // A cancel still clears the key, the container just stays empty.
     // TODO let `LootGenerateEvent` carry the container, context and generated items so a plugin can edit the loot.
-    // TODO concurrent first unpacks on different threads each fire the event, only the one that takes the
-    // key decides. One event per unpack needs an "unpacking" loot state that other threads wait on.
     let key = event_key(world, entity.get_position());
     // A handler reading this container lands here again: it stays packed, the outer call decides.
     if dispatch_contains(key) {
@@ -93,8 +119,7 @@ pub fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: O
 pub fn unpack_loot_fields<const N: usize>(
     world: &World,
     position: BlockPos,
-    loot_table: &Mutex<Option<String>>,
-    seed: i64,
+    loot_table: &Mutex<Option<ContainerLootImpl>>,
     items: &RwLock<[ItemStack; N]>,
     player: Option<&Player>,
     gate: &LootUnpackGate,
@@ -107,23 +132,24 @@ pub fn unpack_loot_fields<const N: usize>(
         gate.wait();
         return false;
     }
-    let pending_key = loot_table
+    let pending = loot_table
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    let Some(pending_key) = pending_key else {
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(loot) = pending.as_ref() else {
         return false;
     };
     // Non-waiting per-container reservation; readers that see it return the unopened state.
     let Some(dispatch_reservation) = gate.try_reserve_dispatch() else {
         return false;
     };
-    let cancelled_key = Some(pending_key).filter(|loot_key| {
+    let pending_key = loot.loot_table.clone();
+    drop(pending);
+    let cancelled = {
         let _dispatch = LootEventDispatch::enter(key);
-        world.cancelled_by_plugin(|| LootGenerateEvent::new(loot_key.clone()))
-    });
-    let unpacked = unpack_loot_fields_with_gate(loot_table, seed, items, gate, |loot_key, seed| {
-        if cancelled_key.as_deref() == Some(loot_key.as_str()) {
+        world.cancelled_by_plugin(|| LootGenerateEvent::new(pending_key.clone()))
+    };
+    let unpacked = unpack_loot_fields_with_gate(loot_table, items, gate, |loot_key, seed| {
+        if cancelled && pending_key == loot_key {
             Vec::new()
         } else {
             generate_container_loot(world, position, player, &loot_key, seed)
@@ -166,5 +192,5 @@ fn generate_container_loot(
         }),
         ..Default::default()
     };
-    generate_loot_from_handle(&table, seed, &params)
+    generate_loot_with_optional_seed(world, loot_key, &table, seed, &params, false)
 }

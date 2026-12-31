@@ -9,7 +9,7 @@ use crate::plugin::api::events::inventory::hopper_inventory_search::HopperInvent
 use crate::plugin::api::events::inventory::inventory_move_item::InventoryMoveItemEvent;
 use crate::plugin::api::events::inventory::inventory_pickup_item::InventoryPickupItemEvent;
 use crate::world::World;
-use crate::world::loot::{LootUnpackGate, unpack_loot_fields_with_gate};
+use crate::world::loot::{LootInsertGuard, LootUnpackGate, unpack_loot_fields_with_gate};
 use pumpkin_data::block_properties::{
     BlockProperties, ChestLikeProperties, FacingHopper, HopperLikeProperties,
 };
@@ -46,8 +46,7 @@ pub struct HopperBlockEntity {
     pub ticked_game_time: AtomicI64,
     pub metadata: super::ContainerMetadata,
     world: OnceLock<Weak<World>>,
-    pub loot_table: Mutex<Option<String>>,
-    pub loot_table_seed: AtomicI64,
+    pub loot_table: Mutex<Option<ContainerLootImpl>>,
     loot_gate: LootUnpackGate,
 }
 
@@ -80,13 +79,7 @@ impl BlockEntity for HopperBlockEntity {
             TRANSFER_COOLDOWN_TAG,
             NbtTag::Int(self.cooldown_time.load(Ordering::Relaxed)),
         );
-        if let Some(key) = self.loot_table_key() {
-            nbt.put_string("LootTable", key);
-            let seed = self.loot_table_seed.load(Ordering::Relaxed);
-            if seed != 0 {
-                nbt.put_long("LootTableSeed", seed);
-            }
-        } else {
+        if !loot::write_pending_loot(&self.loot_table, nbt) {
             self.write_inventory_nbt(nbt, true);
         }
         self.metadata.write_nbt(nbt);
@@ -96,8 +89,7 @@ impl BlockEntity for HopperBlockEntity {
     where
         Self: Sized,
     {
-        let loot_table = nbt.get_string("LootTable").map(ToString::to_string);
-        let loot_table_seed = nbt.get_numeric_long("LootTableSeed").unwrap_or(0);
+        let loot_table = loot::read_pending_loot(nbt);
         let has_loot_table = loot_table.is_some();
         let mut hopper = Self {
             position,
@@ -112,7 +104,6 @@ impl BlockEntity for HopperBlockEntity {
             metadata: super::ContainerMetadata::from_nbt(nbt),
             world: OnceLock::new(),
             loot_table: Mutex::new(loot_table),
-            loot_table_seed: AtomicI64::new(loot_table_seed),
             loot_gate: LootUnpackGate::default(),
         };
 
@@ -134,17 +125,9 @@ impl BlockEntity for HopperBlockEntity {
     }
 
     fn unpack_loot_table_with(&self, generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {
-        let seed = self.loot_table_seed.load(Ordering::Relaxed);
-        if unpack_loot_fields_with_gate(
-            &self.loot_table,
-            seed,
-            &self.items,
-            &self.loot_gate,
-            generate,
-        )
-        .is_some()
+        if unpack_loot_fields_with_gate(&self.loot_table, &self.items, &self.loot_gate, generate)
+            .is_some()
         {
-            self.loot_table_seed.store(0, Ordering::Relaxed);
             self.mark_dirty();
         }
     }
@@ -153,7 +136,8 @@ impl BlockEntity for HopperBlockEntity {
         self.loot_table
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .as_ref()
+            .map(|loot| loot.loot_table.clone())
     }
 
     fn has_loot_table(&self) -> bool {
@@ -247,8 +231,7 @@ impl BlockEntity for HopperBlockEntity {
             *self
                 .loot_table
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loot.loot_table.clone());
-            self.loot_table_seed.store(loot.seed, Ordering::Relaxed);
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loot.clone());
         }
         let mut items = self
             .items
@@ -270,11 +253,8 @@ impl BlockEntity for HopperBlockEntity {
             .loot_table
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(loot_table) = loot_guard.as_ref() {
-            stack.set_data_component(ContainerLootImpl {
-                loot_table: loot_table.clone(),
-                seed: self.loot_table_seed.load(Ordering::Relaxed),
-            });
+        if let Some(loot) = loot_guard.as_ref() {
+            stack.set_data_component(loot.clone());
         }
         let items = self
             .items
@@ -336,7 +316,6 @@ impl HopperBlockEntity {
             metadata: super::ContainerMetadata::default(),
             world: OnceLock::new(),
             loot_table: Mutex::new(None),
-            loot_table_seed: AtomicI64::new(0),
             loot_gate: LootUnpackGate::default(),
         }
     }
@@ -353,18 +332,15 @@ impl HopperBlockEntity {
     }
 
     fn unpack_loot_table_in(&self, world: &World, player: Option<&Player>) -> bool {
-        let seed = self.loot_table_seed.load(Ordering::Relaxed);
         let unpacked = loot::unpack_loot_fields(
             world,
             self.position,
             &self.loot_table,
-            seed,
             &self.items,
             player,
             &self.loot_gate,
         );
         if unpacked {
-            self.loot_table_seed.store(0, Ordering::Relaxed);
             self.mark_dirty();
         }
         unpacked
@@ -528,11 +504,14 @@ impl HopperBlockEntity {
         approved: &ItemStack,
         into: &dyn Inventory,
     ) -> Result<bool, ItemStack> {
+        let Some(target) = InsertionTarget::prepare(into) else {
+            return Ok(false);
+        };
         let Some(taken) = Self::take_one(source, slot, approved) else {
             return Ok(false);
         };
         let count = taken.item_count;
-        let leftover = Self::add_item(Some(source), into, taken, None);
+        let leftover = target.insert(Some(source), taken, None);
         if leftover.is_empty() {
             // Furnace XP stays stored: vanilla only pays it out to a player or on break.
             source.mark_dirty();
@@ -771,17 +750,16 @@ impl HopperBlockEntity {
             }) {
                 continue;
             }
+            let Some(target) = InsertionTarget::prepare(container.as_ref()) else {
+                return false;
+            };
             // Vanilla `ejectItems`: remove the item before offering it to the target, restore it on failure.
             let Some(one_item) = Self::take_one(self, slot, &item) else {
                 continue;
             };
-            if Self::add_item(
-                Some(self),
-                container.as_ref(),
-                one_item.clone(),
-                Some(opposite_dir),
-            )
-            .is_empty()
+            if target
+                .insert(Some(self), one_item.clone(), Some(opposite_dir))
+                .is_empty()
             {
                 container.mark_dirty();
                 return true;
@@ -797,7 +775,10 @@ impl HopperBlockEntity {
 
     /// Moves as much as fits from an item entity into `into`; true if any item moved.
     pub fn pickup_item_entity(into: &dyn Inventory, item_entity: &ItemEntity) -> bool {
-        item_entity.insert_into(|stack| Self::add_item(None, into, stack, None))
+        let Some(target) = InsertionTarget::prepare(into) else {
+            return false;
+        };
+        item_entity.insert_into(|stack| target.insert(None, stack, None))
     }
 
     /// Vanilla `HopperBlockEntity.addItem(from, container, stack, direction)`: returns what did
@@ -805,19 +786,16 @@ impl HopperBlockEntity {
     pub fn add_item(
         from: Option<&dyn Inventory>,
         to: &dyn Inventory,
-        mut stack: ItemStack,
+        stack: ItemStack,
         direction: Option<BlockDirection>,
     ) -> ItemStack {
-        let face = direction.filter(|_| to.is_sided());
-        let count = face.map_or_else(|| to.size(), |face| Self::slot_count(to, face));
-        for n in 0..count {
-            if stack.is_empty() {
-                break;
-            }
-            let slot = face.map_or(n, |face| Self::slot_at(to, face, n));
-            Self::try_move_in_item(from, to, &mut stack, slot, direction);
+        if stack.is_empty() {
+            return stack;
         }
-        stack
+        let Some(target) = InsertionTarget::prepare(to) else {
+            return stack;
+        };
+        target.insert(from, stack, direction)
     }
 
     /// Vanilla `HopperBlockEntity.tryMoveInItem`.
@@ -834,8 +812,6 @@ impl HopperBlockEntity {
         // Vanilla `wasEmpty` only matters for a hopper target. Read under the same lock as the
         // insert and the cooldown, so two sources filling one empty hopper can't both see it empty.
         if let Some(hopper) = to.as_any().downcast_ref::<Self>() {
-            hopper.unpack_loot_table();
-            hopper.loot_gate.wait();
             let mut items = hopper.write_items();
             let was_empty = items.iter().all(ItemStack::is_empty);
             let Some(dst) = items.get_mut(slot) else {
@@ -899,6 +875,59 @@ impl HopperBlockEntity {
         stack.decrement(moved);
         dst.increment(moved);
         moved > 0
+    }
+}
+
+/// Reserve before taking from the source. A loot handler may be waiting for this worker.
+pub(crate) struct InsertionTarget<'a> {
+    inventory: &'a dyn Inventory,
+    _reservation: Option<LootInsertGuard<'a>>,
+}
+
+impl<'a> InsertionTarget<'a> {
+    pub(crate) fn prepare(inventory: &'a dyn Inventory) -> Option<Self> {
+        let reservation =
+            if let Some(hopper) = inventory.as_any().downcast_ref::<HopperBlockEntity>() {
+                if let Some(world) = hopper.world.get() {
+                    let world = world.upgrade()?;
+                    hopper.unpack_loot_table_in(&world, None);
+                    // A loot listener may have removed or replaced the destination.
+                    let live = world.get_live_block_entity(&hopper.position)?;
+                    if !std::ptr::addr_eq(live.as_ref(), hopper) {
+                        return None;
+                    }
+                }
+                let guard = hopper.loot_gate.try_reserve_insert()?;
+                if hopper.has_loot_table() {
+                    return None;
+                }
+                Some(guard)
+            } else {
+                None
+            };
+        Some(Self {
+            inventory,
+            _reservation: reservation,
+        })
+    }
+
+    pub(crate) fn insert(
+        self,
+        from: Option<&dyn Inventory>,
+        mut stack: ItemStack,
+        direction: Option<BlockDirection>,
+    ) -> ItemStack {
+        let to = self.inventory;
+        let face = direction.filter(|_| to.is_sided());
+        let count = face.map_or_else(|| to.size(), |face| HopperBlockEntity::slot_count(to, face));
+        for n in 0..count {
+            if stack.is_empty() {
+                break;
+            }
+            let slot = face.map_or(n, |face| HopperBlockEntity::slot_at(to, face, n));
+            HopperBlockEntity::try_move_in_item(from, to, &mut stack, slot, direction);
+        }
+        stack
     }
 }
 
@@ -1240,6 +1269,51 @@ mod tests {
         assert!(leftover.is_empty());
         assert_eq!(hopper.get_stack(0).item_count, 64);
         assert!(hopper.get_stack(1).is_empty());
+    }
+
+    #[test]
+    fn loot_dispatch_defers_inserts_without_taking_from_the_source() {
+        let source = hopper_holding(diamond());
+        source.clear_dirty();
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("LootTable", "minecraft:chests/simple_dungeon".into());
+        nbt.put_long("LootTableSeed", 42);
+        let hopper = HopperBlockEntity::from_nbt(&nbt, BlockPos::new(0, 64, 0));
+        let dispatch = hopper.loot_gate.try_reserve_dispatch().unwrap();
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert!(hopper.is_empty());
+                assert!(matches!(
+                    HopperBlockEntity::try_take_from_source(&hopper, &source),
+                    Ok(false)
+                ));
+                assert!(!source.is_dirty());
+                let rest = HopperBlockEntity::add_item(None, &hopper, diamond(), None);
+                assert_eq!(rest.item_count, 1);
+                assert!(hopper.is_empty());
+            });
+        });
+        hopper.unpack_loot_table_with(&mut |_, seed| {
+            assert_eq!(seed, 42);
+            vec![ItemStack::new(1, &Item::STONE); hopper.size()]
+        });
+        assert!((0..hopper.size()).all(|slot| hopper.get_stack(slot).item.id == Item::STONE.id));
+        hopper.remove_stack(0);
+        assert_eq!(
+            HopperBlockEntity::add_item(None, &hopper, diamond(), None).item_count,
+            1
+        );
+        drop(dispatch);
+        let other_insert = InsertionTarget::prepare(&hopper).unwrap();
+        assert!(hopper.loot_gate.try_reserve_dispatch().is_none());
+        assert!(matches!(
+            HopperBlockEntity::try_take_from_source(&hopper, &source),
+            Ok(true)
+        ));
+        drop(other_insert);
+        assert!(source.is_empty());
+        assert_eq!(hopper.get_stack(0).item.id, Item::DIAMOND.id);
     }
 
     /// Tops up the partial stack, and what's left comes back when every other slot is taken.

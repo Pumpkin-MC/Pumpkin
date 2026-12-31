@@ -12,7 +12,7 @@ use crate::entity::item::ItemEntity;
 use crate::entity::{Entity, EntityBase};
 
 use crate::block::entities::dropper::DropperBlockEntity;
-use crate::block::entities::hopper::HopperBlockEntity;
+use crate::block::entities::hopper::{HopperBlockEntity, InsertionTarget};
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::Facing;
 use pumpkin_data::entity::EntityType;
@@ -180,26 +180,29 @@ impl BlockBehaviour for DropperBlock {
                 if let Some(container) =
                     HopperBlockEntity::get_container_at(args.world, &target_pos)
                 {
+                    let Some(target) = InsertionTarget::prepare(container.as_ref()) else {
+                        return;
+                    };
+                    // Preparing the destination can fire a loot listener that replaces this dropper.
+                    let source_is_live = || {
+                        args.world
+                            .get_live_block_entity(args.position)
+                            .is_some_and(|live| Arc::ptr_eq(&live, &block_entity))
+                    };
+                    if !source_is_live() {
+                        return;
+                    }
                     // Taken and restored under the slot lock, a hopper filling the dropper meanwhile keeps its items.
                     let Some(one_item) = HopperBlockEntity::take_one(dropper, slot_index, &item)
                     else {
                         return;
                     };
-                    let leftover = HopperBlockEntity::add_item(
-                        Some(dropper),
-                        container.as_ref(),
-                        one_item,
-                        Some(direction.opposite()),
-                    );
+                    let leftover =
+                        target.insert(Some(dropper), one_item, Some(direction.opposite()));
                     if leftover.is_empty() {
                         return;
                     }
-                    // A destination's loot listener can remove or replace the source.
-                    let unclaimed = if args
-                        .world
-                        .get_live_block_entity(args.position)
-                        .is_some_and(|live| Arc::ptr_eq(&live, &block_entity))
-                    {
+                    let unclaimed = if source_is_live() {
                         HopperBlockEntity::put_back(dropper, slot_index, leftover)
                     } else {
                         Some(leftover)
