@@ -89,22 +89,42 @@ impl TargetMatch {
         let player = self
             .matches(&EntityType::PLAYER)
             .then(|| {
-                let players = if area.players_anywhere {
-                    world.players.load_full().to_vec()
-                } else {
-                    world.get_players_at_box(&area.area)
-                };
-                players
-                    .into_iter()
-                    .filter(|player| {
-                        let accepted = accept(player.as_ref());
-                        if accepted && area.players_anywhere {
+                let mut best: Option<(f64, Arc<dyn EntityBase>)> = None;
+                let mut consider = |player: &Arc<crate::entity::player::Player>,
+                                    check_reach: bool| {
+                    let accepted = accept(player.as_ref());
+                    if accepted {
+                        if check_reach {
                             entity_islands::check_reached(player.entity_id());
                         }
-                        accepted
-                    })
-                    .min_by(|a, b| dist(a.as_ref()).total_cmp(&dist(b.as_ref())))
-                    .map(|player| player as Arc<dyn EntityBase>)
+                        let d = dist(player.as_ref());
+                        if best.as_ref().is_none_or(|(best_d, _)| d < *best_d) {
+                            best = Some((d, player.clone() as Arc<dyn EntityBase>));
+                        }
+                    }
+                };
+                if let Some((center, range)) = area.players_within {
+                    let registry = world.players.load_full();
+                    let pad = super::target_predicate::max_player_distance(range) + 1.0;
+                    world.entity_index.for_each_player_in_xz(
+                        &registry,
+                        center.x - pad,
+                        center.x + pad,
+                        center.z - pad,
+                        center.z + pad,
+                        |player| consider(player, true),
+                    );
+                } else if area.players_anywhere {
+                    let registry = world.players.load_full();
+                    for player in registry.iter() {
+                        consider(player, true);
+                    }
+                } else {
+                    for player in world.get_players_at_box(&area.area) {
+                        consider(&player, false);
+                    }
+                }
+                best.map(|(_, player)| player)
             })
             .flatten();
         if self.is_player() {
@@ -137,6 +157,8 @@ pub struct SearchArea {
     pub area: BoundingBox,
     /// Vanilla `getNearestPlayer` has no box: only the targeting test limits players.
     pub players_anywhere: bool,
+    /// Feet position and base range before applying player visibility.
+    pub players_within: Option<(Vector3<f64>, f64)>,
 }
 
 impl SearchArea {
@@ -158,6 +180,7 @@ impl SearchArea {
                 .load()
                 .expand(horizontal, vertical, horizontal),
             players_anywhere: false,
+            players_within: None,
         }
     }
 
@@ -165,6 +188,18 @@ impl SearchArea {
     #[must_use]
     pub const fn players_anywhere(mut self) -> Self {
         self.players_anywhere = true;
+        self
+    }
+
+    /// Like [`Self::players_anywhere`], with a visibility-scaled base radius around `center`.
+    #[must_use]
+    pub const fn players_within(mut self, center: Vector3<f64>, radius: f64) -> Self {
+        self.players_anywhere = true;
+        self.players_within = if radius.is_finite() && radius >= 0.0 {
+            Some((center, radius))
+        } else {
+            None
+        };
         self
     }
 

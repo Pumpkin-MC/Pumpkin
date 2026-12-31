@@ -29,16 +29,23 @@ impl Sensor for PlayerSensor {
         let distance = |player: &Arc<Player>| {
             position.squared_distance_to_vec(&player.get_entity().pos.load())
         };
-        let mut players: Vec<Arc<Player>> = tick
-            .world
-            .players
-            .load()
-            .iter()
-            .filter(|player| {
-                !player.is_spectator() && distance(player) < follow_range * follow_range
-            })
-            .cloned()
-            .collect();
+        let follow_range_sq = follow_range * follow_range;
+        let pad = follow_range + 1.0;
+        let registry = tick.world.players.load_full();
+        let mut players: Vec<Arc<Player>> = Vec::new();
+        tick.world.entity_index.for_each_player_in_xz(
+            &registry,
+            position.x - pad,
+            position.x + pad,
+            position.z - pad,
+            position.z + pad,
+            |player| {
+                if !player.is_spectator() && distance(player) < follow_range_sq {
+                    crate::world::entity_islands::check_reached(player.entity_id());
+                    players.push(player.clone());
+                }
+            },
+        );
         players.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
         tick.state.set(types::NEAREST_PLAYERS, players.clone());
 

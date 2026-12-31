@@ -215,7 +215,7 @@ impl World {
                 }
             }
         }
-        for entity in self.entity_index.listeners(self.entities.load_full(), area) {
+        for entity in self.entity_index.listeners(&self.entities, area) {
             let Some(mob) = entity.get_mob() else {
                 continue;
             };

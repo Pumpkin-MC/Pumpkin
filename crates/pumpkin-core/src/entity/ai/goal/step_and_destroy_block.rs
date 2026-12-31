@@ -1,4 +1,4 @@
-use super::{Controls, Goal, to_goal_ticks};
+use super::{Controls, Goal, GoalReach, to_goal_ticks};
 use crate::entity::ai::goal::ParentHandle;
 use crate::entity::ai::goal::move_to_target_pos::{MoveToTargetPos, MoveToTargetPosGoal};
 use crate::entity::mob::Mob;
@@ -74,6 +74,59 @@ impl<S: Stepping, M: MoveToTargetPos> StepAndDestroyBlockGoal<S, M> {
             None
         }
     }
+
+    pub fn has_target_block_in_range(
+        &self,
+        world: &World,
+        center: BlockPos,
+        range: i32,
+        lowest_y: i32,
+        max_y_difference: i32,
+    ) -> bool {
+        let min_cx = (center.0.x - range) >> 4;
+        let max_cx = (center.0.x + range) >> 4;
+        let min_cz = (center.0.z - range) >> 4;
+        let max_cz = (center.0.z + range) >> 4;
+        let min_cy = (center.0.y + lowest_y.min(-max_y_difference) - 1) >> 4;
+        let max_cy = (center.0.y + max_y_difference) >> 4;
+        let target_id = self.target_block.id;
+
+        for cx in min_cx..=max_cx {
+            for cz in min_cz..=max_cz {
+                let found = world
+                    .level
+                    .read_chunk_sync(
+                        &pumpkin_util::math::vector2::Vector2::new(cx, cz),
+                        |chunk| {
+                            let base_cy = chunk.section.min_y >> 4;
+                            let blocks = chunk
+                                .section
+                                .block_sections
+                                .read()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            for cy in min_cy..=max_cy {
+                                let Ok(idx) = usize::try_from(cy - base_cy) else {
+                                    continue;
+                                };
+                                if let Some(palette) = blocks.get(idx)
+                                    && palette.contains_matching(|s| {
+                                        Block::from_state_id(s).id == target_id
+                                    })
+                                {
+                                    return true;
+                                }
+                            }
+                            false
+                        },
+                    )
+                    .unwrap_or(false);
+                if found {
+                    return true;
+                }
+            }
+        }
+        false
+    }
 }
 
 pub trait Stepping: Send + Sync {
@@ -85,6 +138,12 @@ pub trait Stepping: Send + Sync {
 impl<S: Stepping + Send + Sync, M: MoveToTargetPos + Send + Sync> Goal
     for StepAndDestroyBlockGoal<S, M>
 {
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+        let mut reach = self.move_to_target_pos_goal.tick_reach(mob, running)?;
+        reach.changes_blocks |= running || self.move_to_target_pos_goal.reached;
+        Some(reach)
+    }
+
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         let world = mob.get_entity().world.load();
         let level_info = world.level_info.load();

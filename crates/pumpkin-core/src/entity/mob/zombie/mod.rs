@@ -456,6 +456,57 @@ impl ZombieEntityBase {
                 > 0.0
     }
 
+    /// Shared audit gate for `ZombieEntity` and `ZombieVillagerEntity`.
+    #[must_use]
+    pub fn can_audit_tick(&self, mob: &dyn Mob) -> bool {
+        if self.has_global_tick_reach()
+            || self.is_under_water_converting()
+            || self.is_freezing_converting()
+            || self.can_break_doors()
+            || self
+                .mob_entity
+                .living_entity
+                .get_attribute_value(&Attributes::ATTACK_KNOCKBACK)
+                > 0.0
+        {
+            return false;
+        }
+        let entity = &self.mob_entity.living_entity.entity;
+        let world = entity.world.load();
+        let has_poi = world.has_any_poi_cached();
+        if !has_poi && !world.any_trading_or_sleeping_villager_cached() {
+            return true;
+        }
+        let villager_blocks_audit = |candidate: &dyn EntityBase| {
+            candidate
+                .cast_any()
+                .downcast_ref::<VillagerEntity>()
+                .is_some_and(|villager| {
+                    has_poi || villager.get_trading_player().is_some() || villager.is_sleeping()
+                })
+        };
+        if let Some(target) = self.mob_entity.get_target()
+            && villager_blocks_audit(target.as_ref())
+        {
+            return false;
+        }
+        // `target_selector` runs before `goals_selector`: a zombie can acquire and kill a
+        // nearby villager on the same tick. Include margin for pushes/knockback and villager motion.
+        let (horiz, vert) = self.mob_entity.audited_motion_bounds(mob, 1.0);
+        let reach = (horiz + 3.0).max(5.0) + 8.0;
+        let melee_area =
+            entity
+                .bounding_box
+                .load()
+                .expand(reach, (vert + 3.0).max(5.0) + 4.0, reach);
+        !world
+            .entity_index
+            .query_types_pure(&world.entities, melee_area, |ty| {
+                ty == &EntityType::VILLAGER
+            })
+            .any(|candidate| villager_blocks_audit(candidate.as_ref()))
+    }
+
     pub fn summon_reinforcements(&self, mob: &dyn Mob, attacker: Option<&dyn EntityBase>) {
         let entity = &self.mob_entity.living_entity.entity;
         let world = entity.world.load_full();

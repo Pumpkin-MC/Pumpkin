@@ -82,7 +82,7 @@ impl CommandCallbacks for WasmPlugin {
         let in_chat = pumpkin_core::net::chat::in_chat_callback();
 
         tokio::task::block_in_place(|| {
-            runtime.block_on(async {
+            pumpkin_plugin_runtime::block_on_with_region(&runtime, async {
                 self.store
                     .call_guest_with_context(None, in_chat, move |mut guest| {
                         Box::pin(async move {
@@ -159,7 +159,7 @@ impl CommandCallbacks for WasmPlugin {
 
         // The console asks for suggestions from its own thread, outside Tokio
         tokio::task::block_in_place(|| {
-            runtime.block_on(async {
+            pumpkin_plugin_runtime::block_on_with_region(&runtime, async {
                 match self
                     .store
                     .call_guest(move |mut guest| {
