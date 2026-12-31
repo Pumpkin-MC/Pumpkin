@@ -75,6 +75,14 @@ impl Packets {
                         }
                     }
                 }
+                // The packets now borrow the loaded tags; the published records keep the list.
+                if let Item::Struct(s) = &mut item
+                    && (s.ident == "CUpdateTags" || s.ident == "CUpdateTagsPlay")
+                {
+                    for field in &mut s.fields {
+                        field.ty = syn::parse_quote!(&'a [pumpkin_data::tag::RegistryKey]);
+                    }
+                }
                 if dir == "java/client/play"
                     && let Item::Struct(s) = &mut item
                     && s.ident == "LightData"

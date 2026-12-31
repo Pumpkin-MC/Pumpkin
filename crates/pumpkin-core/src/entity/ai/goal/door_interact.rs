@@ -38,7 +38,7 @@ impl DoorInteractGoal {
         }
         let world = mob.get_entity().world.load();
         let (block, _) = world.get_block_and_state_id(&self.door_pos);
-        if !block.has_tag(&tag::Block::MINECRAFT_DOORS) {
+        if !block.has_built_in_tag(&tag::Block::MINECRAFT_DOORS) {
             self.has_door = false;
             return false;
         }
@@ -49,7 +49,7 @@ impl DoorInteractGoal {
         if self.has_door {
             let world = mob.get_entity().world.load_full();
             let (block, _) = world.get_block_and_state_id(&self.door_pos);
-            if block.has_tag(&tag::Block::MINECRAFT_DOORS) {
+            if block.has_built_in_tag(&tag::Block::MINECRAFT_DOORS) {
                 DoorBlock::set_open(&world, &self.door_pos, open);
             }
         }

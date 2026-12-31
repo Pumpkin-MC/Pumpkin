@@ -65,6 +65,7 @@ use crate::{
     generation::{biome, positions::chunk_pos},
     world::{BlockAccessor, WorldPortalExt},
 };
+use pumpkin_data::loaded_tags::Ids;
 use pumpkin_data::tag::get_tag_ids;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -219,6 +220,9 @@ pub struct ProtoChunk {
     pending_template_entities: Vec<(NbtCompound, bool)>,
     pub block_ticks: Vec<ScheduledTick<&'static Block>>,
     pub(super) post_processing: Vec<i64>,
+    pub(crate) entities_generated: bool,
+    // Relighting shares this batch with the loaded chunk so consumed spawns cannot be replayed.
+    pub(crate) generation_entities: Arc<Mutex<super::entity::GenerationBatch>>,
     pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
     pub sky_light_height: u32,
     /// `PumpkinCustomData` carried through generation so a chunk that is loaded, demoted
@@ -227,6 +231,7 @@ pub struct ProtoChunk {
     pub custom_data: NbtCompound,
     /// Root tags Pumpkin does not model, carried for the same reason as `custom_data`.
     pub preserved_tags: NbtCompound,
+    pub(crate) unload_generator: Option<Arc<crate::coordination::GeneratorSnapshot>>,
     pub(crate) surface_height_cache: FxHashMap<u64, i32>,
     pub(crate) aquifer_sampler:
         Option<Box<crate::generation::noise::aquifer_sampler::WorldAquiferSampler>>,
@@ -489,12 +494,10 @@ impl ProtoChunk {
         let bottom_y = dimension.min_y as i8;
         let section_count = (height as usize) / 16;
 
+        let top_y = (dimension.min_y + dimension.height) as u16;
         let (generation_height, generation_bottom_y, sea_level) = match generator {
             super::generator::WorldGenerator::Noise(noise_gen) => {
-                let shape = noise_gen
-                    .settings
-                    .shape
-                    .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
+                let shape = noise_gen.settings.shape.trim_height(bottom_y, top_y);
                 (shape.height, shape.min_y, noise_gen.settings.sea_level)
             }
             super::generator::WorldGenerator::Hybrid(hybrid) => {
@@ -506,10 +509,7 @@ impl ProtoChunk {
                         (height, bottom_y, sea_level)
                     },
                     |noise_gen| {
-                        let shape = noise_gen
-                            .settings
-                            .shape
-                            .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
+                        let shape = noise_gen.settings.shape.trim_height(bottom_y, top_y);
                         (shape.height, shape.min_y, noise_gen.settings.sea_level)
                     },
                 )
@@ -579,23 +579,36 @@ impl ProtoChunk {
             pending_template_entities: Vec::new(),
             block_ticks: Vec::new(),
             post_processing: Vec::new(),
+            entities_generated: false,
+            generation_entities: Arc::default(),
             fluid_ticks: Vec::new(),
             sky_light_height: 0,
             custom_data: NbtCompound::new(),
             preserved_tags: NbtCompound::new(),
+            unload_generator: None,
             surface_height_cache: FxHashMap::default(),
             aquifer_sampler: None,
         }
     }
 
+    pub(crate) const GENERATOR_ID: &str = "PumpkinGeneratorId";
     pub const POST_PROCESSING: &str = "pumpkin:post_processing";
 
     pub(crate) fn store_generation_metadata(&mut self) {
+        if let Some(snapshot) = &self.unload_generator {
+            self.preserved_tags
+                .put_uuid(Self::GENERATOR_ID, snapshot.id);
+        }
         if !self.post_processing.is_empty() {
             self.custom_data.put(
                 Self::POST_PROCESSING,
                 NbtTag::LongArray(std::mem::take(&mut self.post_processing)),
             );
+        }
+        // Relighting can lower the saved stage without undoing the spawn pass.
+        if self.entities_generated && self.stage < StagedChunkEnum::Spawn {
+            self.preserved_tags
+                .put_bool("PumpkinEntitiesGenerated", true);
         }
         // Vanilla groups these stages under Terrain. Both disk formats retain extra root tags.
         let stage = match self.stage {
@@ -647,6 +660,7 @@ impl ProtoChunk {
         {
             proto_chunk.post_processing = positions;
         }
+        proto_chunk.generation_entities = chunk_data.generation_entities.clone();
         proto_chunk.preserved_tags = chunk_data
             .preserved_tags
             .lock()
@@ -690,6 +704,15 @@ impl ProtoChunk {
                 })
                 .collect();
         }
+        proto_chunk.entities_generated = saved_stage >= StagedChunkEnum::Spawn
+            || proto_chunk
+                .preserved_tags
+                .get_bool("PumpkinEntitiesGenerated")
+                .unwrap_or(false);
+        proto_chunk
+            .preserved_tags
+            .child_tags
+            .remove("PumpkinEntitiesGenerated");
         // From the carvers on the heightmaps follow the blocks. Stored ones can be stale
         // (older builds wrote them transposed), and the light pass reads them as column tops.
         if saved_stage >= StagedChunkEnum::Carvers {
@@ -1695,12 +1718,21 @@ impl ProtoChunk {
         }
     }
 
-    pub fn spawn_mobs<T: GenerationCache>(cache: &mut T, block_registry: &dyn WorldPortalExt) {
+    pub fn spawn_mobs<T: GenerationCache>(
+        cache: &mut T,
+        block_registry: &dyn WorldPortalExt,
+        spawn_original_mobs: bool,
+    ) {
         let chunk = cache.get_center_chunk();
         if chunk.stage >= StagedChunkEnum::Spawn {
             return;
         }
         debug_assert_eq!(chunk.stage, StagedChunkEnum::Lighting);
+        // Relighting a populated chunk must not generate a second spawn batch.
+        if chunk.entities_generated {
+            cache.get_center_chunk_mut().stage = StagedChunkEnum::Spawn;
+            return;
+        }
 
         let biome = cache.get_biome_for_terrain_gen(
             section_to_block(chunk.x),
@@ -1710,7 +1742,11 @@ impl ProtoChunk {
         let x = chunk.x;
         let z = chunk.z;
 
-        block_registry.spawn_mobs_for_chunk_generation(cache, biome, x, z);
+        let mut entities = if spawn_original_mobs {
+            block_registry.generate_mob_spawns(cache, biome, x, z)
+        } else {
+            Vec::new()
+        };
 
         let center = cache.get_center_chunk_mut();
         let piece_entities = center
@@ -1718,17 +1754,27 @@ impl ProtoChunk {
             .into_iter()
             .map(|nbt| (nbt, true));
         let template_entities = center.take_pending_template_entities().into_iter();
-        let entities = piece_entities
-            .chain(template_entities)
-            .map(|(nbt, finalize)| {
-                let entity_biome = structure_entity_position(&nbt)
-                    .map_or(biome, |(x, y, z)| center.get_terrain_gen_biome(x, y, z));
-                (nbt, entity_biome, finalize)
-            })
-            .collect();
-        block_registry.spawn_structure_entities(entities);
-
-        cache.get_center_chunk_mut().stage = StagedChunkEnum::Spawn;
+        entities.extend(
+            piece_entities
+                .chain(template_entities)
+                .map(|(nbt, finalize)| {
+                    let entity_biome = structure_entity_position(&nbt)
+                        .map_or(biome, |(x, y, z)| center.get_terrain_gen_biome(x, y, z));
+                    super::entity::GeneratedEntity {
+                        nbt,
+                        biome: entity_biome,
+                        spawn: super::entity::GenerationSpawn::Structure { finalize },
+                    }
+                }),
+        );
+        let center = cache.get_center_chunk_mut();
+        *center
+            .generation_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            super::entity::GenerationBatch::new(center.world_seed, x, z, entities);
+        center.entities_generated = true;
+        center.stage = StagedChunkEnum::Spawn;
     }
 
     #[must_use]
@@ -2152,14 +2198,14 @@ impl ProtoChunk {
     pub fn get_allowed_biomes(set: &StructureSet) -> Vec<u16> {
         let mut allowed_biomes = Vec::new();
         for entry in set.structures {
-            allowed_biomes.extend_from_slice(Self::structure_biomes(entry.structure));
+            allowed_biomes.extend_from_slice(&Self::structure_biomes(entry.structure));
         }
         allowed_biomes
     }
 
     /// The biomes a structure may start in (vanilla `Structure.biomes()`).
     #[must_use]
-    pub fn structure_biomes(key: StructureKeys) -> &'static [u16] {
+    pub fn structure_biomes(key: StructureKeys) -> Ids {
         let structure = Structure::get(&key);
         get_tag_ids(
             RegistryKey::WorldgenBiome,

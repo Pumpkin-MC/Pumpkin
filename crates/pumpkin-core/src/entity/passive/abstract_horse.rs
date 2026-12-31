@@ -1084,7 +1084,7 @@ pub fn player_jump_pending_scale(jump_amount: i32) -> f32 {
 
 fn is_wood_sound_type(sound_type: &SoundType) -> bool {
     tag::get_tag_values(tag::RegistryKey::BlockSoundSet, "minecraft:sounds_wooden")
-        .is_some_and(|sets| sets.contains(&sound_type.name))
+        .is_some_and(|sets| sets.contains(sound_type.name))
 }
 
 /// The path is dropped on purpose; only the navigator target is kept, so the foal heads for

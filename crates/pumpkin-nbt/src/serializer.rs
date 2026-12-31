@@ -27,6 +27,11 @@ macro_rules! define_write_number_le {
 
 /// Format-specific primitive writer used by the NBT serializer.
 pub trait NbtWriteHelper {
+    /// Whether single empty-key compounds encode wrapped list entries.
+    fn uses_list_wrappers(&self) -> bool {
+        true
+    }
+
     /// Underlying output writer.
     type Writer: Write;
 
@@ -102,19 +107,57 @@ impl<W: Write> NbtWriteHelper for NbtWriteHelperJava<W> {
     }
 }
 
-/// Writes Bedrock network NBT primitives using little-endian and variable-length encoding.
-pub struct NbtWriteHelperBedrock<W: Write> {
+/// Writes fixed-width little-endian Bedrock NBT.
+pub struct NbtWriteHelperBedrockLe<W: Write> {
     writer: W,
 }
 
-impl<W: Write> NbtWriteHelperBedrock<W> {
+impl<W: Write> NbtWriteHelperBedrockLe<W> {
+    /// Creates a fixed-width little-endian writer.
+    pub const fn new(writer: W) -> Self {
+        Self { writer }
+    }
+}
+
+impl<W: Write> NbtWriteHelper for NbtWriteHelperBedrockLe<W> {
+    fn uses_list_wrappers(&self) -> bool {
+        false
+    }
+
+    type Writer = W;
+
+    fn writer(&mut self) -> &mut W {
+        &mut self.writer
+    }
+
+    define_write_number_le!(write_u8, u8);
+    define_write_number_le!(write_i8, i8);
+    define_write_number_le!(write_i16, i16);
+    define_write_number_le!(write_i32, i32);
+    define_write_number_le!(write_i64, i64);
+    define_write_number_le!(write_f32, f32);
+    define_write_number_le!(write_f64, f64);
+
+    fn write_string(&mut self, value: &str) -> Result<()> {
+        let len = u16::try_from(value.len()).map_err(|_| Error::LargeLength(value.len()))?;
+        self.write_slice(&len.to_le_bytes())?;
+        self.write_slice(value.as_bytes())
+    }
+}
+
+/// Writes Bedrock network NBT primitives using little-endian and variable-length encoding.
+pub struct NbtWriteHelperBedrockNetwork<W: Write> {
+    writer: W,
+}
+
+impl<W: Write> NbtWriteHelperBedrockNetwork<W> {
     /// Creates a Bedrock network writer over `w`.
     pub const fn new(w: W) -> Self {
         Self { writer: w }
     }
 }
 
-impl<W: Write> NbtWriteHelperBedrock<W> {
+impl<W: Write> NbtWriteHelperBedrockNetwork<W> {
     fn write_var_u32(&mut self, mut value: u32) -> Result<()> {
         // LEB128
         loop {
@@ -162,7 +205,7 @@ impl<W: Write> NbtWriteHelperBedrock<W> {
     }
 }
 
-impl<W: Write> NbtWriteHelper for NbtWriteHelperBedrock<W> {
+impl<W: Write> NbtWriteHelper for NbtWriteHelperBedrockNetwork<W> {
     type Writer = W;
 
     fn writer(&mut self) -> &mut Self::Writer {

@@ -450,9 +450,9 @@ macro_rules! impl_chest_helper_methods {
                     }
                 };
 
-                let sound = if block
-                    .id
-                    .has_tag(pumpkin_data::tag::Block::MINECRAFT_COPPER_CHESTS)
+                let sound = if pumpkin_data::tag::Block::MINECRAFT_COPPER_CHESTS
+                    .built_in_ids()
+                    .contains(&block.id.as_u16())
                 {
                     $crate::block::blocks::chests::CopperChestBlock::get_hinge_sound(block, open)
                 } else if open {
@@ -489,8 +489,8 @@ pub fn build_chest_actor(
     };
 
     let (block, _) = BlockState::from_id_with_block(state_id);
-    if !block.has_tag(&pumpkin_data::tag::Block::C_CHESTS_WOODEN)
-        && !block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_COPPER_CHESTS)
+    if !block.has_built_in_tag(&pumpkin_data::tag::Block::C_CHESTS_WOODEN)
+        && !block.has_built_in_tag(&pumpkin_data::tag::Block::MINECRAFT_COPPER_CHESTS)
     {
         return None;
     }

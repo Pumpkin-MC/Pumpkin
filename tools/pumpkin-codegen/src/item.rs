@@ -2295,7 +2295,7 @@ pub fn build() -> TokenStream {
         let component_based = item.component_based;
 
         let components_bytes_lit =
-            LitByteStr::new(&item.components.write_bedrock(), Span::call_site());
+            LitByteStr::new(&item.components.write_bedrock_network(), Span::call_site());
 
         bedrock_constants.extend(quote! {
             pub const #const_ident: Self = Self {

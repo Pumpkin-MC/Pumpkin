@@ -158,9 +158,7 @@ impl ItemFrameEntity {
         if !item.stack.are_equal(&stack) || item.map_pos.is_some_and(|pos| pos != self.frame_pos())
         {
             self.remove_framed_map(&mut item);
-            if stack.item.has_tag(&tag::Item::MINECRAFT_CLONABLE_MAPS)
-                && stack.get_data_component::<MapIdImpl>().is_some()
-            {
+            if stack.get_data_component::<MapIdImpl>().is_some() {
                 item.map_pos = Some(self.frame_pos());
             }
         }

@@ -59,7 +59,7 @@ impl CommandCallbacks for WasmPlugin {
         let runtime = server.runtime.clone();
 
         tokio::task::block_in_place(|| {
-            runtime.block_on(async {
+            pumpkin_plugin_runtime::block_on_with_region(&runtime, async {
                 self.store
                     .call_guest(move |mut guest| {
                         Box::pin(async move {
@@ -137,7 +137,7 @@ impl CommandCallbacks for WasmPlugin {
 
         // The console asks for suggestions from its own thread, outside Tokio
         tokio::task::block_in_place(|| {
-            runtime.block_on(async {
+            pumpkin_plugin_runtime::block_on_with_region(&runtime, async {
                 match self
                     .store
                     .call_guest(move |mut guest| {
