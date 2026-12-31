@@ -723,6 +723,12 @@ impl HopperBlockEntity {
         item
     }
 
+    fn is_live(&self, world: &World) -> bool {
+        world
+            .get_live_block_entity(&self.position)
+            .is_some_and(|live| std::ptr::addr_eq(live.as_ref(), self))
+    }
+
     /// `facing` comes from the live block state, the block entity keeps no copy that could go stale.
     fn eject_items(&self, world: &Arc<World>, facing: FacingHopper) -> bool {
         let direction = to_direction(facing);
@@ -753,6 +759,10 @@ impl HopperBlockEntity {
             let Some(target) = InsertionTarget::prepare(container.as_ref()) else {
                 return false;
             };
+            // A move or loot listener may have replaced the source hopper.
+            if !self.is_live(world) {
+                return false;
+            }
             // Vanilla `ejectItems`: remove the item before offering it to the target, restore it on failure.
             let Some(one_item) = Self::take_one(self, slot, &item) else {
                 continue;
@@ -892,8 +902,7 @@ impl<'a> InsertionTarget<'a> {
                     let world = world.upgrade()?;
                     hopper.unpack_loot_table_in(&world, None);
                     // A loot listener may have removed or replaced the destination.
-                    let live = world.get_live_block_entity(&hopper.position)?;
-                    if !std::ptr::addr_eq(live.as_ref(), hopper) {
+                    if !hopper.is_live(&world) {
                         return None;
                     }
                 }
