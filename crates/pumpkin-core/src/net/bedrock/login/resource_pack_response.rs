@@ -229,12 +229,12 @@ impl BedrockClient {
         };
 
         self.enqueue_client_packet(&BResourcePackDataInfo {
-            pack_id: requested_id.to_string(),
-            max_chunk_size: BEDROCK_PACK_CHUNK_SIZE,
-            chunk_count,
-            compressed_pack_size: total_size,
+            resource_name: requested_id.to_string(),
+            chunk_size: BEDROCK_PACK_CHUNK_SIZE,
+            number_of_chunks: chunk_count,
+            file_size: total_size,
             file_hash,
-            is_premium: false,
+            is_premium_pack: false,
             pack_type,
         })
         .await;
