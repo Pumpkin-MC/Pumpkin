@@ -41,19 +41,7 @@ const NATIVE_BEDROCK_TAGS: &[&str] = &[
 ///
 /// Vanilla Bedrock recipes are pre-encoded in [`pumpkin_data::bedrock_recipe`].
 pub fn crafting_data(recipe_manager: &crate::server::RecipeManager) -> CCraftingData {
-    let mut crafting_data = CCraftingData {
-        shaped_recipes: Vec::new(),
-        shapeless_recipes: Vec::new(),
-        multi_recipes: Vec::new(),
-        user_data_shapeless_recipes: Vec::new(),
-        shapeless_chemistry_recipes: Vec::new(),
-        smithing_transform_recipes: Vec::new(),
-        smithing_trim_recipes: Vec::new(),
-        potion_mixes: Vec::new(),
-        container_mixes: Vec::new(),
-        material_reducers: Vec::new(),
-        clear_recipes: false,
-    };
+    let mut crafting_data = CCraftingData::vanilla();
 
     let dynamic = recipe_manager.get_dynamic_recipes_internal();
     if dynamic.is_empty() {

@@ -24,6 +24,7 @@ pub struct CCraftingData {
     pub multi_recipes: Vec<MultiRecipePayload>,
     pub user_data_shapeless_recipes: Vec<ShapelessRecipePayload>,
     pub shapeless_chemistry_recipes: Vec<ShapelessRecipePayload>,
+    pub shaped_chemistry_recipes: Vec<ShapedRecipePayload>,
     pub smithing_transform_recipes: Vec<SmithingTransformRecipePayload>,
     pub smithing_trim_recipes: Vec<SmithingTrimRecipePayload>,
     pub potion_mixes: Vec<PotionMixDataEntry>,
@@ -47,6 +48,7 @@ impl CCraftingData {
                 .map(Into::into)
                 .collect(),
             shapeless_chemistry_recipes: Vec::new(),
+            shaped_chemistry_recipes: Vec::new(),
             smithing_transform_recipes: generated::SMITHING_TRANSFORM_RECIPES
                 .iter()
                 .map(Into::into)
@@ -234,6 +236,7 @@ mod tests {
                 multi_recipes: Vec::new(),
                 user_data_shapeless_recipes: Vec::new(),
                 shapeless_chemistry_recipes: Vec::new(),
+                shaped_chemistry_recipes: Vec::new(),
                 smithing_transform_recipes: Vec::new(),
                 smithing_trim_recipes: Vec::new(),
                 potion_mixes: Vec::new(),
@@ -291,7 +294,7 @@ mod tests {
             &result(1),
             &uuid(2),
             b"\x0ecrafting_table\x02\x01\x02\x00\x06",
-            &[0; 8],
+            &[0; 9],
             &[0],
         ]
         .concat();
@@ -323,13 +326,19 @@ mod tests {
             let _ = read_shapeless(cursor);
         }
 
-        // 5. shapeless_chemistry_recipes (only one chemistry field on CCraftingData)
+        // 5. shapeless_chemistry_recipes
         let shapeless_chemistry_len = VarUInt::read(cursor).unwrap().0;
         for _ in 0..shapeless_chemistry_len {
             let _ = read_shapeless(cursor);
         }
 
-        // 6. smithing_transform_recipes
+        // 6. shaped_chemistry_recipes)
+        let shapeed_chemistry_len = VarUInt::read(cursor).unwrap().0;
+        for _ in 0..shapeed_chemistry_len {
+            let _ = read_shaped(cursor);
+        }
+
+        // 7. smithing_transform_recipes
         let smithing_transform_len = VarUInt::read(cursor).unwrap().0;
         assert_eq!(
             smithing_transform_len,
@@ -345,7 +354,7 @@ mod tests {
             let _net_id = VarUInt::read(cursor).unwrap().0;
         }
 
-        // 7. smithing_trim_recipes
+        // 8. smithing_trim_recipes
         let smithing_trim_len = VarUInt::read(cursor).unwrap().0;
         assert_eq!(
             smithing_trim_len,
@@ -362,7 +371,7 @@ mod tests {
         }
         assert_eq!(max_static_net_id + 1, expected_next_net_id);
 
-        // 8. potion_mixes
+        // 9. potion_mixes
         let potion_mix_len = VarUInt::read(cursor).unwrap().0;
         assert_eq!(
             potion_mix_len,
@@ -372,7 +381,7 @@ mod tests {
             let _ = VarInt::read(cursor).unwrap().0;
         }
 
-        // 9. container_mixes
+        // 10. container_mixes
         let container_mix_len = VarUInt::read(cursor).unwrap().0;
         assert_eq!(
             container_mix_len,
@@ -382,7 +391,7 @@ mod tests {
             let _ = VarInt::read(cursor).unwrap().0;
         }
 
-        // 10. material_reducers
+        // 11. material_reducers
         let material_reducers_len = VarUInt::read(cursor).unwrap().0;
         assert_eq!(material_reducers_len, 0);
     }
