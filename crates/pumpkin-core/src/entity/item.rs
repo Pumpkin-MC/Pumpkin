@@ -452,7 +452,7 @@ impl ItemEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .item_count;
         let packet = BActorEvent {
-            target_runtime_id: self.entity.entity_id as u64,
+            target_runtime_id: (self.entity.entity_id as u64).into(),
             event_id: ActorEventID::UpdateStackSize,
             data: i32::from(count),
             fire_at_position: None,

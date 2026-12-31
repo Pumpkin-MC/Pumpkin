@@ -4998,7 +4998,7 @@ impl LivingEntity {
                 (src.z - tgt.z).atan2(src.x - tgt.x).to_degrees() as f32 - self.entity.yaw.load()
             });
             let hurt_event = BActorEvent {
-                target_runtime_id: entity_id as u64,
+                target_runtime_id: (entity_id as u64).into(),
                 event_id: ActorEventID::Hurt,
                 data: 0,
                 fire_at_position: None,

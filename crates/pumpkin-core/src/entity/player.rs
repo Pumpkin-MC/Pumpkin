@@ -3275,7 +3275,7 @@ impl Player {
     pub fn send_hurt_animation(&self, yaw: f32) {
         let je_packet = CHurtAnimation::new(self.entity_id().into(), yaw);
         let be_packet = BActorEvent {
-            target_runtime_id: self.entity_id() as u64,
+            target_runtime_id: (self.entity_id() as u64).into(),
             event_id: ActorEventID::Hurt,
             data: 0,
             fire_at_position: None,
@@ -7337,7 +7337,7 @@ impl Player {
         self.try_enqueue_packet_editioned(
             &CCombatDeath::new(self.entity_id().into(), death_msg),
             &BActorEvent {
-                target_runtime_id: self.entity_id() as u64,
+                target_runtime_id: (self.entity_id() as u64).into(),
                 event_id: ActorEventID::Death,
                 data: 0,
                 fire_at_position: None,

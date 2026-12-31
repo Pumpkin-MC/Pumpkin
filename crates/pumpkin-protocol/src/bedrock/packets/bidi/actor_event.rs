@@ -4,17 +4,18 @@ use pumpkin_macros::packet;
 use pumpkin_util::math::vector3::Vector3;
 
 use crate::{
-    bedrock::types::ActorEventID,
+    bedrock::types::{ActorEventID, ActorRuntimeID},
     serial::{PacketRead, PacketWrite},
 };
 
 /// Transmits actor-specific animations, sounds, and state changes (such as hurt, taming, or eating).
+///
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/actor-event-packet/>
 #[derive(Debug, PacketRead, PacketWrite)]
 #[packet(27)]
 pub struct BActorEvent {
     /// Runtime entity ID of the actor experiencing the event.
-    #[serial(varint)]
-    pub target_runtime_id: u64,
+    pub target_runtime_id: ActorRuntimeID,
     /// Identifier of the specific actor event.
     pub event_id: ActorEventID,
     /// Event-specific integer payload data (e.g. particle color or sound data).
@@ -33,7 +34,7 @@ mod tests {
         let bytes = b"\x019\x80\x80\x90\x11\0";
         let packet = BActorEvent::read(&mut bytes.as_slice()).unwrap();
 
-        assert_eq!(packet.target_runtime_id, 1);
+        assert_eq!(packet.target_runtime_id.0, 1);
         assert_eq!(packet.event_id, ActorEventID::Feed);
         assert_eq!(packet.data, 17_956_864);
         assert_eq!(packet.fire_at_position, None);
