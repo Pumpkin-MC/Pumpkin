@@ -649,7 +649,9 @@ impl PathNavigation {
         }
     }
 
-    fn sync_navigation_index(&mut self, entity: &LivingEntity) {
+    /// Registers the active path in `World::navigation_index` and returns whether an intervening
+    /// block change invalidated the path before registration.
+    fn sync_navigation_index(&mut self, entity: &LivingEntity) -> bool {
         let active = if self.has_delayed_recomputation {
             None
         } else {
@@ -664,7 +666,7 @@ impl PathNavigation {
 
         let Some((end_pos, radius, world_change)) = active else {
             self.unregister_navigation(Some(entity));
-            return;
+            return false;
         };
 
         let world = entity.entity.world.load_full();
@@ -706,13 +708,14 @@ impl PathNavigation {
                     RecentChanges::Overflow => true,
                 };
                 if invalidated {
-                    self.has_delayed_recomputation = true;
-                    self.unregister_navigation(Some(entity));
-                } else if let Some(path) = &mut self.path {
+                    return true;
+                }
+                if let Some(path) = &mut self.path {
                     path.world_change = Some((world.uuid, current_seq));
                 }
             }
         }
+        false
     }
 
     pub fn stop(&mut self) {
@@ -753,18 +756,12 @@ impl PathNavigation {
             self.unregister_navigation(Some(entity));
             return false;
         };
-        if new_path.same_as(self.path.as_ref())
-            && let Some(existing) = &self.path
-        {
+        let reused = new_path.same_as(self.path.as_ref());
+        if reused && let Some(existing) = &self.path {
             new_path.set_next_node_index(existing.get_next_node_index());
         }
         self.install_path(new_path, entity);
-        if self.path.as_ref().is_none_or(Path::is_done) {
-            self.is_idle.store(true, Ordering::Relaxed);
-            self.unregister_navigation(Some(entity));
-            return false;
-        }
-        if trim {
+        if trim && self.path.as_ref().is_some_and(|path| !path.is_done()) {
             self.trim_path(entity);
         }
         if self.path.as_ref().is_none_or(Path::is_done) {
@@ -776,7 +773,19 @@ impl PathNavigation {
         self.last_stuck_check = self.tick_count;
         self.last_stuck_check_pos = mob_pos;
         self.is_idle.store(false, Ordering::Relaxed);
-        self.sync_navigation_index(entity);
+        if self.sync_navigation_index(entity) {
+            if reused {
+                self.has_delayed_recomputation = true;
+                self.unregister_navigation(Some(entity));
+            } else {
+                self.recompute_path(entity);
+                if self.path.as_ref().is_none_or(Path::is_done) {
+                    self.is_idle.store(true, Ordering::Relaxed);
+                    self.unregister_navigation(Some(entity));
+                    return false;
+                }
+            }
+        }
         true
     }
 
@@ -795,7 +804,10 @@ impl PathNavigation {
     }
 
     fn target(&self, entity: &LivingEntity) -> Option<NavigationTarget> {
-        let path = self.path.as_ref().filter(|path| !path.is_done())?;
+        let path = self.path.as_ref()?;
+        if path.is_done() {
+            return None;
+        }
         Some(NavigationTarget {
             position: path.get_next_entity_pos(entity.entity.width())?,
             speed_modifier: self.speed_modifier,
@@ -1053,7 +1065,10 @@ impl PathNavigation {
             self.path = self.create_path(entity, target.0.to_f64(), self.reach_range);
             self.time_last_recompute = world_age;
             self.has_delayed_recomputation = false;
-            self.sync_navigation_index(entity);
+            if self.sync_navigation_index(entity) {
+                self.has_delayed_recomputation = true;
+                self.unregister_navigation(Some(entity));
+            }
         }
     }
 
@@ -1065,14 +1080,24 @@ impl PathNavigation {
             self.has_pending_path = false;
             if let Some(goal) = self.current_goal {
                 // Vanilla moveTo(Path): an equivalent route keeps the installed path and its progress.
-                match self.create_path(entity, goal.destination, 1) {
-                    Some(path) if path.same_as(self.path.as_ref()) => {}
-                    path => self.path = path,
+                let path = self.create_path(entity, goal.destination, 1);
+                let changed = !path
+                    .as_ref()
+                    .is_some_and(|path| path.same_as(self.path.as_ref()));
+                if changed {
+                    self.path = path;
                 }
                 if self.path.as_ref().is_some_and(|path| !path.is_done()) {
-                    self.trim_path(entity);
+                    self.trim_path_if_needed(entity);
                 }
-                self.sync_navigation_index(entity);
+                if self.sync_navigation_index(entity) {
+                    if changed {
+                        self.recompute_path(entity);
+                    } else {
+                        self.has_delayed_recomputation = true;
+                        self.unregister_navigation(Some(entity));
+                    }
+                }
             }
         }
     }
@@ -1285,6 +1310,10 @@ impl PathNavigation {
     }
 
     pub fn trim_path(&mut self, entity: &LivingEntity) {
+        self.trim_path_if_needed(entity);
+    }
+
+    fn trim_path_if_needed(&mut self, entity: &LivingEntity) -> bool {
         if self.avoid_sun {
             let pos = entity.entity.pos.load();
             let bp = BlockPos::new(
@@ -1308,9 +1337,11 @@ impl PathNavigation {
                 }
                 if let Some(idx) = cut_index {
                     path.truncate_nodes(idx);
+                    return true;
                 }
             }
         }
+        false
     }
 
     #[allow(clippy::too_many_lines)]
@@ -2899,9 +2930,11 @@ mod tests {
         let path = Path::new(vec![Node::new(target)], target, true);
         let mut navigation = WaterBoundPathNavigation::new(false);
         navigation.move_to_path(Some(path), 1.0, &living);
+        assert!(living.entity.nav_watching.load(Ordering::Acquire));
         let steering_target = navigation.tick(&living);
         world.level.shutdown().await;
         assert!(steering_target.is_none());
+        assert!(!living.entity.nav_watching.load(Ordering::Acquire));
         assert!(navigation.is_done());
         Ok(())
     }

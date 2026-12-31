@@ -31,11 +31,55 @@ enum ChunkCoverage {
     Oversized,
 }
 
+impl ChunkCoverage {
+    fn union(self, other: Self) -> Self {
+        match (self, other) {
+            (
+                Self::Box {
+                    min_cx: a_min_x,
+                    max_cx: a_max_x,
+                    min_cz: a_min_z,
+                    max_cz: a_max_z,
+                },
+                Self::Box {
+                    min_cx: b_min_x,
+                    max_cx: b_max_x,
+                    min_cz: b_min_z,
+                    max_cz: b_max_z,
+                },
+            ) => {
+                let min_cx = a_min_x.min(b_min_x);
+                let max_cx = a_max_x.max(b_max_x);
+                let min_cz = a_min_z.min(b_min_z);
+                let max_cz = a_max_z.max(b_max_z);
+                let width = i64::from(max_cx) - i64::from(min_cx) + 1;
+                let depth = i64::from(max_cz) - i64::from(min_cz) + 1;
+                if width > 0
+                    && depth > 0
+                    && usize::try_from(width.saturating_mul(depth))
+                        .is_ok_and(|count| count <= MAX_INDEXED_CHUNKS)
+                {
+                    Self::Box {
+                        min_cx,
+                        max_cx,
+                        min_cz,
+                        max_cz,
+                    }
+                } else {
+                    Self::Oversized
+                }
+            }
+            _ => Self::Oversized,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct NavEntry {
     end_pos: BlockPos,
     radius: f64,
     anchor_pos: Vector3<f64>,
+    pending_pos: Option<Vector3<f64>>,
     coverage: ChunkCoverage,
 }
 
@@ -77,15 +121,23 @@ impl NavEntry {
     }
 
     #[inline]
-    fn may_affect(&self, position: BlockPos) -> bool {
-        let mid_x = f64::midpoint(f64::from(self.end_pos.0.x), self.anchor_pos.x);
-        let mid_z = f64::midpoint(f64::from(self.end_pos.0.z), self.anchor_pos.z);
+    fn may_affect_at(&self, anchor: Vector3<f64>, position: BlockPos) -> bool {
+        let mid_x = f64::midpoint(f64::from(self.end_pos.0.x), anchor.x);
+        let mid_z = f64::midpoint(f64::from(self.end_pos.0.z), anchor.z);
         let reach = self.radius + ANCHOR_CENTER_SLACK;
         if !mid_x.is_finite() || !mid_z.is_finite() || !reach.is_finite() {
             return true;
         }
         ((f64::from(position.0.x) + 0.5) - mid_x).abs() < reach
             && ((f64::from(position.0.z) + 0.5) - mid_z).abs() < reach
+    }
+
+    #[inline]
+    fn may_affect(&self, position: BlockPos) -> bool {
+        self.may_affect_at(self.anchor_pos, position)
+            || self
+                .pending_pos
+                .is_some_and(|pending| self.may_affect_at(pending, position))
     }
 }
 
@@ -292,6 +344,7 @@ impl NavigationBlockIndex {
             end_pos,
             radius,
             anchor_pos,
+            pending_pos: None,
             coverage,
         };
         let was_continuously_covered = if let Some(old) = state.entries.insert(entity_id, new_entry)
@@ -309,6 +362,32 @@ impl NavigationBlockIndex {
         drop(state);
         fence(Ordering::SeqCst);
         was_continuously_covered
+    }
+
+    /// Expands a navigating mob's coverage to include `new_pos` before publishing `new_pos`
+    /// to `Entity::pos`, so concurrent block updates cannot miss either endpoint during a move.
+    pub fn prepare_entity_move(&self, entity_id: i32, new_pos: Vector3<f64>) {
+        let mut state = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(existing) = state.entries.get(&entity_id).copied() else {
+            return;
+        };
+        let next_coverage = NavEntry::compute_coverage(existing.end_pos, new_pos, existing.radius);
+        let combined = existing.coverage.union(next_coverage);
+        let updated = NavEntry {
+            pending_pos: Some(new_pos),
+            coverage: combined,
+            ..existing
+        };
+        state.entries.insert(entity_id, updated);
+        if existing.coverage != combined {
+            state.remove_coverage(entity_id, existing.coverage);
+            state.insert_coverage(entity_id, combined);
+        }
+        drop(state);
+        fence(Ordering::SeqCst);
     }
 
     /// Updates a navigating mob's anchored chunk bounds after it crosses a chunk boundary.
@@ -331,6 +410,7 @@ impl NavigationBlockIndex {
         let new_coverage = NavEntry::compute_coverage(existing.end_pos, new_pos, existing.radius);
         let updated = NavEntry {
             anchor_pos: new_pos,
+            pending_pos: None,
             coverage: new_coverage,
             ..existing
         };
@@ -414,8 +494,22 @@ mod tests {
         let far = index.collect_candidates(BlockPos::new(500, 64, 500));
         assert!(far.as_slice().is_empty());
 
-        // Teleporting the mob shifts its anchored coverage to the new midpoint.
-        pos.store(Vector3::new(990.5, 64.0, 990.5));
+        // Preparing a teleport widens coverage to both old and new midpoints until finalized.
+        let dest = Vector3::new(990.5, 64.0, 990.5);
+        index.prepare_entity_move(42, dest);
+        assert_eq!(
+            index.collect_candidates(BlockPos::new(5, 64, 5)).as_slice(),
+            &[42]
+        );
+        assert_eq!(
+            index
+                .collect_candidates(BlockPos::new(500, 64, 500))
+                .as_slice(),
+            &[42]
+        );
+
+        // Finalizing the teleport shifts anchored coverage to the new midpoint.
+        pos.store(dest);
         index.on_entity_moved(42, &watching, &pos);
         assert!(watching.load(Ordering::Acquire));
         let new_mid = index.collect_candidates(BlockPos::new(500, 64, 500));

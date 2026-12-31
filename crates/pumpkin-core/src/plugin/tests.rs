@@ -252,6 +252,17 @@ async fn permission_decisions_use_the_loaded_artifact() {
 }
 
 impl PluginManager {
+    pub(crate) async fn load_test_plugin(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+    ) -> Result<(), ManagerError> {
+        let loader = Arc::new(TestLoader::default());
+        let path = loader.add("regional", ok(), ok());
+        self.add_loader(server, loader).await;
+        self.try_load_plugin(server, &path).await?;
+        Ok(())
+    }
+
     pub(crate) fn release_test_plugins(&self) {
         // Test plugins may block in unload or deliberately stay resident.
         self.plugins

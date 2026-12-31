@@ -130,13 +130,18 @@ fn is_water_source(world: &World, pos: &BlockPos) -> bool {
     fluid.id == Fluid::WATER.id && state.is_source
 }
 
+/// Vanilla wants both the tag and a `SpeleothemBlock`.
+fn is_speleothem(block: &Block) -> bool {
+    block.has_tag(&tag::Block::MINECRAFT_SPELEOTHEMS)
+        && block.has_built_in_tag(&tag::Block::MINECRAFT_SPELEOTHEMS)
+}
+
 fn is_speleothem_with_direction(
     block: &Block,
     state_id: BlockStateId,
     tip: VerticalDirection,
 ) -> bool {
-    block.has_tag(&tag::Block::MINECRAFT_SPELEOTHEMS)
-        && SpeleothemState::from_state(block, state_id).tip_direction == tip
+    is_speleothem(block) && SpeleothemState::from_state(block, state_id).tip_direction == tip
 }
 
 fn is_stalagmite(block: &Block, state_id: BlockStateId) -> bool {
@@ -148,7 +153,7 @@ fn is_stalactite(block: &Block, state_id: BlockStateId) -> bool {
 }
 
 fn is_tip(block: &Block, state_id: BlockStateId, include_merged_tip: bool) -> bool {
-    if !block.has_tag(&tag::Block::MINECRAFT_SPELEOTHEMS) {
+    if !is_speleothem(block) {
         return false;
     }
     let thickness = SpeleothemState::from_state(block, state_id).thickness;

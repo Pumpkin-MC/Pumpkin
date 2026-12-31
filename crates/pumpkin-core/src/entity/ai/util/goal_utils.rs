@@ -69,7 +69,7 @@ pub fn is_solid(world: &World, pos: &BlockPos) -> bool {
     world.get_block_state(pos).is_solid()
 }
 
-const ALERT_RANGE_Y: f64 = 10.0;
+pub(crate) const ALERT_RANGE_Y: f64 = 10.0;
 
 /// Nearby mobs of the same type that are free to take over `mob`'s grievance.
 /// Anchored on a unit cube at the mob's feet, so a wide hitbox does not widen the call.

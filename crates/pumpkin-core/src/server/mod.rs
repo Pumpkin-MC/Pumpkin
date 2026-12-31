@@ -1,3 +1,14 @@
+//! Runs the worlds, player connections, and services shared by one server.
+//!
+//! The [ticker] sets the pace of the game. Before the worlds tick,
+//! the server runs datapack functions and dispatches scheduled plugin work.
+//! It then starts the world ticks together so a world waiting for a region
+//! can let another world make progress.
+//!
+//! Freezing the game stops ordinary world simulation. Players still need
+//! to send input and receive updates, so the server waits for outstanding
+//! regional turns to finish before processing players on their own.
+
 use crate::block::registry::BlockRegistry;
 use crate::command::commands::default_dispatcher;
 use crate::command::commands::defaultgamemode::DefaultGamemode;
@@ -9,6 +20,7 @@ use crate::entity::player::CustomScoreboard;
 use crate::entity::player::simulated_player::SimulatedPlayer;
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
+use crate::net::java::JavaClient;
 use crate::net::{ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig};
 use crate::plugin::PluginManager;
 use crate::plugin::loader::PluginLoader;
@@ -27,6 +39,7 @@ use connection_cache::{CachedBranding, CachedStatus};
 use key_store::KeyStore;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_data::dimension::Dimension;
+use pumpkin_scheduler::{CpuExecutor, CpuWorkClass};
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
@@ -50,7 +63,6 @@ use pumpkin_world::world_info::{
     DataPacks, LevelData, WorldInfoError, WorldInfoReader, WorldInfoWriter,
 };
 use rand::seq::IndexedRandom;
-use rayon::prelude::*;
 use rsa::PublicKey as RsaPublicKey;
 use rustc_hash::FxHashSet;
 use std::fs;
@@ -105,7 +117,37 @@ impl Default for SimulatedPlayerOptions {
     }
 }
 
-/// Represents a Minecraft server instance.
+/// Resumes packet flushing when the tick finishes or is cancelled.
+/// Keep the original players here because they may change worlds during the tick.
+#[derive(Default)]
+struct PacketFlushGuard(Vec<Arc<Player>>);
+
+impl PacketFlushGuard {
+    fn suspend(&mut self, player: &Arc<Player>) {
+        if let Some(java) = player.client.java() {
+            java.suspend_flushing();
+            self.0.push(player.clone());
+        }
+    }
+}
+
+impl Drop for PacketFlushGuard {
+    fn drop(&mut self) {
+        for player in &self.0 {
+            if let Some(java) = player.client.java() {
+                java.resume_flushing();
+            }
+        }
+    }
+}
+
+/// Holds the worlds and services belonging to one running server.
+///
+/// Each dimension has its own [`World`]. The server supplies the runtime
+/// and worker pools shared by those worlds. During normal gameplay,
+/// [`ticker::Ticker`] supplies the timing information
+/// the worlds use to decide which regions can tick. [`Self::tick`] lets a
+/// caller advance the server without imposing a regional deadline.
 #[repr(C)]
 pub struct Server {
     pub basic_config: BasicConfiguration,
@@ -148,6 +190,8 @@ pub struct Server {
     container_id: AtomicU32,
     pub recipe_manager: Arc<recipe::RecipeManager>,
     pub datapack_manager: Arc<crate::data::datapack::DatapackManager>,
+    /// Held while the enabled packs are loaded and sent out, or read for a joining client.
+    datapack_reload: std::sync::Mutex<()>,
     game_test_state: server_test_manager::GameTestServerState,
     game_test_driver: server_test_manager::GameTestDriver,
     pub enchantment_manager: Arc<enchantment::EnchantmentManager>,
@@ -196,21 +240,14 @@ pub struct Server {
     pub server_guid: u64,
     /// Player idle timeout in minutes (0 = disabled)
     pub player_idle_timeout: AtomicI32,
-    /// Manages scheduled tasks (e.g. from plugins)
-    /// Manages scheduled datapack functions (`/schedule`)
+    /// Datapack functions waiting for the tick requested by `/schedule`.
     pub scheduled_functions: Arc<crate::server::scheduler::ScheduledFunctionQueue>,
     tasks: TaskTracker,
     pub runtime: tokio::runtime::Handle,
-    /// Dedicated Rayon thread pool for synchronous world and entity simulation (ticks).
-    #[cfg(not(test))]
-    pub simulation_pool: Arc<rayon::ThreadPool>,
-    #[cfg(test)]
-    pub simulation_pool: std::sync::LazyLock<Arc<rayon::ThreadPool>>,
-    /// Dedicated Rayon thread pool for background CPU computation (RSA, Bedrock crypto, compression).
-    #[cfg(not(test))]
-    pub compute_pool: Arc<rayon::ThreadPool>,
-    #[cfg(test)]
-    pub compute_pool: std::sync::LazyLock<Arc<rayon::ThreadPool>>,
+    /// Runs world and entity simulation on the simulation worker pool.
+    pub simulation_executor: Arc<CpuExecutor>,
+    /// Runs cryptographic and compression jobs.
+    pub compute_executor: Arc<CpuExecutor>,
     pub management_hub: Arc<crate::net::management::hub::ManagementHub>,
     /// Cancelled when this server should stop. A child of [`crate::STOP_INTERRUPT`], so a
     /// process-wide stop reaches it, while an integrated server can stop without ending the
@@ -226,16 +263,43 @@ pub struct Server {
     world_info_writer: Arc<dyn WorldInfoWriter>,
 }
 
-fn worker_pool(
-    name: &'static str,
-    threads: usize,
-) -> Result<Arc<rayon::ThreadPool>, WorldInfoError> {
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .thread_name(move |i| format!("{name}-{i}"))
-        .build()
-        .map(Arc::new)
-        .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))
+/// Unload events can reenter the guest that requested the unload. Poll them
+/// in the caller's task so they inherit its admission. If the caller leaves,
+/// the server finishes the same tracked future instead of restarting cleanup.
+struct PendingWorldUnload<'a> {
+    runtime: &'a tokio::runtime::Handle,
+    pending: Option<crate::plugin::BoxFuture<'static, Result<(), String>>>,
+}
+
+impl Future for PendingWorldUnload<'_> {
+    type Output = Result<(), String>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        // Never resume a completed or panicking callback on another task.
+        let Some(mut unload) = self.pending.take() else {
+            return std::task::Poll::Pending;
+        };
+        let result = unload.as_mut().poll(cx);
+        if result.is_pending() {
+            self.pending = Some(unload);
+        }
+        result
+    }
+}
+
+impl Drop for PendingWorldUnload<'_> {
+    fn drop(&mut self) {
+        if let Some(unload) = self.pending.take() {
+            self.runtime.spawn(async move {
+                if let Err(error) = unload.await {
+                    error!("Failed to complete world unload: {error}");
+                }
+            });
+        }
+    }
 }
 
 impl Server {
@@ -378,30 +442,14 @@ impl Server {
             management_settings,
         ));
 
-        #[cfg(not(test))]
-        let (simulation_pool, compute_pool) = {
-            let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-            (
-                worker_pool("Simulation", cpus)?,
-                worker_pool("Compute", (cpus / 2).clamp(2, 8))?,
-            )
-        };
-        #[cfg(test)]
-        let (simulation_pool, compute_pool) = {
-            use crate::test_support::worker_count;
-            use std::sync::LazyLock;
-
-            // Create workers only on demand. Simulation carries thread-local tick state,
-            // while independent compute jobs can share workers across test servers.
-            static COMPUTE: LazyLock<Arc<rayon::ThreadPool>> = LazyLock::new(|| {
-                worker_pool("Compute", worker_count()).expect("test compute pool")
-            });
-            let simulation: LazyLock<_> = LazyLock::new(|| {
-                worker_pool("Simulation", worker_count()).expect("test simulation pool")
-            });
-            let compute: LazyLock<_> = LazyLock::new(|| Arc::clone(&COMPUTE));
-            (simulation, compute)
-        };
+        let simulation_executor = Arc::new(
+            CpuExecutor::shared(CpuWorkClass::Simulation)
+                .map_err(|err| WorldInfoError::IoError(std::io::Error::other(err)))?,
+        );
+        let compute_executor = Arc::new(
+            CpuExecutor::shared(CpuWorkClass::Compute)
+                .map_err(|err| WorldInfoError::IoError(std::io::Error::other(err)))?,
+        );
 
         let mut scoreboard =
             Scoreboard::load_or_set_aside(&world_path).track_displayed_objectives();
@@ -418,6 +466,7 @@ impl Server {
             container_id: 0.into(),
             recipe_manager: Arc::new(recipe::RecipeManager::new()),
             datapack_manager: Arc::new(crate::data::datapack::DatapackManager::new()),
+            datapack_reload: std::sync::Mutex::new(()),
             game_test_state: server_test_manager::GameTestServerState::default(),
             game_test_driver: server_test_manager::GameTestDriver::default(),
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
@@ -459,8 +508,8 @@ impl Server {
             stop_token: crate::STOP_INTERRUPT.child_token(),
             admission_closed: std::sync::RwLock::new(false),
             runtime: tokio::runtime::Handle::current(),
-            simulation_pool,
-            compute_pool,
+            simulation_executor,
+            compute_executor,
             scheduled_functions: Arc::new(crate::server::scheduler::ScheduledFunctionQueue::new()),
             server_guid: rand::random(),
             player_idle_timeout: AtomicI32::new(0),
@@ -973,10 +1022,23 @@ impl Server {
     }
 
     pub async fn unload_world(&self, name: &str) -> Result<(), String> {
+        if pumpkin_world::region::RegionDirectory::check_can_drain().is_err() {
+            return Err(format!(
+                "Cannot unload world '{name}' from a region operation"
+            ));
+        }
         let world_to_unload = self
             .get_world_by_name(name)
             .ok_or_else(|| format!("World '{name}' not found"))?;
         let worlds = self.worlds.load();
+
+        if pumpkin_scheduler::RegionContext::current()
+            .is_some_and(|context| world_to_unload.regions().contains_context(&context))
+        {
+            return Err(format!(
+                "Cannot unload world '{name}' from one of its region operations"
+            ));
+        }
 
         if let Some(first_world) = worlds.first()
             && Arc::ptr_eq(first_world, &world_to_unload)
@@ -995,17 +1057,44 @@ impl Server {
         // A live unload can be requested from inside an arena callback. Leave
         // the world usable if the final snapshot cannot be taken yet.
         world_to_unload
-            .save_for_shutdown()
+            .save_for_unload()
             .await
             .map_err(|err| format!("Cannot unload world '{name}': {err}"))?;
-        world_to_unload.close_storage().await;
+        // Closing storage retires owners permanently. Once started, finish removing
+        // the world even if the command or plugin waiting for it is cancelled.
+        let server = world_to_unload.server.upgrade().ok_or("Server stopped")?;
+        let unload = self
+            .tasks
+            .track_future(async move { server.finish_unload(world_to_unload).await });
+        PendingWorldUnload {
+            runtime: &self.runtime,
+            pending: Some(Box::pin(unload)),
+        }
+        .await
+    }
+
+    async fn finish_unload(&self, world_to_unload: Arc<World>) -> Result<(), String> {
+        let close = world_to_unload.close_storage().await;
+        // A failed region drain must keep storage reserved. Once the writers have
+        // stopped, a failed generation save must not leave a closed world registered.
+        if close.is_err()
+            && !world_to_unload
+                .level
+                .shut_down_chunk_system
+                .load(Ordering::Relaxed)
+        {
+            return close;
+        }
         world_to_unload.unload().await;
         // Unload handlers can reopen regions after shutdown flushed them.
         world_to_unload.level.flush_all_regions().await;
         if !Arc::ptr_eq(&world_to_unload.level_info, &self.level_info)
             && let Err(err) = self.save_world_spawn(&world_to_unload)
         {
-            error!("Failed to save level.dat for {name}: {err}");
+            error!(
+                "Failed to save level.dat for {}: {err}",
+                world_to_unload.level.level_folder.root_folder.display()
+            );
         }
         // Break the Level-to-World reference after the last unload callback.
         world_to_unload.level.world_portal.store(Arc::new(None));
@@ -1016,7 +1105,7 @@ impl Server {
             new_list
         });
 
-        Ok(())
+        close
     }
 
     pub(crate) fn save_world_spawn(&self, world: &World) -> Result<(), WorldInfoError> {
@@ -1065,19 +1154,29 @@ impl Server {
             .write_world_info(&level_data, &self.basic_config.get_world_path())
     }
 
+    // TODO: load off this thread into new state and swap it in at once, like vanilla
+    // `MinecraftServer.reloadResources`; meanwhile readers can see a half reloaded state.
     pub fn reload_datapacks(&self, server: &Arc<Self>) {
-        let enabled_packs = self.level_info.load().data_packs.enabled.clone();
-        let world_path = self.basic_config.get_world_path();
-        self.datapack_manager
-            .load_all(&world_path, &enabled_packs, &self.recipe_manager);
+        self.load_datapacks();
 
         let source = crate::command::CommandSender::Console.into_source(server);
         let _ = self
             .datapack_manager
             .execute_function(server, &source, "#minecraft:load");
+    }
+
+    /// Loads the packs enabled now and sends them out. One reload at a time, so the last one
+    /// to finish is the one for the last selection.
+    fn load_datapacks(&self) {
+        let _reloading = lock_off_worker(&self.datapack_reload);
+        let enabled_packs = self.level_info.load().data_packs.enabled.clone();
+        let world_path = self.basic_config.get_world_path();
+        self.datapack_manager
+            .load_all(&world_path, &enabled_packs, &self.recipe_manager);
+        self.broadcast_tags();
 
         let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
-        for player in self.get_all_players() {
+        for player in self.player_list() {
             if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
                 let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
                     true,
@@ -1086,6 +1185,52 @@ impl Server {
                 if let Ok(data) = java_client.serialize_packet(&add_packet) {
                     java_client.try_enqueue_packet(data);
                 }
+            }
+        }
+    }
+
+    /// The registries and tags a client is configured with, both of the same load: the tags
+    /// name elements by their id in those registries.
+    pub(crate) fn synced_registries_and_tags(
+        &self,
+    ) -> (
+        Vec<pumpkin_data::registry::Registry>,
+        pumpkin_data::loaded_tags::Snapshot,
+    ) {
+        let _reloading = lock_off_worker(&self.datapack_reload);
+        (
+            self.datapack_manager.get_all_synced_registries(),
+            pumpkin_data::loaded_tags::snapshot(),
+        )
+    }
+
+    /// The data pack recipes a joining Bedrock client gets, with the tags of the same load.
+    pub(crate) fn bedrock_crafting_data(
+        &self,
+    ) -> Vec<pumpkin_protocol::bedrock::client::BedrockRecipe> {
+        let _reloading = lock_off_worker(&self.datapack_reload);
+        crate::net::bedrock::recipe::crafting_data(&self.recipe_manager)
+    }
+
+    /// Sends the loaded tags to a joining client, never after those of a newer load.
+    pub(crate) fn send_tags(&self, client: &JavaClient) {
+        let _reloading = lock_off_worker(&self.datapack_reload);
+        let tags = pumpkin_data::loaded_tags::snapshot();
+        client.try_send_packet(&pumpkin_protocol::java::client::play::CUpdateTagsPlay::new(
+            &tags,
+        ));
+    }
+
+    /// Sends the loaded tags to every Java player (vanilla `PlayerList.reloadResources`).
+    fn broadcast_tags(&self) {
+        let tags = pumpkin_data::loaded_tags::snapshot();
+        let packet = pumpkin_protocol::java::client::play::CUpdateTagsPlay::new(&tags);
+        let Ok(data) = JavaClient::encode_packet(&packet) else {
+            return;
+        };
+        for player in self.player_list() {
+            if let ClientPlatform::Java(java_client) = player.client.as_ref() {
+                java_client.try_enqueue_packet(data.clone());
             }
         }
     }
@@ -1963,7 +2108,7 @@ impl Server {
         self.key_store
             .get_or_init(|| async {
                 let (tx, rx) = tokio::sync::oneshot::channel();
-                self.compute_pool.spawn(move || {
+                self.compute_executor.spawn(move || {
                     let _ = tx.send(Arc::new(KeyStore::new()));
                 });
                 rx.await.unwrap_or_else(|_| Arc::new(KeyStore::new()))
@@ -1987,7 +2132,7 @@ impl Server {
         let key_store = self.get_or_init_key_store().await.clone();
         let data = data.to_vec();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.compute_pool.spawn(move || {
+        self.compute_executor.spawn(move || {
             let _ = tx.send(key_store.decrypt(&data));
         });
         rx.await.map_err(|_| EncryptionError::FailedDecrypt)?
@@ -2000,98 +2145,189 @@ impl Server {
         )
     }
 
-    /// Vanilla `ServerCommonPacketListenerImpl.suspendFlushing`. Returns the suspended players.
-    fn suspend_player_flushes(&self) -> Vec<Arc<Player>> {
-        let mut suspended = Vec::new();
-        self.for_each_player(|player| {
-            if let Some(java) = player.client.java() {
-                java.suspend_flushing();
-                suspended.push(player.clone());
-            }
-        });
+    fn suspend_player_flushes(&self) -> PacketFlushGuard {
+        let mut suspended = PacketFlushGuard::default();
+        self.for_each_player(|player| suspended.suspend(player));
         suspended
     }
 
-    /// Vanilla `resumeFlushing` / `Connection.flushChannel` at tick end (~50ms).
-    /// Resumes the suspended set, not a fresh world scan
-    /// off-tick respawn or world change can leave a player in no world's list at tick end.
-    fn resume_player_flushes(suspended: &[Arc<Player>]) {
-        for player in suspended {
-            if let Some(java) = player.client.java() {
-                java.resume_flushing();
+    // A topology change or a full queue can end this world's turn early.
+    // Never replay a partial tick. Invariant violations and worker failures
+    // still reach the ticker, since continuing after them can corrupt state.
+    fn check_world_turn(
+        world: &World,
+        result: Result<(), crate::world::region::RegionAccessError>,
+    ) -> Result<(), crate::world::region::RegionAccessError> {
+        use crate::world::region::RegionAccessError;
+        use pumpkin_scheduler::SchedulerError;
+
+        let Err(error) = result else {
+            return Ok(());
+        };
+        if world.regions().is_closed() && error.is_owner_unavailable() {
+            return Ok(());
+        }
+        match error {
+            RegionAccessError::Unavailable { .. }
+            | RegionAccessError::Scheduler(
+                SchedulerError::StaleRegion { .. }
+                | SchedulerError::RegionBusy { .. }
+                | SchedulerError::QueueFull { .. }
+                | SchedulerError::QueueBytesFull { .. },
+            ) => {
+                warn!(
+                    "World {} could not finish its turn: {error}",
+                    world.get_world_name()
+                );
+                Ok(())
             }
+            _ => Err(error),
         }
     }
 
-    /// Main server tick method. This now handles both player/network ticking (which always runs)
-    /// and world/game logic ticking (which is affected by freeze state).
-    pub fn tick(self: &Arc<Self>) {
-        self.simulation_pool.install(|| {
-            // Do not flush mid-tick; `Flush` is `flushChannel`.
-            let suspended = self.suspend_player_flushes();
-            if self.tick_rate_manager.runs_game_elements() {
-                self.tick_worlds();
-                // Always run player and network ticking, even when game is frozen
-            } else {
-                self.sync_game_time();
-                self.tick_players_and_network();
+    /// Runs one server tick and waits for its world ticks to finish.
+    ///
+    /// When the game is frozen, the server still processes player input
+    /// and network updates. A step or sprint can advance gameplay as well.
+    ///
+    /// # Errors
+    ///
+    /// Returns worker and invariant failures. A temporarily unavailable region
+    /// or a full queue ends only the affected world's turn.
+    // ASYNC: Waits for region locks and CPU jobs without occupying a tick worker.
+    pub async fn tick(self: &Arc<Self>) -> Result<(), crate::world::region::RegionAccessError> {
+        self.tick_at(None).await
+    }
+
+    async fn tick_at(
+        self: &Arc<Self>,
+        time: Option<pumpkin_world::region::RegionTickTime>,
+    ) -> Result<(), crate::world::region::RegionAccessError> {
+        if !self.tick_rate_manager.runs_game_elements() {
+            self.sync_game_time();
+            return self.tick_players_and_network().await;
+        }
+        let server = self.clone();
+        let suspended = self
+            .simulation_executor
+            .run_single_threaded(move || server.suspend_player_flushes())
+            .await?;
+        let result = self
+            .tick_worlds_at(time.filter(|_| !self.tick_rate_manager.is_frozen()))
+            .await;
+        let worlds = self.worlds.load_full();
+        let flushed = futures::future::join_all(worlds.iter().map(World::flush_tick_blocks)).await;
+        // Resume every connection even when one world fails to flush.
+        self.simulation_executor
+            .run(move || drop(suspended))
+            .await?;
+        result?;
+        for (world, flush) in worlds.iter().zip(flushed) {
+            Self::check_world_turn(world, flush)?;
+        }
+        Ok(())
+    }
+
+    /// Processes players and pending updates while world simulation is frozen.
+    ///
+    /// Waits for the last regional turns to finish so that a player cannot
+    /// tick here while still processing input from a previous tick.
+    ///
+    /// # Errors
+    ///
+    /// Returns worker and invariant failures while processing pending updates
+    /// and player input. Temporary region or queue contention skips that turn.
+    pub async fn tick_players_and_network(
+        self: &Arc<Self>,
+    ) -> Result<(), crate::world::region::RegionAccessError> {
+        let worlds = self.worlds.load_full();
+        let ticks = worlds.iter().map(|world| async move {
+            if world.regions().is_closed() {
+                return Ok::<(), crate::world::region::RegionAccessError>(());
             }
-            self.flush_pending_block_updates();
-            Self::resume_player_flushes(&suspended);
+            let mut suspended = PacketFlushGuard::default();
+            for player in world.players.load().iter() {
+                suspended.suspend(player);
+            }
+            let result: Result<(), crate::world::region::RegionAccessError> = async {
+                world.finish_regional_ticks().await?;
+                world.maintain_regions().await?;
+                world.flush_tick_blocks().await?;
+                world.process_player_packets(self).await?;
+                let ticking_server = self.clone();
+                world
+                    .run_player_batches(
+                        world.players.load_full().iter().cloned().collect(),
+                        move |_, player| player.tick(&ticking_server),
+                    )
+                    .await?;
+                world.maintain_regions().await?;
+                Ok(())
+            }
+            .await;
+            let flush = world.flush_tick_blocks().await;
+            drop(suspended);
+            for outcome in [result, flush] {
+                Self::check_world_turn(world, outcome)?;
+            }
+            Ok(())
         });
-    }
-
-    fn flush_pending_block_updates(&self) {
-        for world in self.worlds.load().iter() {
-            world.flush_block_updates();
+        for result in futures::future::join_all(ticks).await {
+            result?;
         }
+        Ok(())
     }
 
-    /// Ticks essential server functions that must run even when the game is frozen.
-    /// This includes player ticking (network, keep-alives) and flushing world updates to clients.
-    pub fn tick_players_and_network(self: &Arc<Self>) {
-        let worlds = self.worlds.load();
+    /// Runs scheduled server work and ticks all worlds without a deadline.
+    ///
+    /// Use [`Self::tick`] when the call should also respect the freeze state
+    /// and flush pending block changes to clients.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the server cannot run the scheduled work or a
+    /// world tick fails.
+    pub async fn tick_worlds(
+        self: &Arc<Self>,
+    ) -> Result<(), crate::world::region::RegionAccessError> {
+        self.tick_worlds_at(None).await
+    }
 
-        for world in worlds.iter() {
-            world.flush_block_updates();
+    async fn tick_worlds_at(
+        self: &Arc<Self>,
+        time: Option<pumpkin_world::region::RegionTickTime>,
+    ) -> Result<(), crate::world::region::RegionAccessError> {
+        let server = self.clone();
+        self.simulation_executor
+            .run(move || {
+                let source = crate::command::CommandSender::Console
+                    .into_source(&server)
+                    .with_silent();
+                let _ =
+                    server
+                        .datapack_manager
+                        .execute_function(&server, &source, "#minecraft:tick");
 
-            let players = world.players.load();
-            players.par_iter().for_each(|player| {
-                player.process_inbound_packets();
-            });
-            for player in world.players_in_credits.load().iter() {
-                player.process_inbound_packets();
-            }
-            players.par_iter().for_each(|player| {
-                player.tick(self);
-            });
+                server.plugin_manager.tick_loaders(&server);
+                server.scheduled_functions.tick(
+                    &server,
+                    server.tick_count.load(std::sync::atomic::Ordering::Relaxed) as u64,
+                );
+
+                server.sync_game_time();
+            })
+            .await?;
+        let worlds = self.worlds.load_full();
+        let results =
+            futures::future::join_all(worlds.iter().map(|world| world.tick_at(self, time))).await;
+        for (world, result) in worlds.iter().zip(results) {
+            Self::check_world_turn(world, result)?;
         }
-    }
-
-    /// Ticks the game logic for all worlds. This is the part that is affected by `/tick freeze`.
-    pub fn tick_worlds(self: &Arc<Self>) {
-        let source = crate::command::CommandSender::Console
-            .into_source(self)
-            .with_silent();
-        let _ = self
-            .datapack_manager
-            .execute_function(self, &source, "#minecraft:tick");
-
-        self.plugin_manager.tick_loaders(self);
-        self.scheduled_functions.tick(
-            self,
-            self.tick_count.load(std::sync::atomic::Ordering::Relaxed) as u64,
-        );
-
-        self.sync_game_time();
-
-        let worlds = self.worlds.load();
-        worlds.par_iter().for_each(|world| {
-            world.tick(self);
-        });
-
-        // Global tasks
-        self.player_data_storage.tick(self);
+        let server = self.clone();
+        self.simulation_executor
+            .run(move || server.player_data_storage.tick(&server))
+            .await?;
+        Ok(())
     }
 
     /// Vanilla `tickChildren` "timeSync": every 20 ticks, also while frozen.
@@ -2259,9 +2495,47 @@ fn world_folder(name: &Path) -> PathBuf {
     folder
 }
 
+/// Locks `mutex`. A tokio worker that has to wait hands its other tasks to another thread.
+fn lock_off_worker<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+
+    if let Ok(guard) = mutex.try_lock() {
+        return guard;
+    }
+    let lock = || {
+        mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    // The other runtimes have no thread to hand them to, and `block_in_place` panics there.
+    if Handle::try_current().is_ok_and(|h| h.runtime_flavor() == RuntimeFlavor::MultiThread) {
+        tokio::task::block_in_place(lock)
+    } else {
+        lock()
+    }
+}
+
 #[cfg(test)]
 mod worldgen_tests {
     use super::{Path, world_folder};
+
+    #[tokio::test]
+    async fn a_retired_route_ends_one_world_turn_but_a_worker_failure_stops_ticking()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::world::region::RegionAccessError;
+        use pumpkin_scheduler::SchedulerError;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        super::Server::check_world_turn(
+            &world,
+            Err(RegionAccessError::Unavailable { x: 1, z: 2 }),
+        )?;
+        let failure = SchedulerError::Backend("worker panicked".into());
+        assert!(super::Server::check_world_turn(&world, Err(failure.into())).is_err());
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn worker_world_creation_uses_storage_identity_and_saved_generator()
@@ -2535,6 +2809,79 @@ mod worldgen_tests {
         Ok(())
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn world_unload_inherits_guest_context_and_finishes_on_cancellation() {
+        use crate::plugin::{
+            BoxFuture, EventRoHandler,
+            api::events::{EventPriority, world::world_load::WorldUnloadEvent},
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        use tokio::sync::Notify;
+
+        tokio::task_local! { static GUEST: (); }
+        #[derive(Default)]
+        struct Handler {
+            started: Notify,
+            resume: Notify,
+            inherited: AtomicBool,
+            finished: AtomicBool,
+        }
+        impl EventRoHandler<WorldUnloadEvent> for Handler {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<super::Server>,
+                _event: &'a WorldUnloadEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    self.inherited
+                        .store(GUEST.try_with(|()| ()).is_ok(), Ordering::Release);
+                    self.started.notify_one();
+                    self.resume.notified().await;
+                    self.finished.store(true, Ordering::Release);
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir().unwrap();
+        let server = crate::entity::ai::test_support::server(&folder)
+            .await
+            .unwrap();
+        let handler = Arc::new(Handler::default());
+        server
+            .plugin_manager
+            .register_nonblocking::<WorldUnloadEvent, _>(
+                handler.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        let world = server.create_world("arena".to_owned(), super::Dimension::OVERWORLD);
+        let mut unload = Box::pin(GUEST.scope((), server.unload_world("arena")));
+        tokio::select! {
+            () = handler.started.notified() => (),
+            result = &mut unload => panic!("Unload returned before the handler ran: {result:?}"),
+            () = tokio::time::sleep(std::time::Duration::from_secs(15)) => panic!("Unload stalled"),
+        }
+        assert!(handler.inherited.load(Ordering::Acquire));
+        drop(unload);
+        let retry = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            server.unload_world("arena"),
+        )
+        .await
+        .expect("A second unload waited for the first unload handler");
+        assert!(retry.unwrap_err().contains("already unloading"));
+        handler.resume.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(15), server.shutdown())
+            .await
+            .unwrap();
+        assert!(handler.finished.load(Ordering::Acquire));
+        assert!(server.get_world_by_name("arena").is_none());
+        assert!(world.level.world_portal.load().is_none());
+    }
+
     #[test]
     fn aliases_resolve_to_one_folder_inside_the_world_path() {
         assert_eq!(
@@ -2695,5 +3042,36 @@ mod tests {
             fs::remove_dir_all(&root).unwrap();
         }
         server.shutdown().await;
+    }
+
+    #[test]
+    fn waiting_for_a_lock_leaves_the_worker_to_other_tasks() -> std::io::Result<()> {
+        use std::sync::{Arc, Mutex, PoisonError, mpsc};
+        use std::time::Duration;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .build()?;
+        let mutex = Arc::new(Mutex::new(()));
+        // Released before the runtime, which waits for its worker when it is dropped.
+        let held = mutex.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let (started, waits) = mpsc::channel();
+        let waiting = mutex.clone();
+        let waiter = runtime.spawn(async move {
+            let _ = started.send(());
+            drop(super::lock_off_worker(&waiting));
+        });
+        assert!(waits.recv_timeout(Duration::from_secs(10)).is_ok());
+        let (ran, other) = mpsc::channel();
+        runtime.spawn(async move {
+            let _ = ran.send(());
+        });
+        assert!(other.recv_timeout(Duration::from_secs(10)).is_ok());
+
+        assert!(!waiter.is_finished());
+        drop(held);
+        assert!(runtime.block_on(waiter).is_ok());
+        Ok(())
     }
 }

@@ -31,7 +31,7 @@ pub fn is_acceptable_neighbour(
     direction_to_neighbour: BlockDirection,
 ) -> bool {
     block_state.is_side_solid(direction_to_neighbour.opposite())
-        || block.has_tag(&tag::Block::MINECRAFT_LEAVES)
+        || block.has_built_in_tag(&tag::Block::MINECRAFT_LEAVES)
 }
 
 /// Checks if a face of the vine at `pos` can be supported by adjacent blocks or hanging from above.
