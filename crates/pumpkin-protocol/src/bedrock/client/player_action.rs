@@ -42,6 +42,32 @@ impl CPlayerAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{bedrock::server::player_action::SPlayerAction, serial::PacketRead};
+
+    #[test]
+    fn round_trips() {
+        let packet = CPlayerAction {
+            player_runtime_id: VarULong(300),
+            action: PlayerActionType::ChangeDimensionAck,
+            block_position: BlockPos::new(1, 64, -2),
+            result_pos: BlockPos::new(-3, 65, 4),
+            face: VarInt(5),
+        };
+        let mut buf = Vec::new();
+        packet.write(&mut buf).unwrap();
+        let mut remaining = buf.as_slice();
+        // Both directions share the packet's layout.
+        let decoded = SPlayerAction::read(&mut remaining).unwrap();
+        assert!(remaining.is_empty());
+        assert_eq!(decoded.player_runtime_id, packet.player_runtime_id);
+        assert!(matches!(
+            decoded.action,
+            PlayerActionType::ChangeDimensionAck
+        ));
+        assert_eq!(decoded.block_position, packet.block_position);
+        assert_eq!(decoded.result_pos, packet.result_pos);
+        assert_eq!(decoded.face, packet.face);
+    }
 
     #[test]
     fn dimension_change_done_matches_the_bedrock_layout() {
