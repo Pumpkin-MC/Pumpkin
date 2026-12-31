@@ -3683,8 +3683,8 @@ pub fn deserialize_bedrock_serverbound_packet(
             use pumpkin_protocol::BServerPacket;
             let p = <pumpkin_protocol::bedrock::packets::bidi::BResourcePackChunkRequest as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
             Some(BServerboundPacket::SResourcePackChunkRequest(crate::pumpkin::plugin::bedrock_packets::SResourcePackChunkRequest {
-                pack_id: p.pack_id.into(),
-                chunk_index: p.chunk_index.try_into().ok()?,
+                pack_id: p.resource_name.into(),
+                chunk_index: p.chunk.try_into().ok()?,
             }))
         }
         id if id == <pumpkin_protocol::bedrock::packets::server::SSetLocalPlayerAsInitialized as pumpkin_protocol::Packet>::PACKET_ID as i32 => {

@@ -249,29 +249,29 @@ impl BedrockClient {
     ) {
         debug!(
             "Bedrock: BResourcePackChunkRequest for pack {} chunk {}",
-            packet.pack_id, packet.chunk_index
+            packet.resource_name, packet.chunk
         );
         let streaming_pack = {
             let guard = self
                 .streaming_packs
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.get(&packet.pack_id).cloned()
+            guard.get(&packet.resource_name).cloned()
         };
 
         let Some(pack) = streaming_pack else {
             tracing::warn!(
                 "Bedrock: Received chunk request for unknown or unqueued pack {}",
-                packet.pack_id
+                packet.resource_name
             );
             return;
         };
 
-        let offset = u64::from(packet.chunk_index) * u64::from(pack.chunk_size);
+        let offset = u64::from(packet.chunk) * u64::from(pack.chunk_size);
         if offset >= pack.total_size && pack.total_size > 0 {
             tracing::warn!(
                 "Bedrock: Chunk request out of bounds: chunk {} offset {} size {}",
-                packet.chunk_index,
+                packet.chunk,
                 offset,
                 pack.total_size
             );
@@ -283,8 +283,8 @@ impl BedrockClient {
         let chunk_data = pack.data[start..end].to_vec();
 
         self.enqueue_client_packet(&BResourcePackChunkData {
-            resource_name: packet.pack_id,
-            chunk_id: packet.chunk_index,
+            resource_name: packet.resource_name,
+            chunk_id: packet.chunk,
             byte_offset: offset,
             chunk_data,
         })
