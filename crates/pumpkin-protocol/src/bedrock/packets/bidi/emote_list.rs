@@ -1,17 +1,21 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use uuid::Uuid;
 
-use crate::serial::{PacketRead, PacketWrite};
+use crate::{
+    bedrock::types::ActorRuntimeID,
+    serial::{PacketRead, PacketWrite},
+};
 use pumpkin_macros::packet;
 
 /// Sent by the client to provide the server with a list of all emotes unlocked and equipped by the player.
+///
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/emote-list-packet/>
 #[derive(Debug, PacketRead, PacketWrite)]
 #[packet(152)]
 pub struct BEmoteList {
     /// Runtime entity ID of the player sending their emote inventory.
-    #[serial(varint)]
-    pub runtime_id: u64,
+    pub runtime_id: ActorRuntimeID,
     /// List of emote piece UUIDs unlocked by the player.
     #[serial(max_items = 6)]
     pub emote_piece_ids: Vec<Uuid>,
@@ -25,7 +29,7 @@ mod tests {
     #[test]
     fn emote_list_serialization() {
         let packet = BEmoteList {
-            runtime_id: 123,
+            runtime_id: ActorRuntimeID(123),
             emote_piece_ids: vec![Uuid::new_v4(), Uuid::new_v4()],
         };
 
