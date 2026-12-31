@@ -56,6 +56,20 @@ enum OpenWaterType {
     Invalid,
 }
 
+enum CatchOutcome {
+    Cancelled,
+    WorldChanged,
+    Applied(i32),
+}
+
+struct ReelGuard<'a>(&'a AtomicBool);
+
+impl Drop for ReelGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 pub struct FishingBobberEntity {
     pub entity: Entity,
     pub owner: ProjectileOwner,
@@ -146,12 +160,16 @@ impl FishingBobberEntity {
     }
 
     pub fn reel_in(&self, player: &Player, rod: &ItemStack, hand: Hand) -> i32 {
+        self.try_reel_in(player, rod, hand).unwrap_or(0)
+    }
+
+    /// Attempts to reel in this bobber, returning `None` if another reel is already in progress.
+    pub(crate) fn try_reel_in(&self, player: &Player, rod: &ItemStack, hand: Hand) -> Option<i32> {
         if self.reeling.swap(true, Ordering::AcqRel) {
-            return 0;
+            return None;
         }
-        let damage = self.reel_in_unguarded(player, rod, hand);
-        self.reeling.store(false, Ordering::Release);
-        damage
+        let _guard = ReelGuard(&self.reeling);
+        Some(self.reel_in_unguarded(player, rod, hand))
     }
 
     fn reel_in_unguarded(&self, player: &Player, rod: &ItemStack, hand: Hand) -> i32 {
@@ -164,12 +182,14 @@ impl FishingBobberEntity {
 
         let damage = if hooked_id != 0 {
             if let Some(hooked) = world.get_entity_by_id(hooked_id) {
-                let Some(damage) =
-                    self.reel_in_hooked_entity(&world, player, hooked.as_ref(), hand, on_ground)
-                else {
-                    return 0;
-                };
-                damage
+                match self.reel_in_hooked_entity(&world, player, hooked.as_ref(), hand, on_ground) {
+                    CatchOutcome::Cancelled => return 0,
+                    CatchOutcome::WorldChanged => {
+                        self.discard_for_player(player);
+                        return 0;
+                    }
+                    CatchOutcome::Applied(damage) => damage,
+                }
             } else {
                 self.set_hooked_entity(None);
                 if on_ground {
@@ -182,11 +202,14 @@ impl FishingBobberEntity {
                 }
             }
         } else if self.bite_countdown.load(Ordering::Relaxed) > 0 {
-            let Some(damage) = self.reel_in_caught_fish(&world, player, rod, hand, on_ground)
-            else {
-                return 0;
-            };
-            damage
+            match self.reel_in_caught_fish(&world, player, rod, hand, on_ground) {
+                CatchOutcome::Cancelled => return 0,
+                CatchOutcome::WorldChanged => {
+                    self.discard_for_player(player);
+                    return 0;
+                }
+                CatchOutcome::Applied(damage) => damage,
+            }
         } else if on_ground {
             if !self.fire_in_ground(&world, hand) {
                 return 0;
@@ -207,6 +230,16 @@ impl FishingBobberEntity {
         damage
     }
 
+    fn discard_for_player(&self, player: &Player) {
+        let _ = player.fishing_bobber.compare_exchange(
+            self.entity.entity_id,
+            -1,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+        self.discard();
+    }
+
     fn fire_in_ground(&self, world: &World, hand: Hand) -> bool {
         self.fire_fish_event(world, None, PlayerFishState::InGround, 0, hand)
             .is_none_or(|event| !event.cancelled)
@@ -214,25 +247,33 @@ impl FishingBobberEntity {
 
     fn reel_in_hooked_entity(
         &self,
-        world: &World,
+        world: &Arc<World>,
         player: &Player,
         hooked: &dyn EntityBase,
         hand: Hand,
         on_ground: bool,
-    ) -> Option<i32> {
+    ) -> CatchOutcome {
         if let Some(event) =
             self.fire_fish_event(world, Some(hooked), PlayerFishState::CaughtEntity, 0, hand)
             && event.cancelled
         {
-            return None;
+            return CatchOutcome::Cancelled;
         }
         if on_ground && !self.fire_in_ground(world, hand) {
-            return None;
+            return CatchOutcome::Cancelled;
+        }
+        let bobber_world = self.entity.world.load();
+        let player_world = player.world();
+        if !Arc::ptr_eq(world, &bobber_world) || !Arc::ptr_eq(&bobber_world, &player_world) {
+            return CatchOutcome::WorldChanged;
         }
         let hooked_id = self.hooked_entity_id.load(Ordering::Relaxed);
         let Some(hooked) = world.get_entity_by_id(hooked_id) else {
-            return Some(if on_ground { 2 } else { 0 });
+            return CatchOutcome::Applied(if on_ground { 2 } else { 0 });
         };
+        if !Arc::ptr_eq(&bobber_world, &hooked.get_entity().world.load()) {
+            return CatchOutcome::WorldChanged;
+        }
         let delta = player.get_entity().pos.load() - self.entity.pos.load();
         // Vanilla `pullEntity` skips entities whose movement the client owns.
         if !hooked.is_client_authoritative() {
@@ -256,7 +297,7 @@ impl FishingBobberEntity {
         } else {
             5
         };
-        Some(if on_ground { 2 } else { damage })
+        CatchOutcome::Applied(if on_ground { 2 } else { damage })
     }
 
     fn trigger_fished_item(player: &Player, item: &Item) {
@@ -272,7 +313,7 @@ impl FishingBobberEntity {
         rod: &ItemStack,
         hand: Hand,
         on_ground: bool,
-    ) -> Option<i32> {
+    ) -> CatchOutcome {
         let bobber_pos = self.entity.pos.load();
         let luck =
             self.luck as f32 + player.living_entity.get_attribute_value(&Attributes::LUCK) as f32;
@@ -306,7 +347,7 @@ impl FishingBobberEntity {
                 hand,
             ) {
                 if event.cancelled {
-                    return None;
+                    return CatchOutcome::Cancelled;
                 }
                 exp_to_drop = event.exp_to_drop;
             }
@@ -314,7 +355,12 @@ impl FishingBobberEntity {
         }
 
         if on_ground && !self.fire_in_ground(world, hand) {
-            return None;
+            return CatchOutcome::Cancelled;
+        }
+        let bobber_world = self.entity.world.load();
+        let player_world = player.world();
+        if !Arc::ptr_eq(world, &bobber_world) || !Arc::ptr_eq(&bobber_world, &player_world) {
+            return CatchOutcome::WorldChanged;
         }
         for (_, item_stack, _) in &catches {
             Self::trigger_fished_item(player, item_stack.item);
@@ -352,7 +398,7 @@ impl FishingBobberEntity {
                 );
             }
         }
-        Some(if on_ground { 2 } else { 1 })
+        CatchOutcome::Applied(if on_ground { 2 } else { 1 })
     }
 
     pub fn process_tick(&self, caller: &dyn EntityBase, server: &Server) {
@@ -949,15 +995,31 @@ fn throw_setup(yaw: f32, pitch: f32) -> (Vector3<f64>, Vector3<f64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::{java_sound_recipient, server};
+    use crate::entity::ai::test_support::{java_sound_recipient, server, world_in_dimension};
     use crate::item::ItemBehaviour;
     use crate::item::items::fishing_rod::FishingRodItem;
     use crate::plugin::api::events::EventPriority;
     use crate::plugin::{BoxFuture, EventRwHandler};
-    use pumpkin_data::data_component_impl::DamageImpl;
+    use pumpkin_data::data_component_impl::{DamageImpl, UseCooldownImpl};
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::item::Item;
     use pumpkin_data::item_stack::ItemStack;
+
+    struct FishEventCallback<F: Fn(&Arc<Server>, &mut PlayerFishEvent) + Send + Sync + 'static>(F);
+
+    impl<F: Fn(&Arc<Server>, &mut PlayerFishEvent) + Send + Sync + 'static>
+        EventRwHandler<PlayerFishEvent> for FishEventCallback<F>
+    {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut PlayerFishEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                (self.0)(server, event);
+            })
+        }
+    }
 
     struct CaughtFishCanceller;
 
@@ -1252,6 +1314,198 @@ mod tests {
                 .map(|damage| damage.damage),
             Some(0)
         );
+        player.remove().await;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn overlapping_reel_is_rejected_and_unwind_releases_guard()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "Fisher")?;
+        let mut rod = ItemStack::new(1, &Item::FISHING_ROD);
+        rod.set_data_component(UseCooldownImpl::new(5.0, None));
+        player.inventory.set_stack_in_hand(Hand::Right, rod.clone());
+
+        let hook = Arc::new(FishingBobberEntity::new(
+            Entity::new(
+                world.clone(),
+                player.position(),
+                &EntityType::FISHING_BOBBER,
+            ),
+            &player,
+            0.0,
+            0.0,
+            0,
+            0,
+            Hand::Right,
+        ));
+        let hook_id = hook.entity.entity_id;
+        assert!(world.spawn_entity(hook.clone()));
+        player.fishing_bobber.store(hook_id, Ordering::Relaxed);
+
+        let nested_used = Arc::new(AtomicBool::new(true));
+        let listener_nested = nested_used.clone();
+        let should_unwind = Arc::new(AtomicBool::new(true));
+        let listener_unwind = should_unwind.clone();
+        let listener_rod = rod.clone();
+        server.plugin_manager.register_blocking(
+            Arc::new(FishEventCallback(move |server, event| {
+                if event.state == PlayerFishState::ReelIn
+                    && listener_unwind.swap(false, Ordering::AcqRel)
+                {
+                    let used = FishingRodItem.normal_use_with_hand_result(
+                        &Item::FISHING_ROD,
+                        &event.player,
+                        0.0,
+                        0.0,
+                        Hand::Right,
+                    );
+                    listener_nested.store(used, Ordering::Relaxed);
+                    server.item_registry.on_use_with_rotation(
+                        &listener_rod,
+                        &event.player,
+                        0.0,
+                        0.0,
+                        Hand::Right,
+                    );
+                    std::panic::resume_unwind(Box::new("simulated ReelIn listener unwind"));
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            FishingRodItem.normal_use_with_hand_result(
+                &Item::FISHING_ROD,
+                &player,
+                0.0,
+                0.0,
+                Hand::Right,
+            )
+        }));
+        assert!(result.is_err());
+        assert!(!nested_used.load(Ordering::Relaxed));
+        assert!(!player.is_on_cooldown(Item::FISHING_ROD.registry_key));
+        assert!(!hook.entity.is_removed());
+
+        let used = FishingRodItem.normal_use_with_hand_result(
+            &Item::FISHING_ROD,
+            &player,
+            0.0,
+            0.0,
+            Hand::Right,
+        );
+        assert!(used);
+        assert!(hook.entity.is_removed());
+        assert_eq!(player.fishing_bobber.load(Ordering::Relaxed), -1);
+        player.remove().await;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    fn new_test_hook(world: &Arc<World>, player: &Player) -> Arc<FishingBobberEntity> {
+        Arc::new(FishingBobberEntity::new(
+            Entity::new(
+                world.clone(),
+                player.position(),
+                &EntityType::FISHING_BOBBER,
+            ),
+            player,
+            0.0,
+            0.0,
+            0,
+            0,
+            Hand::Right,
+        ))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cross_world_catch_skips_effects_while_same_world_move_refreshes_position()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let other_folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let nether = world_in_dimension(&other_folder, Dimension::THE_NETHER);
+        assert!(!Arc::ptr_eq(&world, &nether));
+        let (player, _peer) = java_sound_recipient(&server, &world, "Fisher")?;
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_player(&player);
+        let rod = ItemStack::new(1, &Item::FISHING_ROD);
+        player.inventory.set_stack_in_hand(Hand::Right, rod.clone());
+
+        let move_to_nether = Arc::new(AtomicBool::new(true));
+        let listener_nether_flag = move_to_nether.clone();
+        let listener_nether = nether.clone();
+        server.plugin_manager.register_blocking(
+            Arc::new(FishEventCallback(move |_server, event| {
+                if matches!(
+                    event.state,
+                    PlayerFishState::CaughtFish | PlayerFishState::CaughtEntity
+                ) {
+                    let entity = &event.player.living_entity.entity;
+                    if listener_nether_flag.load(Ordering::Relaxed) {
+                        entity.world.store(listener_nether.clone());
+                    } else {
+                        entity.set_pos(Vector3::new(10.0, 64.0, 0.0));
+                    }
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
+
+        let origin = Vector3::new(0.0, 64.0, 0.0);
+        // 1. CaughtFish across worlds applies no item/XP/damage effects.
+        player.living_entity.entity.set_pos(origin);
+        let fish_hook = new_test_hook(&world, &player);
+        assert!(world.spawn_entity(fish_hook.clone()));
+        player
+            .fishing_bobber
+            .store(fish_hook.entity.entity_id, Ordering::Relaxed);
+        fish_hook.bite_countdown.store(20, Ordering::Relaxed);
+        assert_eq!(fish_hook.reel_in(&player, &rod, Hand::Right), 0);
+        assert!(fish_hook.entity.is_removed());
+        assert_eq!(player.fishing_bobber.load(Ordering::Relaxed), -1);
+        assert!(!world.entities.load().iter().any(|e| {
+            let ty = e.get_entity().entity_type;
+            ty == &EntityType::ITEM || ty == &EntityType::EXPERIENCE_ORB
+        }));
+
+        // 2. CaughtEntity across worlds applies no velocity pull or advancement.
+        player.living_entity.entity.world.store(world.clone());
+        player.living_entity.entity.set_pos(origin);
+        let cod = Arc::new(ItemEntity::new(
+            Entity::new(world.clone(), origin, &EntityType::ITEM),
+            ItemStack::new(1, &Item::COD),
+        ));
+        cod.get_entity().velocity.store(Vector3::default());
+        assert!(world.spawn_entity(cod.clone()));
+        let entity_hook = new_test_hook(&world, &player);
+        entity_hook.set_hooked_entity(Some(cod.get_entity()));
+        assert_eq!(entity_hook.reel_in(&player, &rod, Hand::Right), 0);
+        assert_eq!(cod.get_entity().velocity.load(), Vector3::default());
+        assert!(!player.has_advancement(pumpkin_data::Advancement::HUSBANDRY_FISHY_BUSINESS));
+
+        // 3. Same-world move during CaughtEntity refreshes player position for pull velocity.
+        move_to_nether.store(false, Ordering::Relaxed);
+        player.living_entity.entity.world.store(world.clone());
+        player.living_entity.entity.set_pos(origin);
+        let same_world_hook = new_test_hook(&world, &player);
+        same_world_hook.entity.set_pos(origin);
+        same_world_hook.set_hooked_entity(Some(cod.get_entity()));
+        assert_eq!(same_world_hook.reel_in(&player, &rod, Hand::Right), 3);
+        assert!((cod.get_entity().velocity.load().x - 1.0).abs() < 1e-6);
+        assert!(player.has_advancement(pumpkin_data::Advancement::HUSBANDRY_FISHY_BUSINESS));
+
         player.remove().await;
         server.shutdown().await;
         Ok(())
