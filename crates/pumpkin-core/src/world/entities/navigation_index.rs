@@ -234,7 +234,7 @@ impl RecentBlockChanges {
         let positions = self
             .entries
             .iter()
-            .filter_map(|&(seq, pos)| (seq > seen && seq <= current_seq).then_some(pos))
+            .filter_map(|&(seq, pos)| (seq > seen && seq <= current_seq).then_some((seq, pos)))
             .collect();
         RecentChanges::Exact(positions)
     }
@@ -242,7 +242,7 @@ impl RecentBlockChanges {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum RecentChanges {
-    Exact(Vec<BlockPos>),
+    Exact(Vec<(u64, BlockPos)>),
     Overflow,
 }
 
@@ -339,12 +339,19 @@ impl NavigationBlockIndex {
         nav_watching.store(true, Ordering::SeqCst);
         fence(Ordering::SeqCst);
         let anchor_pos = entity_pos.load();
-        let coverage = NavEntry::compute_coverage(end_pos, anchor_pos, radius);
+        let pending_pos = state
+            .entries
+            .get(&entity_id)
+            .and_then(|old| old.pending_pos);
+        let base_coverage = NavEntry::compute_coverage(end_pos, anchor_pos, radius);
+        let coverage = pending_pos.map_or(base_coverage, |pending| {
+            base_coverage.union(NavEntry::compute_coverage(end_pos, pending, radius))
+        });
         let new_entry = NavEntry {
             end_pos,
             radius,
             anchor_pos,
-            pending_pos: None,
+            pending_pos,
             coverage,
         };
         let was_continuously_covered = if let Some(old) = state.entries.insert(entity_id, new_entry)
@@ -494,9 +501,11 @@ mod tests {
         let far = index.collect_candidates(BlockPos::new(500, 64, 500));
         assert!(far.as_slice().is_empty());
 
-        // Preparing a teleport widens coverage to both old and new midpoints until finalized.
+        // Preparing a teleport widens coverage to both old and new midpoints until finalized,
+        // even if a concurrent re-registration replaces the route mid-move.
         let dest = Vector3::new(990.5, 64.0, 990.5);
         index.prepare_entity_move(42, dest);
+        assert!(index.register(42, end, 12.0, &watching, &pos));
         assert_eq!(
             index.collect_candidates(BlockPos::new(5, 64, 5)).as_slice(),
             &[42]
@@ -609,7 +618,10 @@ mod tests {
         index.record_recent_change(6, BlockPos::new(2, 64, 2));
         assert_eq!(
             index.recent_changes_since(4, 6),
-            RecentChanges::Exact(vec![BlockPos::new(1, 64, 1), BlockPos::new(2, 64, 2)])
+            RecentChanges::Exact(vec![
+                (5, BlockPos::new(1, 64, 1)),
+                (6, BlockPos::new(2, 64, 2)),
+            ])
         );
 
         // Gap in sequence numbers degrades conservatively to Overflow.
@@ -635,8 +647,8 @@ mod tests {
         assert_eq!(
             index.recent_changes_since(newest - 2, newest),
             RecentChanges::Exact(vec![
-                BlockPos::new((newest - 1 - base) as i32, 64, 0),
-                BlockPos::new((newest - base) as i32, 64, 0),
+                (newest - 1, BlockPos::new((newest - 1 - base) as i32, 64, 0)),
+                (newest, BlockPos::new((newest - base) as i32, 64, 0)),
             ])
         );
     }

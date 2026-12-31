@@ -165,7 +165,7 @@ pub struct MobEntity {
     pub target_selector: GoalSelector,
     /// Move and look controls lock this while held, so never lock a control while holding it.
     pub navigator: std::sync::Mutex<Navigator>,
-    pending_navigation_updates: crossbeam::queue::SegQueue<(BlockPos, Uuid, u64)>,
+    pending_navigation_updates: crossbeam::queue::SegQueue<(Option<BlockPos>, Uuid, u64)>,
     pub target: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
     // Opt-in species initialize their brain before exposing the mob.
     pub(in crate::entity) brain_attack_target_filter: Option<fn(&EntityType) -> bool>,
@@ -522,7 +522,13 @@ impl MobEntity {
         sequence: u64,
     ) {
         self.pending_navigation_updates
-            .push((position, world, sequence));
+            .push((Some(position), world, sequence));
+        self.process_navigation_updates();
+    }
+
+    pub(crate) fn on_navigation_overflow(&self, world: Uuid, sequence: u64) {
+        self.pending_navigation_updates
+            .push((None, world, sequence));
         self.process_navigation_updates();
     }
 
@@ -549,7 +555,8 @@ impl MobEntity {
                     path.world_change
                         .is_none_or(|(path_world, seen)| path_world == world && seen < sequence)
                 })
-                && navigator.should_recompute_path(&self.living_entity, position)
+                && position
+                    .is_none_or(|pos| navigator.should_recompute_path(&self.living_entity, pos))
             {
                 navigator.recompute_path(&self.living_entity);
             }

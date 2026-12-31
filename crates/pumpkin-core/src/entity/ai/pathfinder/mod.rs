@@ -651,7 +651,7 @@ impl PathNavigation {
 
     /// Registers the active path in `World::navigation_index` and returns whether an intervening
     /// block change invalidated the path before registration.
-    fn sync_navigation_index(&mut self, entity: &LivingEntity) -> bool {
+    fn sync_navigation_index(&mut self, entity: &LivingEntity, reused: bool) -> bool {
         let active = if self.has_delayed_recomputation {
             None
         } else {
@@ -692,7 +692,7 @@ impl PathNavigation {
             &entity.entity.pos,
         );
 
-        if !(same_world_registration && was_continuously_covered)
+        if !(reused && same_world_registration && was_continuously_covered)
             && let Some((path_world, seen)) = world_change
             && path_world == world.uuid
         {
@@ -702,9 +702,9 @@ impl PathNavigation {
                     .navigation_index
                     .recent_changes_since(seen, current_seq)
                 {
-                    RecentChanges::Exact(positions) => positions
+                    RecentChanges::Exact(changes) => changes
                         .into_iter()
-                        .any(|pos| self.should_recompute_path(entity, pos)),
+                        .any(|(_, pos)| self.should_recompute_path(entity, pos)),
                     RecentChanges::Overflow => true,
                 };
                 if invalidated {
@@ -773,7 +773,7 @@ impl PathNavigation {
         self.last_stuck_check = self.tick_count;
         self.last_stuck_check_pos = mob_pos;
         self.is_idle.store(false, Ordering::Relaxed);
-        if self.sync_navigation_index(entity) {
+        if self.sync_navigation_index(entity, reused) {
             if reused {
                 self.has_delayed_recomputation = true;
                 self.unregister_navigation(Some(entity));
@@ -1065,7 +1065,7 @@ impl PathNavigation {
             self.path = self.create_path(entity, target.0.to_f64(), self.reach_range);
             self.time_last_recompute = world_age;
             self.has_delayed_recomputation = false;
-            if self.sync_navigation_index(entity) {
+            if self.sync_navigation_index(entity, false) {
                 self.has_delayed_recomputation = true;
                 self.unregister_navigation(Some(entity));
             }
@@ -1090,7 +1090,7 @@ impl PathNavigation {
                 if self.path.as_ref().is_some_and(|path| !path.is_done()) {
                     self.trim_path_if_needed(entity);
                 }
-                if self.sync_navigation_index(entity) {
+                if self.sync_navigation_index(entity, !changed) {
                     if changed {
                         self.recompute_path(entity);
                     } else {

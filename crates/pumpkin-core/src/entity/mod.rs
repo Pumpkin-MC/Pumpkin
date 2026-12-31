@@ -2911,11 +2911,17 @@ impl Entity {
             let new_block_pos = BlockPos::floored_v(new_position);
             let chunk = new_block_pos.chunk_position();
             let cross_chunk = new_block_pos != old_block_pos && chunk != self.chunk_pos.load();
-            if cross_chunk && self.nav_watching.load(Ordering::SeqCst) {
-                self.world
-                    .load()
-                    .navigation_index
-                    .prepare_entity_move(self.entity_id, new_position);
+            let mut nav_move_before_seq = None;
+            if cross_chunk {
+                let world = self.world.load();
+                if self.nav_watching.load(Ordering::SeqCst) {
+                    world
+                        .navigation_index
+                        .prepare_entity_move(self.entity_id, new_position);
+                } else {
+                    nav_move_before_seq =
+                        Some(world.navigation_change_sequence.load(Ordering::SeqCst));
+                }
             }
             self.pos.store(new_position);
 
@@ -2942,11 +2948,44 @@ impl Entity {
                             &self.nav_watching,
                             &self.pos,
                         );
+                        if let Some(before_seq) = nav_move_before_seq {
+                            self.replay_navigation_changes_after_move(&world, before_seq);
+                        }
                     }
                 }
             }
             if let Some(behavior) = &self.behavior {
                 behavior.on_position_changed(self, old_block_pos);
+            }
+        }
+    }
+
+    #[cold]
+    fn replay_navigation_changes_after_move(&self, world: &World, before_seq: u64) {
+        use crate::world::entities::RecentChanges;
+
+        let after_seq = world.navigation_change_sequence.load(Ordering::SeqCst);
+        if after_seq <= before_seq {
+            return;
+        }
+        let Some(entity) = world.entity_index.by_id(&world.entities, self.entity_id) else {
+            return;
+        };
+        let Some(mob) = entity.get_mob() else {
+            return;
+        };
+        let mob_entity = mob.get_mob_entity();
+        match world
+            .navigation_index
+            .recent_changes_since(before_seq, after_seq)
+        {
+            RecentChanges::Exact(changes) => {
+                for (seq, pos) in changes {
+                    mob_entity.on_navigation_block_changed(pos, world.uuid, seq);
+                }
+            }
+            RecentChanges::Overflow => {
+                mob_entity.on_navigation_overflow(world.uuid, after_seq);
             }
         }
     }
