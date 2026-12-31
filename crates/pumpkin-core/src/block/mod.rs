@@ -9,7 +9,10 @@ use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::entity::player::Player;
 use crate::world::World;
 use crate::world::loot::LootContextParameters;
+use std::cmp::Reverse;
+use std::num::NonZero;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub mod blocks;
 pub mod entities;
@@ -23,7 +26,8 @@ use crate::entity::EntityBase;
 use crate::server::Server;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::block_rotation::{Mirror, Rotation};
-use pumpkin_data::data_component_impl::EquipmentSlot;
+use pumpkin_data::data_component::DataComponent;
+use pumpkin_data::data_component_impl::{BeesImpl, DataComponentImpl, EquipmentSlot};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::screen_handler::ScreenHandlerFactory;
 use pumpkin_util::math::boundingbox::BoundingBox;
@@ -565,6 +569,7 @@ pub fn collect_loot(
         pos,
         params.tool.as_ref(),
         roll_loot(world, block, params),
+        None,
     )
 }
 
@@ -598,13 +603,22 @@ pub(crate) fn finish_loot(
     pos: &BlockPos,
     tool: Option<&ItemStack>,
     items: Vec<ItemStack>,
+    player: Option<&Arc<Player>>,
 ) -> Vec<ItemStack> {
     if items.is_empty() {
         return items;
     }
     // A drop listener can replace the block entity at this position.
     let block_entity = world.get_block_entity(pos);
-    finish_loot_with_entity(world, block, pos, tool, items, block_entity.as_deref())
+    finish_loot_with_entity(
+        world,
+        block,
+        pos,
+        tool,
+        items,
+        block_entity.as_deref(),
+        player,
+    )
 }
 
 pub(crate) fn finish_loot_with_entity(
@@ -614,21 +628,297 @@ pub(crate) fn finish_loot_with_entity(
     tool: Option<&ItemStack>,
     items: Vec<ItemStack>,
     block_entity: Option<&dyn entities::BlockEntity>,
+    player: Option<&Arc<Player>>,
 ) -> Vec<ItemStack> {
-    let mut items = fire_block_drop_event(world, pos, items);
-    if let Some(block_entity) = block_entity {
-        for stack in &mut items {
-            if block_entity.is_loot_item(block, stack) {
-                block_entity.collect_loot_components(stack, tool);
-            }
+    let Some(block_entity) = block_entity else {
+        return fire_block_drop_event(world, pos, player, items);
+    };
+    fire_with_block_data(
+        world,
+        pos,
+        player,
+        items,
+        |stack| block_entity.is_loot_item(block, stack),
+        |stack| block_entity.collect_loot_components(stack, tool),
+    )
+}
+
+/// Fires the drop event for a creative player's hive, whose stack already holds the bees.
+pub(crate) fn finish_creative_hive_drop(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    player: Option<&Arc<Player>>,
+    mut stack: ItemStack,
+) -> Vec<ItemStack> {
+    let Some(bees) = stack
+        .get_data_component::<BeesImpl>()
+        .filter(|hive| !hive.bees.is_empty())
+        .cloned()
+    else {
+        return fire_block_drop_event(world, pos, player, vec![stack]);
+    };
+    stack.patch.retain(|(id, _)| *id != DataComponent::Bees);
+    let hive = stack.item;
+    fire_with_block_data(
+        world,
+        pos,
+        player,
+        vec![stack],
+        |stack| stack.item == hive,
+        |stack| stack.set_data_component(bees.clone()),
+    )
+}
+
+fn next_drop_lineage() -> NonZero<u64> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    loop {
+        if let Some(id) = NonZero::new(NEXT.fetch_add(1, Ordering::Relaxed)) {
+            return id;
+        }
+    }
+}
+
+/// Fires the drop event with the block's stored data already on the drops.
+///
+/// Listeners can change or remove that data. What they leave alone is read again after the
+/// event, so it includes inventory changes made while they ran, and it stays on at most as
+/// many items as the loot table rolled.
+fn fire_with_block_data(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    player: Option<&Arc<Player>>,
+    rolled: Vec<ItemStack>,
+    takes_data: impl Fn(&ItemStack) -> bool,
+    add_data: impl Fn(&mut ItemStack),
+) -> Vec<ItemStack> {
+    let Some(plain) = rolled.iter().find(|stack| takes_data(stack)).cloned() else {
+        return fire_block_drop_event(world, pos, player, rolled);
+    };
+    let budget: u32 = rolled
+        .iter()
+        .filter(|stack| takes_data(stack))
+        .map(|stack| u32::from(stack.item_count))
+        .sum();
+    let lineage = next_drop_lineage();
+    let mut shown = rolled;
+    shown
+        .iter_mut()
+        .filter(|stack| takes_data(stack))
+        .for_each(|stack| {
+            add_data(stack);
+            stack.set_lineage(Some(lineage));
+        });
+    let mut items = fire_block_drop_event(world, pos, player, shown.clone());
+
+    let mut live = plain.clone();
+    add_data(&mut live);
+    let data = BlockData::new(plain, &shown, live, &takes_data);
+    data.settle(&mut items, budget, &shown, lineage, takes_data);
+    for stack in &mut items {
+        if stack.lineage() == Some(lineage) {
+            stack.set_lineage(None);
         }
     }
     items
 }
 
+/// The block entity's data on one drop: without it, as listeners got it, and as it is now.
+struct BlockData {
+    plain: ItemStack,
+    shown: ItemStack,
+    live: ItemStack,
+    ids: Vec<DataComponent>,
+}
+
+#[derive(Clone, Copy)]
+struct DropOrigin {
+    is_new: bool,
+    derived: bool,
+    exact: bool,
+    held_count: usize,
+    fresh: bool,
+}
+
+impl BlockData {
+    fn new(
+        plain: ItemStack,
+        shown: &[ItemStack],
+        live: ItemStack,
+        takes_data: &impl Fn(&ItemStack) -> bool,
+    ) -> Self {
+        let shown = shown
+            .iter()
+            .find(|stack| takes_data(stack))
+            .unwrap_or(&plain)
+            .clone();
+        let mut ids: Vec<DataComponent> = Vec::new();
+        for (id, _) in shown.patch.iter().chain(&live.patch).chain(&plain.patch) {
+            if !ids.contains(id)
+                && (!same_entry(&plain, &shown, *id) || !same_entry(&plain, &live, *id))
+            {
+                ids.push(*id);
+            }
+        }
+        Self {
+            plain,
+            shown,
+            live,
+            ids,
+        }
+    }
+
+    /// Whether `stack` carries the value listeners were given for `id`.
+    fn holds(&self, stack: &ItemStack, id: DataComponent) -> bool {
+        patch_entry(&self.shown, id).is_some_and(Option::is_some)
+            && same_entry(stack, &self.shown, id)
+    }
+
+    fn held_count(&self, stack: &ItemStack) -> usize {
+        self.ids.iter().filter(|&&id| self.holds(stack, id)).count()
+    }
+
+    /// Updates the data listeners left alone, on at most `budget` items per component.
+    fn settle(
+        &self,
+        items: &mut Vec<ItemStack>,
+        budget: u32,
+        given: &[ItemStack],
+        lineage: NonZero<u64>,
+        takes_data: impl Fn(&ItemStack) -> bool,
+    ) {
+        if self.ids.is_empty() {
+            return;
+        }
+        let is_new = |stack: &ItemStack| !given.iter().any(|drop| drop.uid == stack.uid);
+        let is_derived = |stack: &ItemStack| !stack.is_empty() && stack.lineage() == Some(lineage);
+        // A listener that swapped out every drop for freshly constructed stacks did not choose
+        // to remove their data, so those still inherit missing components. Stacks derived from
+        // a given drop (including new-uid copies) keep any removals.
+        let replaced = !items.iter().any(is_derived);
+        let mut origins: Vec<DropOrigin> = items
+            .iter()
+            .map(|stack| {
+                let stack_is_new = is_new(stack);
+                let derived = is_derived(stack);
+                DropOrigin {
+                    is_new: stack_is_new,
+                    derived,
+                    exact: given
+                        .iter()
+                        .any(|drop| drop.are_items_and_components_equal(stack)),
+                    held_count: self.held_count(stack),
+                    fresh: replaced && !derived,
+                }
+            })
+            .collect();
+
+        for &id in &self.ids {
+            self.settle_component(items, &mut origins, budget, id, &takes_data);
+        }
+    }
+
+    fn settle_component(
+        &self,
+        items: &mut Vec<ItemStack>,
+        origins: &mut Vec<DropOrigin>,
+        budget: u32,
+        id: DataComponent,
+        takes_data: &impl Fn(&ItemStack) -> bool,
+    ) {
+        let untouched = |stack: &ItemStack, fresh: bool| {
+            same_entry(stack, &self.shown, id) || (fresh && patch_entry(stack, id).is_none())
+        };
+
+        // Stacks that carry this component come first, preferring unedited originals.
+        let mut order: Vec<usize> = (0..items.len()).collect();
+        order.sort_by_key(|&index| {
+            let stack = &items[index];
+            let origin = origins[index];
+            (
+                !self.holds(stack, id),
+                !origin.exact,
+                !origin.derived,
+                origin.is_new,
+                Reverse(origin.held_count),
+            )
+        });
+
+        let mut remaining = budget;
+        let mut uncopied = Vec::new();
+        let mut uncopied_origins = Vec::new();
+        for index in order {
+            let stack = &mut items[index];
+            let origin = origins[index];
+            let held = self.holds(stack, id);
+            if !(held || takes_data(stack) && untouched(stack, origin.fresh)) {
+                continue;
+            }
+            let count =
+                u8::try_from(remaining).map_or(stack.item_count, |rest| rest.min(stack.item_count));
+            if count == 0 {
+                self.strip_component(stack, id);
+                continue;
+            }
+            remaining -= u32::from(count);
+            if count < stack.item_count {
+                let mut rest = stack.copy_with_count(stack.item_count - count);
+                self.strip_component(&mut rest, id);
+                uncopied.push(rest);
+                uncopied_origins.push(DropOrigin {
+                    is_new: true,
+                    derived: origin.derived,
+                    exact: false,
+                    held_count: origin.held_count.saturating_sub(usize::from(held)),
+                    fresh: origin.fresh,
+                });
+                stack.item_count = count;
+            }
+            if untouched(stack, origin.fresh) {
+                set_entry(stack, &self.live, id);
+            }
+        }
+        items.extend(uncopied);
+        origins.extend(uncopied_origins);
+    }
+
+    /// Takes the value listeners were given for `id` back off a stack over the budget.
+    fn strip_component(&self, stack: &mut ItemStack, id: DataComponent) {
+        if self.holds(stack, id) {
+            set_entry(stack, &self.plain, id);
+        }
+    }
+}
+
+fn patch_entry(
+    stack: &ItemStack,
+    id: DataComponent,
+) -> Option<&Option<Box<dyn DataComponentImpl>>> {
+    stack
+        .patch
+        .iter()
+        .find(|(other, _)| *other == id)
+        .map(|(_, value)| value)
+}
+
+fn same_entry(left: &ItemStack, right: &ItemStack, id: DataComponent) -> bool {
+    match (patch_entry(left, id), patch_entry(right, id)) {
+        (None, None) | (Some(None), Some(None)) => true,
+        (Some(Some(left)), Some(Some(right))) => left.equal(right.as_ref()),
+        _ => false,
+    }
+}
+
+fn set_entry(stack: &mut ItemStack, from: &ItemStack, id: DataComponent) {
+    stack.patch.retain(|(other, _)| *other != id);
+    if let Some(value) = patch_entry(from, id) {
+        stack.patch.push((id, value.clone()));
+    }
+}
+
 pub(crate) fn fire_block_drop_event(
     world: &Arc<World>,
     pos: &BlockPos,
+    player: Option<&Arc<Player>>,
     items: Vec<ItemStack>,
 ) -> Vec<ItemStack> {
     let Some(server) = world.server.upgrade().filter(|_| !items.is_empty()) else {
@@ -637,7 +927,7 @@ pub(crate) fn fire_block_drop_event(
     let event = crate::plugin::block::block_drop_item::BlockDropItemEvent::new(
         *pos,
         world.clone(),
-        None,
+        player.cloned(),
         items,
     );
     let event = server.plugin_manager.fire_blocking(&server, event);
@@ -656,7 +946,7 @@ pub fn drop_loot(
     params: &LootContextParameters,
 ) {
     let items = roll_loot(world, block, params);
-    drop_rolled_loot(world, block, pos, experience, params, items);
+    drop_rolled_loot(world, block, pos, experience, params, items, None);
 }
 
 pub(crate) fn drop_rolled_loot(
@@ -666,8 +956,9 @@ pub(crate) fn drop_rolled_loot(
     experience: bool,
     params: &LootContextParameters,
     items: Vec<ItemStack>,
+    player: Option<&Arc<Player>>,
 ) {
-    for stack in finish_loot(world, block, pos, params.tool.as_ref(), items) {
+    for stack in finish_loot(world, block, pos, params.tool.as_ref(), items, player) {
         world.drop_stack(pos, stack);
     }
 

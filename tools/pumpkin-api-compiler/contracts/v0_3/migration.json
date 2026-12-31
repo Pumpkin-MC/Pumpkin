@@ -3,7 +3,9 @@
   "rules": {
     "renames": {},
     "defaults": {},
-    "adapters": {},
+    "adapters": {
+      "pumpkin:plugin/event/[method]event.set-block-drop-item": "v0_2_set_block_drop_item"
+    },
     "semantics": {},
     "removed": [
       "pumpkin:plugin/world/[method]chunk-buffer.fill-biome",

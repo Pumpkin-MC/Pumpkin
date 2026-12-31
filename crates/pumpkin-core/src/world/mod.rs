@@ -6565,6 +6565,7 @@ impl World {
         Some(broken_block_state)
     }
 
+    #[expect(clippy::too_many_lines, reason = "one ordered break sequence")]
     fn break_block_inner(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -6656,7 +6657,15 @@ impl World {
             .and_then(|(change, _)| change.outgoing_entity.as_deref());
         if drops
             && creative_beehive_drop.is_none()
-            && !self.drop_break_loot(position, broken_block, &params, rolled, pending, outgoing)
+            && !self.drop_break_loot(
+                position,
+                broken_block,
+                &params,
+                rolled,
+                pending,
+                outgoing,
+                cause,
+            )
         {
             return None;
         }
@@ -6665,7 +6674,7 @@ impl World {
             removed.unwrap_or_else(|| self.replace_broken_block_state(position, flags, committed));
         drop(loot);
         if let Some(stack) = creative_beehive_drop {
-            self.drop_creative_hive(position, stack);
+            self.drop_creative_hive(position, stack, cause);
         }
         if release {
             let spawn_tool = tool.as_ref().unwrap_or(ItemStack::EMPTY);
@@ -6713,9 +6722,14 @@ impl World {
         Some((loot, storage.gate.interact()))
     }
 
-    fn drop_creative_hive(self: &Arc<Self>, position: &BlockPos, stack: ItemStack) {
+    fn drop_creative_hive(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        stack: ItemStack,
+        player: Option<&Arc<Player>>,
+    ) {
         // The stack already owns the outgoing hive's components.
-        for item in crate::block::fire_block_drop_event(self, position, vec![stack]) {
+        for item in crate::block::finish_creative_hive_drop(self, position, player, stack) {
             self.spawn_item_at(position.to_f64(), item);
         }
     }
@@ -6747,6 +6761,10 @@ impl World {
     /// still `pending` removal, which stops the break; a moved player still loses the block,
     /// or it could be mined again.
     // TODO: vanilla removes the block before `playerDestroy` drops its loot.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "forwards one break's state to the loot helpers"
+    )]
     fn drop_break_loot(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -6755,6 +6773,7 @@ impl World {
         rolled: Option<Vec<ItemStack>>,
         pending: Option<BlockStateId>,
         outgoing: Option<&dyn BlockEntity>,
+        player: Option<&Arc<Player>>,
     ) -> bool {
         let items = rolled.unwrap_or_else(|| crate::block::roll_loot(self, broken_block, params));
         if broken_block == &Block::DECORATED_POT && outgoing.is_some() {
@@ -6766,11 +6785,20 @@ impl World {
                 params.tool.as_ref(),
                 items,
                 outgoing,
+                player,
             ) {
                 self.drop_stack(position, stack);
             }
         } else {
-            crate::block::drop_rolled_loot(self, broken_block, position, true, params, items);
+            crate::block::drop_rolled_loot(
+                self,
+                broken_block,
+                position,
+                true,
+                params,
+                items,
+                player,
+            );
         }
         pending.is_none_or(|state| self.get_block_state_id(position) == state)
     }
@@ -7036,7 +7064,15 @@ impl World {
         };
 
         if let Some(items) = items {
-            crate::block::drop_rolled_loot(self, broken_block, position, true, &params, items);
+            crate::block::drop_rolled_loot(
+                self,
+                broken_block,
+                position,
+                true,
+                &params,
+                items,
+                None,
+            );
         }
 
         let (broken_state_id, new_state_id) =
