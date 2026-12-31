@@ -283,10 +283,10 @@ impl BedrockClient {
         let chunk_data = pack.data[start..end].to_vec();
 
         self.enqueue_client_packet(&BResourcePackChunkData {
-            pack_id: packet.pack_id,
-            chunk_index: packet.chunk_index,
-            data_offset: offset,
-            data: chunk_data,
+            resource_name: packet.pack_id,
+            chunk_id: packet.chunk_index,
+            byte_offset: offset,
+            chunk_data,
         })
         .await;
     }
