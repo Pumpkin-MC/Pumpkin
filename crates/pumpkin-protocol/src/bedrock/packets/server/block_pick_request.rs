@@ -6,6 +6,8 @@ use pumpkin_util::math::position::BlockPos;
 use crate::serial::PacketRead;
 
 /// Sent by the client when picking a targeted block (middle-click / pick block action).
+///
+/// <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/block-pick-request-packet/>
 #[derive(Debug, PacketRead)]
 #[packet(34)]
 pub struct SBlockPickRequest {
