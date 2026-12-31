@@ -19,6 +19,11 @@ pub struct BDisconnect {
     pub messages: DisconnectMessages,
 }
 
+/// Anonymous of the `Messages` field of `DisconnectPacket`
+///
+/// anyOf<DisconnectPacketMessages, null>
+///
+/// Part of: <https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/disconnect-packet/>
 #[derive(Debug, PartialEq, Eq, PacketRead, PacketWrite)]
 #[repr(u32)]
 #[serial(varint)]
