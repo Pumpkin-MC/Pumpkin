@@ -6930,7 +6930,7 @@ impl Player {
             client.try_enqueue_client_packet(&BRespawn {
                 position: self.bedrock_pos().to_f32_lossy(),
                 state,
-                player_runtime_id: self.entity_id() as u64,
+                player_runtime_id: (self.entity_id() as u64).into(),
             });
         }
     }
