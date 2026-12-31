@@ -58,8 +58,8 @@ mod tests {
     use pumpkin_data::dimension::Dimension;
     use pumpkin_protocol::{
         bedrock::{
-            packets::bidi::BText,
-            types::{AuthorAndMessageType, TextPacketBody},
+            packets::bidi::{BText, TextPacketBody},
+            types::TextPacketTypeAuthorAndMessage,
         },
         codec::var_uint::VarUInt,
         packet::Packet,
@@ -149,12 +149,12 @@ mod tests {
         assert_eq!(
             received.body,
             TextPacketBody::AuthorAndMessage {
-                r#type: AuthorAndMessageType::Chat,
+                r#type: TextPacketTypeAuthorAndMessage::Chat,
                 player_name: "Sender".into(),
                 message: message.into(),
             }
         );
-        assert!(received.xuid.is_empty());
+        assert!(received.senders_xuid.is_empty());
 
         let tracked_before = viewer
             .signature_cache
