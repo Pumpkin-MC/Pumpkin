@@ -31,7 +31,7 @@ impl CBlockActorData {
 mod tests {
     use std::io::Cursor;
 
-    use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperBedrock};
+    use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperBedrockNetwork};
 
     use super::*;
     use crate::{Packet, serial::PacketWrite};
@@ -53,7 +53,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(&encoded[..4], &[2, 128, 1, 3]);
-        let mut reader = NbtReadHelperBedrock::new(Cursor::new(&encoded[4..]));
+        let mut reader = NbtReadHelperBedrockNetwork::new(Cursor::new(&encoded[4..]));
         let parsed = Nbt::read(&mut reader).unwrap();
         assert_eq!(parsed.get_string("id"), Some("Bed"));
         assert_eq!(parsed.get_byte("color"), Some(11));

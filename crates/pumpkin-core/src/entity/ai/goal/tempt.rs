@@ -251,13 +251,12 @@ impl Goal for TemptGoal {
             .living_entity
             .get_attribute_value(&Attributes::TEMPT_RANGE);
         let tempted = running
-            || !mob_entity
+            || mob_entity
                 .living_entity
                 .entity
                 .world
                 .load()
-                .get_nearby_players(mob_entity.living_entity.entity.pos.load(), range)
-                .is_empty();
+                .has_nearby_player(mob_entity.living_entity.entity.pos.load(), range);
         Some(GoalReach {
             players: range,
             speed: if tempted { self.speed } else { 0.0 },

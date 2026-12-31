@@ -132,12 +132,8 @@ fn wanted_structures(searched: &ResourceOrTag) -> Option<Vec<StructureKeys>> {
             .flatten()
             .map(|key| vec![key]),
         ResourceOrTag::Tag(id) => {
-            tag::get_tag_values(RegistryKey::WorldgenStructure, &id.to_string()).map(|names| {
-                names
-                    .iter()
-                    .filter_map(|name| StructureKeys::from_name(name))
-                    .collect()
-            })
+            tag::get_tag_values(RegistryKey::WorldgenStructure, &id.to_string())
+                .map(|names| names.iter().filter_map(StructureKeys::from_name).collect())
         }
     }
 }
@@ -203,7 +199,7 @@ impl CommandExecutor for LocateStructureExecutor {
         // `minecraft:nether_complexes`. Mirrors the `placementScans` map in
         // vanilla's `ChunkGenerator.findNearestMapStructure`.
         let world = context.source.world();
-        let world_gen = world.level.world_gen.load_full();
+        let world_gen = world.level.world_gen();
 
         let mut scans: Vec<(usize, Vec<StructureKeys>)> = Vec::new();
         for key in wanted {
@@ -296,9 +292,9 @@ impl CommandExecutor for LocateBiomeExecutor {
                 .collect(),
             ResourceOrTag::Tag(id) => {
                 tag::get_tag_values(RegistryKey::WorldgenBiome, &id.to_string())
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|name| Biome::from_name(name))
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(Biome::from_name)
                     .map(|biome| biome.id)
                     .collect()
             }
@@ -314,7 +310,7 @@ impl CommandExecutor for LocateBiomeExecutor {
 
         let origin = BlockPos::floored_v(context.source.position);
         let world = context.source.world().clone();
-        let world_gen = world.level.world_gen.load_full();
+        let world_gen = world.level.world_gen();
 
         let found = find_closest_biome_3d(
             &world_gen,
@@ -356,11 +352,11 @@ impl CommandExecutor for LocatePoiExecutor {
             ResourceOrTag::Resource(id) => std::iter::once(id.to_string()).collect(),
             ResourceOrTag::Tag(id) => {
                 tag::get_tag_values(RegistryKey::PointOfInterestType, &id.to_string())
-                    .into_iter()
-                    .flatten()
+                    .unwrap_or_default()
+                    .iter()
                     .map(|name| {
                         if name.contains(':') {
-                            (*name).to_string()
+                            name.to_string()
                         } else {
                             format!("minecraft:{name}")
                         }

@@ -1,5 +1,6 @@
 use pumpkin_data::BlockState;
 use pumpkin_data::block_properties::HorizontalFacing;
+use pumpkin_data::loaded_tags::HolderSet;
 use pumpkin_util::math::int_provider::IntProvider;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::random::{RandomGenerator, RandomImpl};
@@ -15,7 +16,7 @@ pub struct UpwardsBranchingTrunkPlacer {
     pub extra_branch_steps: IntProvider,
     pub place_branch_per_log_probability: f32,
     pub extra_branch_length: IntProvider,
-    pub can_grow_through: &'static [u16],
+    pub can_grow_through: HolderSet,
 }
 
 impl UpwardsBranchingTrunkPlacer {
@@ -140,9 +141,7 @@ impl UpwardsBranchingTrunkPlacer {
     ) -> bool {
         let block = GenerationCache::get_block_state(chunk, &pos.0);
         if TreeFeature::can_replace(block.to_state(), block.to_block_id())
-            || self
-                .can_grow_through
-                .contains(&block.to_block_id().as_u16())
+            || self.can_grow_through.contains(block.to_block_id().as_u16())
         {
             chunk.set_block_state(&pos.0, trunk_state);
             return true;

@@ -385,6 +385,10 @@ impl CustomSound for ZombieVillagerEntity {
 impl Mob for ZombieVillagerEntity {
     crate::zombie_mob_hooks!(mob_entity);
 
+    fn has_audited_tick(&self) -> bool {
+        !self.is_converting() && self.mob_entity.can_audit_tick(self)
+    }
+
     fn wants_to_pick_up(
         &self,
         stack: &ItemStack,

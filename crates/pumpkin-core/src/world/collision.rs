@@ -389,12 +389,8 @@ impl World {
 
     /// A living, non-spectator player is within `range` of `pos`; a negative range matches any.
     pub fn has_nearby_alive_player(&self, pos: Vector3<f64>, range: f64) -> bool {
-        self.players.load().iter().any(|player| {
-            !player.is_spectator()
-                && player.get_entity().is_alive()
-                && (range < 0.0
-                    || player.get_entity().pos.load().squared_distance_to_vec(&pos) < range * range)
-        })
+        self.entity_index
+            .has_nearby_alive_player(&self.players.load(), pos, range)
     }
 
     pub(crate) fn loaded_and_entity_can_stand_on_face(

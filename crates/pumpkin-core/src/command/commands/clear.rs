@@ -63,8 +63,14 @@ fn clear_player(target: &Player, item: &ItemPredicate, max: i32) -> i32 {
             .entity_equipment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for slot in entity_equipment_lock.equipment.values_mut() {
-            test_and_clear(&mut count, &mut max, item, slot, &mut is_done);
+        let slots: Vec<_> = entity_equipment_lock.equipment.keys().cloned().collect();
+        for slot in slots {
+            let mut stack = entity_equipment_lock.get(&slot);
+            let before_count = stack.item_count;
+            test_and_clear(&mut count, &mut max, item, &mut stack, &mut is_done);
+            if stack.item_count != before_count {
+                entity_equipment_lock.put(&slot, stack);
+            }
             if is_done {
                 break;
             }

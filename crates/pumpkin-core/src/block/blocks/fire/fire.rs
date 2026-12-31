@@ -1,5 +1,4 @@
 use pumpkin_data::BlockStateId;
-use pumpkin_data::block_properties::HorizontalAxis;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::environment_attribute::EnvironmentAttribute;
 use pumpkin_data::fluid::Fluid;
@@ -19,7 +18,6 @@ use crate::block::{
     OnScheduledTickArgs, PlacedArgs,
 };
 use crate::world::World;
-use crate::world::portal::nether::NetherPortal;
 
 type FireProperties = pumpkin_data::block_properties::FireLikeProperties;
 
@@ -171,13 +169,7 @@ impl BlockBehaviour for FireBlock {
             return;
         }
 
-        let dimension = &args.world.dimension;
-        // First lets check if we are in OverWorld or Nether, its not possible to place an Nether portal in other dimensions in Vanilla
-        if (dimension == &Dimension::OVERWORLD || dimension == &Dimension::THE_NETHER)
-            && let Some(portal) =
-                NetherPortal::get_new_portal(args.world, args.position, HorizontalAxis::X)
-        {
-            portal.create(args.world);
+        if FireBlockBase::try_light_portal(&args) {
             return;
         }
 

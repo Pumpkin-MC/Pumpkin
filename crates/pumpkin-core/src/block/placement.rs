@@ -17,7 +17,8 @@ use pumpkin_world::world::BlockFlags;
 
 use crate::block::blocks::command::CommandBlock;
 use crate::block::entities::{
-    block_entity_from_nbt, command_block::CommandBlockEntity, mob_spawner::MobSpawnerBlockEntity,
+    block_entity_from_nbt, command_block::CommandBlockEntity, hanging_sign::HangingSignBlockEntity,
+    mob_spawner::MobSpawnerBlockEntity, sign::SignBlockEntity,
     trial_spawner::TrialSpawnerBlockEntity,
 };
 use crate::block::registry::BlockRegistry;
@@ -64,31 +65,23 @@ fn non_living_type_blocks_building(entity_type: &EntityType) -> bool {
     entity_type == &EntityType::END_CRYSTAL
         || entity_type == &EntityType::FALLING_BLOCK
         || entity_type == &EntityType::TNT
-        || entity_type.has_tag(&tag::EntityType::C_MINECARTS)
+        || entity_type.has_built_in_tag(&tag::EntityType::C_MINECARTS)
         || entity_type.boat.is_some()
 }
 
 fn has_blocking_entity_in_box(world: &World, placed_box: &BoundingBox) -> bool {
-    let players = world.players.load();
-    if players.iter().any(|player| {
-        entity_blocks_block_placement(player.as_ref())
-            && player
-                .get_entity()
-                .bounding_box
-                .load()
-                .intersects(placed_box)
-    }) {
+    if world
+        .entity_index
+        .query_players(&world.players.load(), *placed_box)
+        .any(|player| entity_blocks_block_placement(player.as_ref()))
+    {
         return true;
     }
 
-    world.entities.load().iter().any(|entity| {
-        entity_blocks_block_placement(entity.as_ref())
-            && entity
-                .get_entity()
-                .bounding_box
-                .load()
-                .intersects(placed_box)
-    })
+    world
+        .entity_index
+        .query(&world.entities, *placed_box)
+        .any(|entity| entity_blocks_block_placement(entity.as_ref()))
 }
 
 impl BlockRegistry {
@@ -355,13 +348,14 @@ impl BlockRegistry {
                     .get_string("id")
                     .is_none_or(|id| id.strip_prefix("minecraft:").unwrap_or(id) == expected_id);
                 if id_matches
-                    && ((!matches!(
+                    && (!matches!(
                         existing_be.resource_location(),
                         CommandBlockEntity::ID
+                            | SignBlockEntity::ID
+                            | HangingSignBlockEntity::ID
                             | MobSpawnerBlockEntity::ID
                             | TrialSpawnerBlockEntity::ID
-                    ) && !placed_block.has_tag(&tag::Block::MINECRAFT_ALL_SIGNS))
-                        || player.can_use_game_master_blocks())
+                    ) || player.can_use_game_master_blocks())
                 {
                     let mut nbt = NbtCompound::new();
                     existing_be.write_internal(&mut nbt);

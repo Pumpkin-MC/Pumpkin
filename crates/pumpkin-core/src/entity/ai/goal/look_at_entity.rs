@@ -5,7 +5,6 @@ use crate::entity::ai::target_match::{SearchArea, TargetMatch};
 use crate::entity::ai::target_predicate::TargetPredicate;
 use crate::entity::mob::Mob;
 use crate::entity::predicate::EntityPredicate;
-use pumpkin_data::data_component_impl::MobVisibilityImpl;
 use pumpkin_data::entity::EntityType;
 use rand::RngExt;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -147,15 +146,29 @@ impl LookAtEntityGoal {
 impl Goal for LookAtEntityGoal {
     fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
         let range = f64::from(self.range);
-        let looks_at_players = self.target_match.is_player();
+        let looks_at_players = self.target_match.matches(&EntityType::PLAYER);
+        if looks_at_players && (range <= 0.0 || range.is_nan()) {
+            return None;
+        }
+        let players = if looks_at_players {
+            crate::entity::ai::target_predicate::max_player_distance(range)
+        } else {
+            0.0
+        };
+        let entities = if self.target_match.is_player() {
+            0.0
+        } else {
+            range.max(0.0)
+        };
+        let block_reads = if self.target_predicate.respects_visibility {
+            entities.max(players)
+        } else {
+            0.0
+        };
         Some(GoalReach {
-            entities: if looks_at_players { 0.0 } else { range },
-            // The player search is unbounded, only the visibility-scaled range limits it.
-            players: if looks_at_players {
-                range * f64::from(MobVisibilityImpl::MAX_VISIBILITY)
-            } else {
-                0.0
-            },
+            entities,
+            players,
+            block_reads,
             links: self
                 .target
                 .as_ref()
@@ -191,8 +204,13 @@ impl Goal for LookAtEntityGoal {
 
         let entity = &mob_entity.living_entity.entity;
         let world = entity.world.load();
-        // Players anywhere, other mobs within 3 blocks of height; the conditions carry the range.
-        let area = SearchArea::from_eyes(entity, self.range.into(), 3.0).players_anywhere();
+        // Players within visibility-scaled range, other mobs within 3 blocks of height.
+        let area = SearchArea::from_eyes(entity, self.range.into(), 3.0);
+        let area = if self.range > 0.0 {
+            area.players_within(entity.pos.load(), f64::from(self.range))
+        } else {
+            area.players_anywhere()
+        };
 
         // The conditions filter the candidates instead of being applied to the nearest one.
         let predicate = &self.target_predicate;
@@ -268,6 +286,54 @@ mod tests {
     use crate::entity::Entity;
     use crate::entity::ai::test_support::world;
     use crate::entity::passive::cow::CowEntity;
+
+    #[tokio::test]
+    async fn mixed_search_covers_visibility_increased_after_planning()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::{java_sound_recipient, server};
+        use pumpkin_data::{
+            data_component_impl::{EquipmentSlot, IDSet, MobVisibilityImpl},
+            dimension::Dimension,
+            item::Item,
+            item_stack::ItemStack,
+        };
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "Viewer")?;
+        player.get_entity().set_pos(Vector3::new(40.5, 64.0, 0.5));
+        let cow = CowEntity::new(Entity::new(
+            world,
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        let mob: Arc<dyn Mob> = cow.clone();
+        let mut goal =
+            LookAtEntityGoal::matching(Arc::downgrade(&mob), TargetMatch::Any, 16.0, 1.0, false);
+        goal.target_predicate.respects_visibility = false;
+        assert!(!goal.can_start(cow.as_ref()));
+        let mut helmet = ItemStack::new(1, &Item::IRON_HELMET);
+        helmet.set_data_component(MobVisibilityImpl {
+            targeting_entity_types: IDSet::IDs(vec![&EntityType::COW].into()),
+            visibility: 3.0,
+        });
+        // While an island tick planned without high visibility is running, a mid-tick
+        // equip cannot escape that tick's planned player reach.
+        let cap = crate::entity::ai::target_predicate::ParallelVisibilityCapGuard::enter();
+        player
+            .living_entity
+            .entity_equipment
+            .lock()
+            .map_err(|_| "equipment")?
+            .put(&EquipmentSlot::HEAD, helmet);
+        assert!(!goal.can_start(cow.as_ref()));
+        drop(cap);
+        // Subsequent planning expands reach to cover the amplified visibility, and targeting succeeds.
+        let reach = goal.tick_reach(cow.as_ref(), false).ok_or("reach")?;
+        assert!(reach.players >= 40.0 && reach.entities >= 16.0);
+        assert!(goal.can_start(cow.as_ref()));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_target_set_through_the_slot_is_looked_at_and_cleared_again()

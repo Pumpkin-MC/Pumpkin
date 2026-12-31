@@ -86,23 +86,24 @@ impl NbtTag {
         Ok(())
     }
 
-    /// Gets the element type of [`NbtTag::List`] the provided `Vec`
-    /// represents. If any elements in the `Vec` are found to be of
-    /// different types, this returns [`COMPOUND_ID`].
-    #[must_use]
-    fn get_list_element_type_id(list: &[Self]) -> u8 {
+    fn get_list_element_type_id(list: &[Self], wrap: bool) -> serializer::Result<u8> {
         let mut element_id = END_ID;
-
         for tag in list {
             let id = tag.get_type_id();
+            if !wrap && id == END_ID {
+                return Err(Error::InvalidListTag(id));
+            }
             if element_id == END_ID {
                 element_id = id;
             } else if element_id != id {
-                return COMPOUND_ID;
+                return if wrap {
+                    Ok(COMPOUND_ID)
+                } else {
+                    Err(Error::InvalidListTag(id))
+                };
             }
         }
-
-        element_id
+        Ok(element_id)
     }
 
     /// Tries to unwrap (flatten) a wrapped `NbtTag`. If there is a wrapped tag, it is returned.
@@ -185,15 +186,18 @@ impl NbtTag {
                     return Err(Error::LargeLength(len));
                 }
 
-                let list_element_id = Self::get_list_element_type_id(&list);
+                let wrap = w.uses_list_wrappers();
+                let list_element_id = Self::get_list_element_type_id(&list, wrap)?;
 
                 w.write_u8(list_element_id)?;
                 w.write_i32(len as i32)?;
                 for nbt_tag in list {
-                    // Since tags in the same list tag must have the same type,
-                    // we need to handle those of different tag types by
-                    // wrapping them in `NbtCompound`s if needed.
-                    Self::wrap_tag_if_needed(list_element_id, nbt_tag).serialize_data(w)?;
+                    let tag = if wrap {
+                        Self::wrap_tag_if_needed(list_element_id, nbt_tag)
+                    } else {
+                        nbt_tag
+                    };
+                    tag.serialize_data(w)?;
                 }
             }
             Self::Compound(compound) => {
@@ -405,8 +409,11 @@ impl NbtTag {
                     if tag.get_type_id() != tag_type_id {
                         return Err(Error::InvalidListTag(tag.get_type_id()));
                     }
-                    // Try unwrapping the tag.
-                    list.push(Self::flatten(tag));
+                    list.push(if reader.uses_list_wrappers() {
+                        Self::flatten(tag)
+                    } else {
+                        tag
+                    });
                 }
                 Ok(Self::List(list))
             }
