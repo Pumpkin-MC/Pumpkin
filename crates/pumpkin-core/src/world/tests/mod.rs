@@ -496,22 +496,48 @@ async fn tab_list_cleanup_keeps_a_reconnected_players_entry()
     Ok(())
 }
 
+async fn bedrock_traveller(
+    server: &TestServer,
+    world: &Arc<super::World>,
+) -> Result<
+    (
+        Arc<crate::net::bedrock::BedrockClient>,
+        Arc<crate::entity::player::Player>,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    use crate::{
+        entity::player::Player,
+        net::{ClientPlatform, GameProfile, PlayerConfig, bedrock::nethernet::test_client},
+    };
+
+    let client = test_client(server).await?;
+    let player = Arc::new(Player::new(
+        Arc::new(ClientPlatform::Bedrock(client.clone())),
+        GameProfile {
+            id: Uuid::new_v4(),
+            name: "Traveller".into(),
+            properties: arc_swap::ArcSwap::default(),
+            profile_actions: None,
+        },
+        PlayerConfig::default(),
+        world,
+        pumpkin_util::GameMode::Survival,
+    ));
+    client.set_player(player.clone());
+    assert!(server.admit_player(world, &player));
+    Ok((client, player))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_changes_dimension_only_when_it_differs() -> Result<(), Box<dyn std::error::Error>>
 {
-    use crate::{
-        entity::player::Player,
-        net::{
-            ClientPlatform, GameProfile, PlayerConfig,
-            bedrock::nethernet::{test_client, test_packets},
-        },
-    };
+    use crate::net::bedrock::nethernet::test_packets;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_protocol::{
         bedrock::client::CChangeDimension, codec::var_uint::VarUInt, packet::Packet,
         serial::PacketRead,
     };
-    use pumpkin_util::GameMode;
     use pumpkin_world::chunk::ChunkData;
 
     let server = TestServer::new();
@@ -523,20 +549,7 @@ async fn bedrock_changes_dimension_only_when_it_differs() -> Result<(), Box<dyn 
             server.try_create_world_with_seed("pit".into(), Dimension::THE_NETHER, None)?,
         )
     };
-    let client = test_client(&server).await?;
-    let player = Arc::new(Player::new(
-        Arc::new(ClientPlatform::Bedrock(client.clone())),
-        GameProfile {
-            id: Uuid::new_v4(),
-            name: "Traveller".into(),
-            properties: arc_swap::ArcSwap::default(),
-            profile_actions: None,
-        },
-        PlayerConfig::default(),
-        &source,
-        GameMode::Survival,
-    ));
-    assert!(server.admit_player(&source, &player));
+    let (client, player) = bedrock_traveller(&server, &source).await?;
 
     let pos = BlockPos::new(2, 64, 2);
     for (destination, changes) in [(overworld, 0), (nether, 1)] {
@@ -558,6 +571,83 @@ async fn bedrock_changes_dimension_only_when_it_differs() -> Result<(), Box<dyn 
             })
             .count();
         assert_eq!(sent, changes, "to {}", destination.dimension.minecraft_name);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_teleport_to_the_same_dimension_follows_its_arrival_chunks()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::net::bedrock::{level_chunk::CLevelChunk, nethernet::test_packets};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_protocol::{
+        bedrock::client::CMovePlayer,
+        codec::{var_int::VarInt, var_uint::VarUInt},
+        packet::Packet,
+        serial::PacketRead,
+    };
+    use pumpkin_world::chunk::ChunkData;
+    use std::{collections::HashSet, sync::atomic::Ordering, time::Duration};
+
+    let server = TestServer::new();
+    let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let arena = {
+        let _runtime = server.runtime.enter();
+        server.try_create_world_with_seed("arena".into(), Dimension::OVERWORLD, None)?
+    };
+    let (client, player) = bedrock_traveller(&server, &source).await?;
+    client.client_cache_supported.store(true, Ordering::Relaxed);
+
+    test_packets(&client).await;
+    player
+        .teleport_world(arena.clone(), BlockPos::new(2, 64, 2).to_f64(), None, None)
+        .await;
+    // Out of view of the first destination, whose chunks never load.
+    player.request_teleport(BlockPos::new(1602, 64, 2).to_f64(), 0.0, 0.0);
+    let mut packets = test_packets(&client).await;
+    let is_teleport = |packet: &bytes::Bytes| {
+        VarUInt::read(&mut packet.as_ref()).is_ok_and(|id| id.0 as i32 == CMovePlayer::PACKET_ID)
+    };
+    assert!(!packets.iter().any(is_teleport));
+
+    for x in 99..=101 {
+        for z in -1..=1 {
+            arena
+                .level
+                .loaded_chunks
+                .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+        }
+    }
+    // Fewer ticks than the limit, which would release the teleport without chunks.
+    for _ in 0..40 {
+        player.tick(&server);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        packets.extend(test_packets(&client).await);
+        if packets.iter().any(is_teleport) {
+            break;
+        }
+    }
+    let teleport = packets
+        .iter()
+        .position(is_teleport)
+        .ok_or("the teleport was never sent")?;
+    let mut arrived = HashSet::new();
+    for packet in &packets[..teleport] {
+        let mut payload = packet.as_ref();
+        if VarUInt::read(&mut payload)?.0 as i32 != CLevelChunk::PACKET_ID {
+            continue;
+        }
+        let chunk = (VarInt::read(&mut payload)?.0, VarInt::read(&mut payload)?.0);
+        VarInt::read(&mut payload)?;
+        VarUInt::read(&mut payload)?;
+        let _sub_chunk_limit = bool::read(&mut payload)?;
+        assert!(!bool::read(&mut payload)?, "chunk {chunk:?} is only hashes");
+        arrived.insert(chunk);
+    }
+    for x in 99..=101 {
+        for z in -1..=1 {
+            assert!(arrived.contains(&(x, z)), "chunk {x} {z} came too late");
+        }
     }
     Ok(())
 }
