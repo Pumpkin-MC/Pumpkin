@@ -1,6 +1,7 @@
 use std::io::{Error, ErrorKind, Read, Write};
 use std::num::NonZero;
 
+use pumpkin_data::bedrock_recipe as generated;
 use pumpkin_data::item::{BedrockItem, JavaToBedrockItemMapping};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_macros::TryFromRepr;
@@ -81,6 +82,22 @@ impl PacketRead for NetworkItemDescriptor {
             destroy_blocks,
             shield_blocking_tick,
         })
+    }
+}
+
+impl From<&generated::NetworkItemDescriptor> for NetworkItemDescriptor {
+    fn from(value: &generated::NetworkItemDescriptor) -> Self {
+        Self {
+            id: value.id,
+            stack_size: value.stack_size,
+            aux_value: value.aux_value,
+            block_runtime_id: value.block_runtime_id,
+            // TODO: fix once NbtInit is in place
+            nbt_data: Nbt::default(),
+            place_on_blocks: Vec::new(),
+            destroy_blocks: Vec::new(),
+            shield_blocking_tick: 0,
+        }
     }
 }
 

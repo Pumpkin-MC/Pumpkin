@@ -2889,10 +2889,7 @@ impl World {
             client.send_game_packet(data).await;
         }
 
-        let crafting_data = pumpkin_protocol::bedrock::packets::client::CCraftingData {
-            recipes: crate::net::bedrock::recipe::crafting_data(&server.recipe_manager),
-            clean_recipes: true,
-        };
+        let crafting_data = crate::net::bedrock::recipe::crafting_data(&server.recipe_manager);
         if let Ok(data) = client.serialize_packet(&crafting_data) {
             client.send_game_packet(data).await;
         }

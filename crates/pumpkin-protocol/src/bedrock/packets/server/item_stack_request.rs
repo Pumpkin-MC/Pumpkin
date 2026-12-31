@@ -21,8 +21,7 @@ mod tests {
         bedrock::{
             network_item::{ContainerName, FullContainerName},
             types::{
-                ItemDescriptorData, ItemStackRequestAction, ItemStackRequestSlotInfo,
-                StackRequestItem,
+                ItemDescriptor, ItemStackRequestAction, ItemStackRequestSlotInfo, StackRequestItem,
             },
         },
         codec::{var_int::VarInt, var_uint::VarUInt},
@@ -53,14 +52,14 @@ mod tests {
         VarUInt(1).write(&mut encoded).unwrap();
         1u8.write(&mut encoded).unwrap();
         "minecraft:stone".to_string().write(&mut encoded).unwrap();
-        VarInt(-1).write(&mut encoded).unwrap();
+        VarInt(32767).write(&mut encoded).unwrap();
         2i16.write(&mut encoded).unwrap();
         VarUInt(3).write(&mut encoded).unwrap();
         VarUInt(2).write(&mut encoded).unwrap();
         encoded.extend_from_slice(&[0xaa, 0xbb]);
 
         let item = StackRequestItem::read(&mut encoded.as_slice()).unwrap();
-        let ItemDescriptorData::ItemName {
+        let ItemDescriptor::ItemName {
             full_name,
             aux_value,
             ..
@@ -69,7 +68,7 @@ mod tests {
             panic!("expected an item name descriptor");
         };
         assert_eq!(full_name, "minecraft:stone");
-        assert_eq!(aux_value, -1);
+        assert_eq!(aux_value, 32767);
         assert_eq!(item.count, 2);
         assert_eq!(item.block_runtime_id, 3);
         assert_eq!(item.extra_data, [0xaa, 0xbb]);

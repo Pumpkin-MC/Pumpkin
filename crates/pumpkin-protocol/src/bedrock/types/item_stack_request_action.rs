@@ -1,6 +1,6 @@
 use crate::{
     bedrock::types::{
-        ItemStackRequestSlotInfo, RecipeIngredientData, StackRequestItem,
+        ItemStackRequestSlotInfo, RecipeIngredient, StackRequestItem,
         legacy_set_item_slot::MAX_COLLECTION_LENGTH,
     },
     serial::PacketRead,
@@ -77,7 +77,7 @@ pub enum ItemStackRequestAction {
         recipe_id: u32,
         repetitions: u8,
         #[serial(max_items = MAX_COLLECTION_LENGTH)]
-        ingredients: Vec<RecipeIngredientData>,
+        ingredients: Vec<RecipeIngredient>,
     } = 11,
     CraftCreative {
         action_type: u8,

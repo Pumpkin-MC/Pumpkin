@@ -1,44 +1,11 @@
-use crate::serial::PacketRead;
+use crate::{bedrock::types::ItemDescriptor, serial::PacketRead};
 
 #[derive(Debug, PacketRead)]
 pub struct StackRequestItem {
-    pub descriptor: ItemDescriptorData,
+    pub descriptor: ItemDescriptor,
     pub count: u16,
     #[serial(varint)]
     pub block_runtime_id: u32,
     #[serial(max_items = 1_048_576)]
     pub extra_data: Vec<u8>,
-}
-
-#[derive(Debug, PacketRead)]
-#[repr(u32)]
-#[serial(varint)]
-pub enum ItemDescriptorData {
-    Empty {
-        descriptor_type: u8,
-    } = 0,
-    ItemName {
-        descriptor_type: u8,
-        #[serial(min_length = 1)]
-        full_name: String,
-        #[serial(varint)]
-        aux_value: i32,
-    } = 1,
-    Molang {
-        descriptor_type: u8,
-        #[serial(min_length = 1)]
-        tag_expression: String,
-        molang_version: i16,
-    } = 2,
-    ItemTag {
-        descriptor_type: u8,
-        #[serial(min_length = 1)]
-        item_tag: String,
-    } = 3,
-}
-
-#[derive(Debug, PacketRead)]
-pub struct RecipeIngredientData {
-    pub descriptor: ItemDescriptorData,
-    pub stack_size: u16,
 }
