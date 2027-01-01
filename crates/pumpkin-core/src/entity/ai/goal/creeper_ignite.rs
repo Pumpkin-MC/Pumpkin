@@ -25,6 +25,36 @@ impl CreeperIgniteGoal {
 }
 
 impl Goal for CreeperIgniteGoal {
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<super::GoalReach> {
+        if running {
+            return None;
+        }
+        let mut links = Vec::new();
+        let mob_pos = mob.get_entity().pos.load();
+        if let Some(target) = self.target.as_ref().and_then(Weak::upgrade) {
+            links.push(target.get_entity().entity_id);
+        }
+        let mob_entity = mob.get_mob_entity();
+        if let Some(target) = mob_entity.get_target() {
+            let target_entity = target.get_entity();
+            // Bail to conservative whenever the creeper could start priming this tick
+            // (`can_start` checks `< 9.0`; 25.0 leaves margin for one tick of motion).
+            if mob_pos.squared_distance_to_vec(&target_entity.pos.load()) <= 25.0 {
+                return None;
+            }
+            let id = target_entity.entity_id;
+            if !links.contains(&id) {
+                links.push(id);
+            }
+        }
+        // Vertical downward cliff scans (`allowed_fall_damage = health - 1.0`) are already
+        // covered because `entity_islands::finish` expands `block_reads` vertically to `(-inf, +inf)`.
+        Some(super::GoalReach {
+            links,
+            ..super::GoalReach::default()
+        })
+    }
+
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         let Some(creeper) = self.creeper.upgrade() else {
             return false;
