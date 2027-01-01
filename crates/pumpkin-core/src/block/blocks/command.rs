@@ -50,7 +50,7 @@ impl CommandBlock {
             .swap(condition_met, Ordering::AcqRel)
             != condition_met
         {
-            command_block.dirty.store(true, Ordering::Relaxed);
+            command_block.changes.mark_unsaved();
         }
         condition_met
     }
@@ -90,7 +90,7 @@ impl CommandBlock {
         }
 
         command_block.powered.store(powered, Ordering::Relaxed);
-        command_block.dirty.store(true, Ordering::Relaxed);
+        command_block.changes.mark_unsaved();
         if !powered
             || command_block.auto.load(Ordering::Relaxed)
             || block.id == Block::CHAIN_COMMAND_BLOCK.id
@@ -111,7 +111,7 @@ impl CommandBlock {
         if entity.last_execution.load(Ordering::Relaxed) == now {
             return false;
         }
-        entity.dirty.store(true, Ordering::Relaxed);
+        entity.changes.mark_unsaved();
         if command.eq_ignore_ascii_case("Searge") {
             entity.set_last_output(Some(TextComponent::text("#itzlipofutzli")));
             entity.success_count.store(1, Ordering::Relaxed);

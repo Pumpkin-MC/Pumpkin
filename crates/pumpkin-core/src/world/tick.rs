@@ -416,6 +416,17 @@ impl Drop for EntityTickScope {
     }
 }
 
+fn has_player_passenger(base: &crate::entity::Entity) -> bool {
+    let passengers = base
+        .passengers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    passengers.iter().any(|passenger| {
+        passenger.get_player().is_some() || has_player_passenger(passenger.get_entity())
+    })
+}
+
 /// Work that still needs access to players or entities after the clock and weather advance.
 enum EnvironmentUpdate {
     Complete,
@@ -600,6 +611,8 @@ impl World {
         let player_count = players.len();
 
         let t_players = std::time::Instant::now();
+        let encode_budget = time.map_or(std::time::Duration::from_millis(12), |t| t.interval / 4);
+        self.encoded_chunk_cache.begin_tick_budget(encode_budget);
         self.tick_players(server, &players).await?;
         self.encoded_chunk_cache.clear();
         let player_elapsed = t_players.elapsed();
@@ -618,6 +631,7 @@ impl World {
         self.finish_world_tick().await?;
         self.maintain_regions().await?;
         let total_elapsed = start.elapsed();
+
         if total_elapsed.as_millis() > 50 {
             debug!(
                 "Slow Tick [{}ms]: Packets: {:?} | Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Block Entities({}): {:?}",
@@ -1168,8 +1182,7 @@ impl World {
             .await?;
         } else {
             let players = players.to_vec();
-            let serial_for_plugins = server.plugin_manager.has_loaded_plugins()
-                || !server.plugin_manager.handlers.load().is_empty();
+            let serial_for_plugins = plugins_observe_world_tick(&server.plugin_manager);
             if serial_for_plugins {
                 self.run_player_batches(players.clone(), move |_, player| {
                     player.tick(&ticking_server);
@@ -1189,7 +1202,17 @@ impl World {
                 return Ok(());
             }
             self.run_all_regions(move |world| {
-                if players.len() <= 1 {
+                // Hold the registration read barrier across the synchronous parallel phase
+                // so a plugin cannot dynamically register a blocking gameplay handler mid-tick.
+                let phase_guard = ticking_server.plugin_manager.read_handler_registry();
+                if plugins_observe_world_tick(&ticking_server.plugin_manager) {
+                    drop(phase_guard);
+                    for player in &players {
+                        if Arc::ptr_eq(&player.world(), &world) {
+                            player.tick(&ticking_server);
+                        }
+                    }
+                } else if players.len() <= 1 {
                     for player in &players {
                         if Arc::ptr_eq(&player.world(), &world) {
                             player.tick(&ticking_server);
@@ -1459,6 +1482,7 @@ impl World {
                             player.tick(&ticking_server);
                         }
                     }
+                    drop(phase_guard);
                 }
                 if push_entities {
                     for player in &players {
@@ -1700,7 +1724,6 @@ impl World {
         server: &Arc<Server>,
         context: Option<super::EntityTurn<'_>>,
     ) -> Result<(), pumpkin_scheduler::SchedulerError> {
-        let audited = plan.islands.is_some();
         let entity = plan.entity(index);
         let base = entity.get_entity();
         if base.is_removed() || base.world.load().uuid != self.uuid {
@@ -1722,15 +1745,11 @@ impl World {
                 }
                 return Ok(());
             }
-            if !audited
-                && base.get_vehicle().is_some_and(|vehicle| {
-                    let ticks_passengers = vehicle.get_player().is_none() || vehicle.is_passenger();
-                    let vehicle = vehicle.get_entity();
-                    ticks_passengers
-                        && !vehicle.is_removed()
-                        && vehicle.has_passenger(base.entity_id)
-                })
-            {
+            if base.get_vehicle().is_some_and(|vehicle| {
+                let ticks_passengers = vehicle.get_player().is_none() || vehicle.is_passenger();
+                let vehicle = vehicle.get_entity();
+                ticks_passengers && !vehicle.is_removed() && vehicle.has_passenger(base.entity_id)
+            }) {
                 return Ok(());
             }
             #[cfg(debug_assertions)]
@@ -1740,7 +1759,7 @@ impl World {
                 entity_islands::enter(islands, base.entity_id);
             }
             tick_entity(entity.as_ref(), server);
-            if !audited && !base.is_removed() && base.has_passengers() {
+            if !base.is_removed() && base.has_passengers() {
                 let ticking = plan.ticking.get_or_init(|| {
                     plan.tickable
                         .iter()
@@ -1781,18 +1800,6 @@ impl World {
             self.discard_peaceful_tick(entity.as_ref());
         }
         order::set_entity_order(None);
-        if plan.islands.is_some() {
-            for (index, _) in &plan.tickable {
-                let entity = &plan.entities[*index];
-                if !entity.get_entity().is_removed()
-                    && entity.get_entity().world.load().uuid == self.uuid
-                    && !entity.is_passenger()
-                    && entity.get_entity().has_passengers()
-                {
-                    crate::entity::ride_tick_riders(entity.as_ref());
-                }
-            }
-        }
         plan.order_spawns(self, |_| true);
     }
 
@@ -1822,7 +1829,6 @@ impl World {
                         && base.entity_type == &EntityType::COMMAND_BLOCK_MINECART)
                     || (info.difficulty == Difficulty::Peaceful
                         && despawns_in_peaceful(entity.as_ref()))
-                    || base.has_vehicle()
             })
         };
         let regional = server.advanced_config.world.region_tick_scheduler;
@@ -1850,7 +1856,21 @@ impl World {
                         .get_mob()
                         .is_some_and(|mob| mob.requires_serial_tick(&server.plugin_manager))
                 });
-        let ordered = needs_ordered_entity_ticks || ordered_callbacks;
+        // A tickable vehicle carrying a player can cross a mob's hard despawn radius
+        // mid-tick; keep entity turns ordered (non-regional globally, regional within
+        // each region) so `MobEntity::check_despawn` observes vanilla's live player
+        // position. Short-circuit via each player's lock-free `has_vehicle()` flag.
+        let has_mounted_player = !needs_ordered_entity_ticks
+            && !ordered_callbacks
+            && self
+                .players
+                .load()
+                .iter()
+                .any(|p| p.get_entity().has_vehicle())
+            && tickable
+                .iter()
+                .any(|(i, _)| has_player_passenger(entities_to_tick[*i].get_entity()));
+        let ordered = needs_ordered_entity_ticks || ordered_callbacks || has_mounted_player;
         let planned_high_visibility =
             pumpkin_inventory::entity_equipment::has_high_mob_visibility_equipped();
         let islands = if !regional && !ordered {
@@ -2046,7 +2066,7 @@ impl World {
     fn tick_block_entities_in<'a>(
         self: &Arc<Self>,
         active: &TickingChunks,
-        chunks: impl IntoIterator<Item = &'a Vector2<i32>> + Clone,
+        chunks: impl Iterator<Item = &'a Vector2<i32>> + Clone,
     ) -> usize {
         let mut live = Vec::new();
         for chunk in chunks.clone() {
@@ -2069,18 +2089,9 @@ impl World {
         let count = live.len();
         if count != 0 {
             self.apply_block_entity_ticks(&live);
-            live.clear();
         }
         // A hopper can change a chest that has no ticker of its own.
-        for chunk in chunks {
-            if self.level.is_chunk_loaded(chunk)
-                && let Some(entries) = self.block_entities.get(chunk)
-                && active.area.contains(chunk)
-            {
-                live.extend(entries.values().cloned());
-            }
-        }
-        self.flush_block_entities(live);
+        self.flush_block_entities_in(chunks.filter(|&&pos| active.contains(pos)));
         count
     }
 
@@ -2099,7 +2110,7 @@ impl World {
             move |world, batch| {
                 let current = world.level.loaded_active_chunks(&active.area);
                 if Arc::ptr_eq(&loaded, &current) {
-                    return world.tick_block_entities_in(&active, &batch);
+                    return world.tick_block_entities_in(&active, batch.iter());
                 }
                 // A neighbour can load while this batch waits. Include it
                 // only if its cell belongs to this batch, even after a split.
@@ -2167,10 +2178,19 @@ impl World {
             } else {
                 world.apply_block_entity_ticks(&block_entities);
             }
-            world.flush_block_entities(Self::active_block_entities(
-                &world.block_entities,
-                &active_chunks,
-            ));
+            // As in active_block_entities, visit the smaller set on a whole-world turn.
+            if world.block_entities.len() < active_chunks.area.len() {
+                world.flush_changed_block_entities(|queues| {
+                    queues.drain_matching(|pos| active_chunks.contains(pos))
+                });
+            } else {
+                world.flush_block_entities_in(
+                    active_chunks
+                        .area
+                        .iter()
+                        .filter(|&&pos| active_chunks.includes(pos)),
+                );
+            }
         })
         .await?;
         if self.level.chunk_save_hook.load().is_none() {
@@ -2178,6 +2198,58 @@ impl World {
         }
         Ok(block_entity_count)
     }
+}
+
+/// Returns `true` when any registered event handler could fire synchronously during
+/// `World::tick_players` or `World::apply_weather_and_spawning`.
+///
+/// Uses an allowlist of events that only fire outside those tick phases (server tick
+/// boundaries, lifecycle, login/join/leave, chat, commands, pings) so newly added gameplay
+/// events fail safe and preserve serial ordering / live weather reads automatically.
+pub(super) fn plugins_observe_world_tick(plugins: &crate::plugin::PluginManager) -> bool {
+    use crate::plugin::{
+        Payload,
+        player::{
+            player_chat::PlayerChatEvent, player_command_send::PlayerCommandSendEvent,
+            player_join::PlayerJoinEvent, player_leave::PlayerLeaveEvent,
+            player_login::PlayerLoginEvent,
+        },
+        server::{
+            list_ping::ServerListPingEvent, plugin_disable::PluginDisableEvent,
+            plugin_enable::PluginEnableEvent, server_broadcast::ServerBroadcastEvent,
+            server_command::ServerCommandEvent, server_load::ServerLoadEvent,
+            server_tick_end::ServerTickEndEvent, server_tick_start::ServerTickStartEvent,
+            service_register::ServiceRegisterEvent, service_unregister::ServiceUnregisterEvent,
+            tab_complete::TabCompleteEvent,
+        },
+        world::world_load::{WorldLoadEvent, WorldUnloadEvent},
+    };
+
+    let handlers = plugins.handlers.load();
+    handlers.iter().any(|(&event_name, list)| {
+        !list.is_empty()
+            && ![
+                ServerTickStartEvent::get_name_static(),
+                ServerTickEndEvent::get_name_static(),
+                ServerLoadEvent::get_name_static(),
+                ServerBroadcastEvent::get_name_static(),
+                ServerCommandEvent::get_name_static(),
+                ServerListPingEvent::get_name_static(),
+                PluginEnableEvent::get_name_static(),
+                PluginDisableEvent::get_name_static(),
+                ServiceRegisterEvent::get_name_static(),
+                ServiceUnregisterEvent::get_name_static(),
+                TabCompleteEvent::get_name_static(),
+                PlayerJoinEvent::get_name_static(),
+                PlayerLeaveEvent::get_name_static(),
+                PlayerLoginEvent::get_name_static(),
+                PlayerChatEvent::get_name_static(),
+                PlayerCommandSendEvent::get_name_static(),
+                WorldLoadEvent::get_name_static(),
+                WorldUnloadEvent::get_name_static(),
+            ]
+            .contains(&event_name)
+    })
 }
 
 #[cfg(test)]
@@ -2227,6 +2299,81 @@ mod tests {
             .await?;
         assert!(tracked().is_empty());
         server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_region_flushes_only_its_own_block_entity_changes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
+        use pumpkin_data::{Block, item::Item, item_stack::ItemStack};
+        use pumpkin_inventory::Inventory;
+        use pumpkin_util::math::position::BlockPos;
+        use pumpkin_world::world::BlockFlags;
+
+        for regional in [false, true] {
+            let folder = tempfile::tempdir()?;
+            let server = test_support::server_with(&folder, |config| {
+                config.world.region_tick_scheduler = regional;
+            })
+            .await?;
+            let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+            let chunks = [Vector2::new(0, 0), Vector2::new(1, 0), Vector2::new(100, 0)];
+            for pos in chunks {
+                world
+                    .level
+                    .insert_loaded_chunk(pos, ChunkData::empty_sync(pos.x, pos.y));
+            }
+            if regional {
+                world.level.maintain_regions_for(chunks).await?;
+                assert!(world.regions().has_multiple_regions());
+            }
+            let chests = chunks.map(|chunk| {
+                let pos = BlockPos::new(chunk.x * 16 + 3, 64, 3);
+                // Reads the chest to its north.
+                let comparator = pos.add(0, 0, 1);
+                let flags = BlockFlags::UPDATE_KNOWN_SHAPE | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK;
+                for (pos, block) in [
+                    (pos, &Block::CHEST),
+                    (comparator.down(), &Block::STONE),
+                    (comparator, &Block::COMPARATOR),
+                ] {
+                    world.set_block_state(&pos, block.default_state.id, flags);
+                }
+                let chest = Arc::new(ChestBlockEntity::new(pos));
+                world.add_block_entity(chest.clone());
+                chest
+            });
+            world.flush_block_entities();
+            let flushed = || {
+                chests.each_ref().map(|chest| {
+                    let comparator = chest.position.add(0, 0, 1);
+                    let updated = world.is_block_tick_scheduled(&comparator, &Block::COMPARATOR);
+                    assert_eq!(updated, !chest.is_comparator_dirty());
+                    assert_eq!(updated, !chest.is_dirty());
+                    updated
+                })
+            };
+            for chest in &chests {
+                chest.set_stack(0, ItemStack::new(5, &Item::DIAMOND));
+            }
+            assert_eq!(flushed(), [false, false, false]);
+
+            // The first two chunks share a cell. Only the first is active, even when a
+            // moving piston brings the second chunk into the batch.
+            let active = [chunks[0], chunks[2]].into_iter().collect();
+            if regional {
+                world.tick_block_entities_in(&active, chunks[..2].iter());
+                assert_eq!(flushed(), [true, false, false]);
+            }
+            world.tick_block_entities(&server, active).await?;
+            assert_eq!(flushed(), [true, false, true]);
+            world
+                .tick_block_entities(&server, chunks.into_iter().collect())
+                .await?;
+            assert_eq!(flushed(), [true, true, true]);
+            server.shutdown().await;
+        }
         Ok(())
     }
 

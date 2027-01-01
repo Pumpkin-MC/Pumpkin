@@ -6,8 +6,7 @@ use pumpkin_data::BlockDirection;
 use pumpkin_data::translation;
 use pumpkin_protocol::bedrock::client::CMovePlayer;
 use pumpkin_protocol::java::client::play::{
-    CEntityPositionSync, CHeadRot, CPlayerPosition, CSetCamera, CUpdateEntityPos,
-    CUpdateEntityPosRot, CUpdateEntityRot,
+    CEntityPositionSync, CHeadRot, CPlayerPosition, CSetCamera,
 };
 use pumpkin_protocol::java::server::play::SPlayerInput;
 use pumpkin_util::GameMode;
@@ -62,7 +61,7 @@ impl Player {
         )
     }
 
-    fn packed_rot(degrees: f32) -> u8 {
+    pub(super) fn packed_rot(degrees: f32) -> u8 {
         (degrees * 256.0 / 360.0).rem_euclid(256.0) as u8
     }
 
@@ -499,12 +498,13 @@ impl Player {
         let entity = self.get_entity();
         let world = entity.world.load_full();
         let entity_id = entity.entity_id;
-        let yaw = Self::packed_rot(entity.yaw.load());
-        let pitch = Self::packed_rot(entity.pitch.load());
-        let head = Self::packed_rot(entity.head_yaw.load());
         let delta = pos - last_pos;
 
         if pos_changed && delta.length_squared() >= 64.0 {
+            let head = Self::packed_rot(entity.head_yaw.load());
+            if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity_id) {
+                tracked.sync_sent_player_transform(entity);
+            }
             world.send_to_tracking_players_editioned(
                 entity,
                 &CEntityPositionSync::new(
@@ -523,58 +523,16 @@ impl Player {
                 entity,
                 &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
             );
-            if rot_changed {
+            if rot_changed || head != entity.last_sent_head_yaw.load(Ordering::Relaxed) {
                 world.send_to_tracking_players(entity, &CHeadRot::new(entity_id.into(), head));
             }
             return;
         }
 
-        let Some(tracked) = world.entity_tracker.get_tracked_entity(entity_id) else {
-            return;
-        };
-        let head = rot_changed.then(|| CHeadRot::new(entity_id.into(), head));
-        if pos_changed && rot_changed {
-            tracked.send_player_move(
-                &world,
-                &CUpdateEntityPosRot::new(
-                    entity_id.into(),
-                    packed_delta(last_pos, pos),
-                    yaw,
-                    pitch,
-                    on_ground,
-                ),
-                head.as_ref(),
-            );
-        } else if pos_changed {
-            tracked.send_player_move(
-                &world,
-                &CUpdateEntityPos::new(entity_id.into(), packed_delta(last_pos, pos), on_ground),
-                None,
-            );
-        } else if rot_changed {
-            tracked.send_player_move(
-                &world,
-                &CUpdateEntityRot::new(entity_id.into(), yaw, pitch, on_ground),
-                head.as_ref(),
-            );
-        } else {
-            return;
-        }
-        if tracked.has_bedrock_watchers() {
-            tracked.send_to_tracking_players_bedrock(
-                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
-                &world,
-            );
+        if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity_id) {
+            tracked.mark_player_move_dirty();
         }
     }
-}
-
-fn packed_delta(last_pos: Vector3<f64>, pos: Vector3<f64>) -> Vector3<i16> {
-    Vector3::new(
-        pos.x.mul_add(4096.0, -(last_pos.x * 4096.0)) as i16,
-        pos.y.mul_add(4096.0, -(last_pos.y * 4096.0)) as i16,
-        pos.z.mul_add(4096.0, -(last_pos.z * 4096.0)) as i16,
-    )
 }
 
 fn dismount_if_riding(entity: &crate::entity::Entity) {

@@ -17,7 +17,7 @@ use pumpkin_util::random::RandomImpl;
 use pumpkin_world::world::BlockFlags;
 
 use self::data::{VaultConfig, VaultData};
-use super::{BlockEntity, trial_spawner::PlayerDetector};
+use super::{BlockEntity, BlockEntityChanges, trial_spawner::PlayerDetector};
 use crate::block::UseWithItemArgs;
 use crate::block::blocks::redstone::dispenser::DispenserBlock;
 use crate::plugin::api::events::block::{BlockDispenseLootEvent, VaultDisplayItemEvent};
@@ -36,6 +36,7 @@ pub struct VaultBlockEntity {
     pub position: BlockPos,
     config: VaultConfig,
     data: Mutex<VaultData>,
+    changes: BlockEntityChanges,
 }
 
 impl BlockEntity for VaultBlockEntity {
@@ -75,16 +76,8 @@ impl BlockEntity for VaultBlockEntity {
         }
     }
 
-    fn is_dirty(&self) -> bool {
-        self.data().server_dirty
-    }
-
-    fn is_comparator_dirty(&self) -> bool {
-        self.is_dirty()
-    }
-
-    fn clear_dirty(&self) {
-        self.data().server_dirty = false;
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self {
@@ -92,6 +85,7 @@ impl BlockEntity for VaultBlockEntity {
             position,
             config: VaultConfig::from_nbt(nbt),
             data: Mutex::new(VaultData::from_nbt(nbt)),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -120,11 +114,18 @@ impl VaultBlockEntity {
             position,
             config: VaultConfig::default(),
             data: Mutex::new(VaultData::default()),
+            changes: BlockEntityChanges::new(),
         }
     }
 
     fn data(&self) -> MutexGuard<'_, VaultData> {
         self.data.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_display_item(&self, item: ItemStack) {
+        if self.data().set_display_item(item) {
+            self.changes.mark_changed();
+        }
     }
 
     fn is_current(&self, world: &World) -> bool {
@@ -245,6 +246,7 @@ impl VaultBlockEntity {
             data.items_to_eject = event.items;
             data.pause_until(now.wrapping_add(UNLOCKING_DELAY_TICKS));
             data.add_to_rewarded_players(player.gameprofile.id);
+            self.changes.mark_changed();
         }) {
             return;
         }
@@ -253,6 +255,8 @@ impl VaultBlockEntity {
 
     fn tick_and_get_next(&self, world: &Arc<World>, state: VaultState, now: i64) -> VaultState {
         let mut data = self.data();
+        // Every branch pauses. A save waits for the data lock, so it can't miss the new time.
+        self.changes.mark_changed();
         match state {
             VaultState::Unlocking => {
                 data.pause_until(now.wrapping_add(DELAY_BEFORE_FIRST_EJECTION_TICKS));
@@ -302,7 +306,7 @@ impl VaultBlockEntity {
         {
             data.connected_players = players;
             data.shared_dirty = true;
-            data.server_dirty = true;
+            self.changes.mark_changed();
         }
     }
 
@@ -346,7 +350,7 @@ impl VaultBlockEntity {
         }
         match next {
             VaultState::Inactive => {
-                self.data().set_display_item(ItemStack::EMPTY.clone());
+                self.set_display_item(ItemStack::EMPTY.clone());
                 world.sync_world_event(
                     WorldEvent::AnimationVaultDeactivate,
                     self.position,
@@ -383,7 +387,7 @@ impl VaultBlockEntity {
             .unwrap_or(ItemStack::EMPTY)
             .clone();
         if self.should_display(world, &next) {
-            self.data().set_display_item(next);
+            self.set_display_item(next);
         }
     }
 
@@ -424,7 +428,7 @@ impl VaultBlockEntity {
             }
         }
         if self.should_display(world, &item) {
-            self.data().set_display_item(item);
+            self.set_display_item(item);
         }
     }
 
@@ -451,17 +455,18 @@ impl VaultBlockEntity {
 }
 
 impl VaultData {
-    fn set_display_item(&mut self, item: ItemStack) {
-        if !self.display_item.are_equal(&item) {
+    /// Returns whether the item changed.
+    fn set_display_item(&mut self, item: ItemStack) -> bool {
+        let changed = !self.display_item.are_equal(&item);
+        if changed {
             self.display_item = item;
             self.shared_dirty = true;
-            self.server_dirty = true;
         }
+        changed
     }
 
     const fn pause_until(&mut self, time: i64) {
         self.state_updating_resumes_at = time;
-        self.server_dirty = true;
     }
 
     fn ejection_progress(&self) -> f32 {
@@ -479,6 +484,48 @@ mod tests {
     use super::*;
     use crate::test_support::TestWorld;
     use pumpkin_world::chunk::ChunkData;
+
+    #[tokio::test]
+    async fn vault_changes_are_saved_by_the_flush() -> Result<(), &'static str> {
+        let world = TestWorld::new();
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(&pos, Block::VAULT.default_state.id, BlockFlags::NOTIFY_ALL);
+        world.flush_block_entities();
+        let entity = world.get_block_entity(&pos).ok_or("missing vault")?;
+        let vault = entity
+            .as_any()
+            .downcast_ref::<VaultBlockEntity>()
+            .ok_or("wrong entity")?;
+        assert!(!vault.is_dirty() && !vault.is_comparator_dirty());
+
+        vault.tick_and_get_next(&world, VaultState::Unlocking, 100);
+        assert!(vault.is_dirty() && vault.is_comparator_dirty());
+        world.flush_block_entities();
+        assert!(!vault.is_dirty() && !vault.is_comparator_dirty());
+        let resumes_at = world
+            .level
+            .read_chunk_sync(&pos.chunk_position(), |chunk| {
+                chunk
+                    .pending_block_entities
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&pos)?
+                    .get_compound("server_data")?
+                    .get_long("state_updating_resumes_at")
+            })
+            .flatten();
+        assert_eq!(resumes_at, Some(100 + DELAY_BEFORE_FIRST_EJECTION_TICKS));
+
+        vault.set_display_item(ItemStack::EMPTY.clone());
+        assert!(!vault.is_dirty(), "an equal display item is no change");
+        vault.set_display_item(ItemStack::new(1, &pumpkin_data::item::Item::DIAMOND));
+        assert!(vault.is_dirty() && vault.is_comparator_dirty());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn stale_vault_unlock_cannot_commit() -> Result<(), &'static str> {

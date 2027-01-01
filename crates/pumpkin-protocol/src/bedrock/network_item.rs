@@ -3,7 +3,7 @@ use std::num::NonZero;
 
 use pumpkin_data::item::{BedrockItem, JavaToBedrockItemMapping};
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperBedrock};
+use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperBedrockNetwork};
 
 use crate::{
     codec::{var_int::VarInt, var_uint::VarUInt},
@@ -121,7 +121,9 @@ impl NetworkItemDescriptor {
         } else {
             (-1i16).write(&mut buf)?;
             (1i8).write(&mut buf)?;
-            self.nbt_data.clone().write_to_writer_bedrock(&mut buf)?;
+            self.nbt_data
+                .clone()
+                .write_to_writer_bedrock_network(&mut buf)?;
         }
         write_user_data_strings(&mut buf, &self.place_on_blocks)?;
         write_user_data_strings(&mut buf, &self.destroy_blocks)?;
@@ -651,7 +653,7 @@ fn read_user_data(
     let nbt_version = i16::read(&mut cursor)?;
     let nbt_data = if nbt_version == -1 {
         let _version = i8::read(&mut cursor)?;
-        let mut nbt_reader = NbtReadHelperBedrock::new(&mut cursor);
+        let mut nbt_reader = NbtReadHelperBedrockNetwork::new(&mut cursor);
         Nbt::read(&mut nbt_reader)
             .map_err(|error| Error::new(std::io::ErrorKind::InvalidData, error))?
     } else {

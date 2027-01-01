@@ -61,7 +61,7 @@ use pumpkin_protocol::{
 use pumpkin_util::math::vector3::Axis;
 use pumpkin_util::math::{
     boundingbox::{BoundingBox, EntityDimensions},
-    get_section_cord, pack_degrees,
+    get_section_cord,
     position::BlockPos,
     vector2::Vector2,
     vector3::Vector3,
@@ -1805,7 +1805,11 @@ pub fn position_rider(vehicle: &dyn EntityBase, passenger: &dyn EntityBase) {
             let (own, own_scale) = attachments_of(passenger);
             attachment_point(own.vehicle, own_scale, passenger_entity.yaw.load())
         });
-    passenger_entity.set_pos(vehicle_entity.pos.load() + seat - offset);
+    let new_pos = vehicle_entity.pos.load() + seat - offset;
+    passenger_entity.set_pos(new_pos);
+    if passenger.get_player().is_some() {
+        passenger_entity.last_sent_pos.store(new_pos);
+    }
     vehicle.on_rider_positioned(passenger);
 }
 
@@ -4812,25 +4816,16 @@ impl Entity {
         self.world.load().remove_entity(self);
     }
 
-    /// Vanilla `ClientboundAddEntityPacket(entity, serverEntity)`: tracker, not live.
-    /// Players live: tracker skips `send_changes` for them.
+    /// Vanilla `ClientboundAddEntityPacket(entity, serverEntity)`: tracker state, not live,
+    /// so viewers paired mid-tick before `EntityTracker` flushes coalesced movement do not
+    /// apply the pending relative delta on top of the already-updated live position.
     fn spawn_state(&self) -> SpawnState {
-        if self.entity_type == &EntityType::PLAYER {
-            SpawnState {
-                pos: self.pos.load(),
-                velocity: self.velocity.load(),
-                pitch: pack_degrees(self.pitch.load()),
-                yaw: pack_degrees(self.yaw.load()),
-                head_yaw: pack_degrees(self.head_yaw.load()),
-            }
-        } else {
-            SpawnState {
-                pos: self.last_sent_pos.load(),
-                velocity: self.last_sent_velocity.load(),
-                pitch: self.last_sent_pitch.load(Relaxed),
-                yaw: self.last_sent_yaw.load(Relaxed),
-                head_yaw: self.last_sent_head_yaw.load(Relaxed),
-            }
+        SpawnState {
+            pos: self.last_sent_pos.load(),
+            velocity: self.last_sent_velocity.load(),
+            pitch: self.last_sent_pitch.load(Relaxed),
+            yaw: self.last_sent_yaw.load(Relaxed),
+            head_yaw: self.last_sent_head_yaw.load(Relaxed),
         }
     }
 
@@ -7490,6 +7485,38 @@ impl Entity {
 
             // Phase 2: Teleport to safety (unblocks movement)
             if let Some(player) = passenger.get_player() {
+                if let Some(tracked) = world
+                    .entity_tracker
+                    .get_tracked_entity(passenger_entity.entity_id)
+                {
+                    tracked.sync_sent_player_transform(passenger_entity);
+                }
+                let on_ground = passenger_entity.on_ground.load(Relaxed);
+                world.send_to_tracking_players_editioned(
+                    passenger_entity,
+                    &CEntityPositionSync::new(
+                        passenger_entity.entity_id.into(),
+                        dismount_pos,
+                        Vector3::new(0.0, 0.0, 0.0),
+                        passenger_entity.yaw.load(),
+                        passenger_entity.pitch.load(),
+                        passenger_entity.head_yaw.load(),
+                        on_ground,
+                    ),
+                    &player.bedrock_move_packet(
+                        pumpkin_protocol::bedrock::client::CMovePlayer::MODE_TELEPORT,
+                        on_ground,
+                        0,
+                    ),
+                );
+                world.send_to_tracking_players_bedrock(
+                    passenger_entity,
+                    &player.bedrock_move_packet(
+                        pumpkin_protocol::bedrock::client::CMovePlayer::MODE_NORMAL,
+                        on_ground,
+                        0,
+                    ),
+                );
                 if let Some(id) = teleport_id {
                     player.get_entity().set_pos(dismount_pos);
                     // Update awaiting_teleport with the real dismount position, unless a

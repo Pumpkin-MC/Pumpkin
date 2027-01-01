@@ -131,7 +131,6 @@ pub(super) struct VaultData {
     pub(super) total_ejections_needed: i32,
     pub(super) last_insert_fail_timestamp: i64,
     pub(super) inserting: bool,
-    pub(super) server_dirty: bool,
     pub(super) display_item: ItemStack,
     pub(super) connected_players: Vec<Uuid>,
     pub(super) connected_particles_range: f64,
@@ -147,7 +146,6 @@ impl Default for VaultData {
             total_ejections_needed: 0,
             last_insert_fail_timestamp: 0,
             inserting: false,
-            server_dirty: false,
             display_item: ItemStack::EMPTY.clone(),
             connected_players: Vec::new(),
             connected_particles_range: DEFAULT_DEACTIVATION_RANGE,
@@ -164,7 +162,6 @@ impl VaultData {
         if self.rewarded_players.len() > MAX_REWARD_PLAYERS {
             self.rewarded_players.remove(0);
         }
-        self.server_dirty = true;
     }
 
     pub(super) fn from_nbt(nbt: &NbtCompound) -> Self {

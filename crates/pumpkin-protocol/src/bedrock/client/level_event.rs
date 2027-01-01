@@ -46,7 +46,7 @@ pub struct CCreakingHeartTrail {
 
 impl PacketWrite for CCreakingHeartTrail {
     fn write<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
-        use pumpkin_nbt::{NbtCompound, serializer::NbtWriteHelperBedrock};
+        use pumpkin_nbt::{NbtCompound, serializer::NbtWriteHelperBedrockNetwork};
 
         const CREAKING_HEART_TRAIL: VarInt = VarInt(9816);
         CREAKING_HEART_TRAIL.write(writer)?;
@@ -60,7 +60,7 @@ impl PacketWrite for CCreakingHeartTrail {
         data.put_int("CreakingAmount", self.creaking_amount);
         data.put_int("HeartAmount", self.heart_amount);
         // LevelEventGeneric writes the entries directly, without a root tag or name.
-        data.serialize_content(&mut NbtWriteHelperBedrock::new(writer))
+        data.serialize_content(&mut NbtWriteHelperBedrockNetwork::new(writer))
             .map_err(std::io::Error::other)
     }
 }
@@ -71,14 +71,14 @@ pub struct CSonicExplosion(pub Vector3<f32>);
 
 impl PacketWrite for CSonicExplosion {
     fn write<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
-        use pumpkin_nbt::{NbtCompound, serializer::NbtWriteHelperBedrock};
+        use pumpkin_nbt::{NbtCompound, serializer::NbtWriteHelperBedrockNetwork};
         const SONIC_EXPLOSION: VarInt = VarInt(2039);
         SONIC_EXPLOSION.write(writer)?;
         let mut data = NbtCompound::new();
         data.put_float("x", self.0.x);
         data.put_float("y", self.0.y);
         data.put_float("z", self.0.z);
-        data.serialize_content(&mut NbtWriteHelperBedrock::new(writer))
+        data.serialize_content(&mut NbtWriteHelperBedrockNetwork::new(writer))
             .map_err(std::io::Error::other)
     }
 }
@@ -104,14 +104,15 @@ impl CVibrationSignal {
     #[must_use]
     pub fn actor_target(mut payload: &[u8]) -> Option<i64> {
         use crate::serial::PacketRead;
-        use pumpkin_nbt::{NbtCompound, deserializer::NbtReadHelperBedrock};
+        use pumpkin_nbt::{NbtCompound, deserializer::NbtReadHelperBedrockNetwork};
 
         if VarInt::read(&mut payload).ok()? != Self::EVENT_ID {
             return None;
         }
         let mut input = std::io::Cursor::new(payload);
         let data =
-            NbtCompound::deserialize_content(&mut NbtReadHelperBedrock::new(&mut input)).ok()?;
+            NbtCompound::deserialize_content(&mut NbtReadHelperBedrockNetwork::new(&mut input))
+                .ok()?;
         let target = data.get_compound("target")?;
         if target.get_string("type")? != "actor" {
             return None;
@@ -122,7 +123,7 @@ impl CVibrationSignal {
 
 impl PacketWrite for CVibrationSignal {
     fn write<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
-        use pumpkin_nbt::{NbtCompound, serializer::NbtWriteHelperBedrock};
+        use pumpkin_nbt::{NbtCompound, serializer::NbtWriteHelperBedrockNetwork};
 
         Self::EVENT_ID.write(writer)?;
         let mut data = NbtCompound::new();
@@ -151,7 +152,7 @@ impl PacketWrite for CVibrationSignal {
         data.put_compound("target", target);
         data.put_float("speed", 20.0);
         data.put_float("timeToLive", self.travel_ticks as f32 / 20.0);
-        data.serialize_content(&mut NbtWriteHelperBedrock::new(writer))
+        data.serialize_content(&mut NbtWriteHelperBedrockNetwork::new(writer))
             .map_err(std::io::Error::other)
     }
 }
@@ -160,7 +161,7 @@ impl PacketWrite for CVibrationSignal {
 mod tests {
     use super::*;
     use crate::Packet;
-    use pumpkin_nbt::{NbtCompound, deserializer::NbtReadHelperBedrock};
+    use pumpkin_nbt::{NbtCompound, deserializer::NbtReadHelperBedrockNetwork};
     use pumpkin_util::math::position::BlockPos;
 
     #[test]
@@ -176,7 +177,8 @@ mod tests {
         assert_eq!(&bytes[..2], &[0xd6, 0x1f]);
         let mut input = std::io::Cursor::new(&bytes[2..]);
         let data =
-            NbtCompound::deserialize_content(&mut NbtReadHelperBedrock::new(&mut input)).unwrap();
+            NbtCompound::deserialize_content(&mut NbtReadHelperBedrockNetwork::new(&mut input))
+                .unwrap();
         assert_eq!(input.position() as usize, bytes.len() - 2);
         for (name, expected) in [
             ("origin", packet.origin),
@@ -201,7 +203,8 @@ mod tests {
         assert_eq!(&bytes[..2], &[0xee, 0x1f]);
         let mut input = std::io::Cursor::new(&bytes[2..]);
         let data =
-            NbtCompound::deserialize_content(&mut NbtReadHelperBedrock::new(&mut input)).unwrap();
+            NbtCompound::deserialize_content(&mut NbtReadHelperBedrockNetwork::new(&mut input))
+                .unwrap();
         assert_eq!(input.position() as usize, bytes.len() - 2);
         assert_eq!(data.get_float("x"), Some(-1.25));
         assert_eq!(data.get_float("y"), Some(68.5));
@@ -224,7 +227,8 @@ mod tests {
         assert_eq!(&bytes[..2], &[0xd6, 0x1f]);
         let mut input = std::io::Cursor::new(&bytes[2..]);
         let data =
-            NbtCompound::deserialize_content(&mut NbtReadHelperBedrock::new(&mut input)).unwrap();
+            NbtCompound::deserialize_content(&mut NbtReadHelperBedrockNetwork::new(&mut input))
+                .unwrap();
         assert_eq!(input.position() as usize, bytes.len() - 2);
         let target = data.get_compound("target").unwrap();
         assert_eq!(target.get_string("type"), Some("actor"));
@@ -248,8 +252,9 @@ mod tests {
             packet.write(&mut bytes).unwrap();
             assert_eq!(&bytes[..3], &[0xb0, 0x99, 0x01]);
             let mut input = std::io::Cursor::new(&bytes[3..]);
-            let data = NbtCompound::deserialize_content(&mut NbtReadHelperBedrock::new(&mut input))
-                .unwrap();
+            let data =
+                NbtCompound::deserialize_content(&mut NbtReadHelperBedrockNetwork::new(&mut input))
+                    .unwrap();
             assert_eq!(input.position() as usize, bytes.len() - 3);
             assert_eq!(data.get_float("CreakingX"), Some(1.25));
             assert_eq!(data.get_float("CreakingY"), Some(68.5));

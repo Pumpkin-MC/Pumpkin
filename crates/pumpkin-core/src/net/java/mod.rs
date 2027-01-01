@@ -865,6 +865,40 @@ impl JavaClient {
         )
     }
 
+    /// Fast path for unobserved current-version play packets (e.g. player movement + head yaw),
+    /// reserving bytes and locking `tick_packets` once for both packets.
+    pub(crate) fn try_enqueue_unobserved_pair(&self, first: Bytes, second: Option<Bytes>) -> bool {
+        if self.close_token.is_cancelled() {
+            return false;
+        }
+        let total_len = first.len() + second.as_ref().map_or(0, Bytes::len);
+        let Some(reserved) = self.reserve_bytes(total_len) else {
+            return false;
+        };
+        let sent = self.send_ordered_pair(first, second);
+        if !sent {
+            decrement_pending_bytes(&self.pending_bytes, reserved);
+        }
+        sent
+    }
+
+    /// Fast path for a pre-collected batch of small unobserved current-version play packets,
+    /// reserving bytes and locking `tick_packets` once for the entire viewer batch.
+    pub(crate) fn try_enqueue_unobserved_batch(&self, packets: Vec<Bytes>) -> bool {
+        if packets.is_empty() || self.close_token.is_cancelled() {
+            return false;
+        }
+        let total_len: usize = packets.iter().map(Bytes::len).sum();
+        let Some(reserved) = self.reserve_bytes(total_len) else {
+            return false;
+        };
+        let unsent = self.send_ordered_batch(packets, reserved);
+        if unsent > 0 {
+            decrement_pending_bytes(&self.pending_bytes, unsent);
+        }
+        unsent == 0
+    }
+
     /// Queues the start and returns a prerequisite for the rest of the batch.
     pub(super) fn try_enqueue_chunk_batch_start(&self) -> Option<Arc<ChunkBatch>> {
         let data = self.serialize_packet(&CChunkBatchStart).ok()?;

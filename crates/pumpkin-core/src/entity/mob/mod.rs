@@ -1792,17 +1792,34 @@ pub(crate) fn game_event_listener_links(
 impl MobEntity {
     /// Horizontal and vertical motion bounds for an audited mob tick.
     pub fn audited_motion_bounds(&self, mob: &dyn Mob, speed_modifier: f64) -> (f64, f64) {
+        self.audited_motion_bounds_with_input(mob, speed_modifier, 0.0)
+    }
+
+    fn audited_motion_bounds_with_input(
+        &self,
+        mob: &dyn Mob,
+        speed_modifier: f64,
+        min_input: f64,
+    ) -> (f64, f64) {
         let living = &self.living_entity;
         let entity = &living.entity;
-        // `Mob.setSpeed` also sets the forward input to the speed.
+        // `Mob.setSpeed` sets forward input to `speed` while retaining lateral strafe input
+        // (`movement_input.x`, e.g. after `BowAttackGoal` strafing). `movement_input_to_velocity`
+        // scales by the combined input vector length (clamped to 1.0).
         let speed =
             living.get_attribute_value(&Attributes::MOVEMENT_SPEED) * speed_modifier.max(1.0);
+        let retained = living.movement_input.load();
+        let input_mag = speed
+            .max(retained.z.abs())
+            .hypot(retained.x.abs())
+            .max(min_input)
+            .min(1.0);
         let block_friction = LivingEntity::compute_modified_friction(
             *LEAST_SLIPPERINESS,
             living.get_attribute_value(&Attributes::FRICTION_MODIFIER) as f32,
         );
         let acceleration =
-            LivingEntity::friction_influenced_speed(speed, block_friction) * speed.min(1.0);
+            LivingEntity::friction_influenced_speed(speed, block_friction) * input_mag;
         let world = entity.world.load();
         let fluid_push = super::max_fluid_push_speed(world.dimension.fast_lava);
         let velocity = entity.velocity.load();
@@ -1859,6 +1876,7 @@ impl MobEntity {
     }
 
     /// What this mob can touch next tick, if its species and goals are audited.
+    #[expect(clippy::too_many_lines)]
     pub fn audited_reach(&self, mob: &dyn Mob) -> Option<AuditedReach> {
         let living = &self.living_entity;
         let entity = &living.entity;
@@ -1868,7 +1886,12 @@ impl MobEntity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let main_hand = equipment.get(&EquipmentSlot::MAIN_HAND);
+            let head = equipment.get(&EquipmentSlot::HEAD);
             !equipment.get(&EquipmentSlot::FEET).is_empty()
+                || (!head.is_empty()
+                    && head
+                        .get_data_component::<pumpkin_data::data_component_impl::AttributeModifiersImpl>()
+                        .is_some_and(|mods| !mods.attribute_modifiers.is_empty()))
                 || main_hand
                     .get_data_component::<pumpkin_data::data_component_impl::EnchantmentsImpl>()
                     .is_some_and(|ench| !ench.enchantment.is_empty())
@@ -1917,12 +1940,14 @@ impl MobEntity {
                 .navigator
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !navigator.is_done() {
+                // A stopped goal or wall-climber direct route can leave a faster move active.
+                goals.speed = goals.speed.max(navigator.get_speed_modifier());
+            }
             let route = navigator
                 .get_path()
                 .filter(|path| !path.is_done())
                 .and_then(|path| {
-                    // A stopped goal can leave its faster route active.
-                    goals.speed = goals.speed.max(navigator.get_speed_modifier());
                     // Area checked by `shouldRecomputePath`.
                     let end = path.get_end_node()?.pos.0.to_f64();
                     let middle = (end + entity.pos.load()) * 0.5;
@@ -1932,7 +1957,10 @@ impl MobEntity {
             (route, f64::from(navigator.max_path_length(living)))
         };
 
-        let (horizontal, vertical) = self.audited_motion_bounds(mob, goals.speed);
+        let (base_horizontal, base_vertical) =
+            self.audited_motion_bounds_with_input(mob, goals.speed, goals.min_input);
+        let horizontal = base_horizontal + goals.extra_motion.0;
+        let vertical = base_vertical + goals.extra_motion.1;
         let world = entity.world.load();
 
         // Pickup follows movement and can replace the equipment checked above.

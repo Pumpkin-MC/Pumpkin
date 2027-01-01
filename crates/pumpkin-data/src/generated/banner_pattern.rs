@@ -255,7 +255,7 @@ impl BannerPattern {
             Self::TrianglesTop => "block.minecraft.banner.triangles_top",
         }
     }
-    #[doc = "Returns all vanilla banner patterns."]
+    #[doc = "Returns every vanilla banner pattern."]
     #[must_use]
     pub const fn all() -> &'static [Self] {
         &[

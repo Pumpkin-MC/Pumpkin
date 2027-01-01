@@ -148,7 +148,7 @@ impl TrimPattern {
             Self::Wild => "trim_pattern.minecraft.wild",
         }
     }
-    #[doc = "Returns all vanilla trim patterns."]
+    #[doc = "Returns every vanilla trim pattern."]
     #[must_use]
     pub const fn all() -> &'static [Self] {
         &[

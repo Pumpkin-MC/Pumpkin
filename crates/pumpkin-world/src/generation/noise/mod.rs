@@ -40,13 +40,22 @@ pub struct VeinSample {
 
 pub struct ChunkDensities {
     pub density: DensityBuffer,
-    veins: Option<[DensityBuffer; 2]>,
+    veins: Option<(DensityVolume, [DensityBuffer; 2])>,
 }
 
 impl ChunkDensities {
+    #[inline]
     #[must_use]
-    pub fn vein_sample(&self, index: usize) -> Option<VeinSample> {
-        self.veins.as_ref().map(|[toggle, ridged]| VeinSample {
+    pub const fn has_veins(&self) -> bool {
+        self.veins.is_some()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn vein_sample_at(&self, block_x: i32, block_y: i32, block_z: i32) -> Option<VeinSample> {
+        let (vein_volume, [toggle, ridged]) = self.veins.as_ref()?;
+        let index = vein_volume.index_of_block(block_x, block_y, block_z)?;
+        Some(VeinSample {
             toggle: toggle[index],
             ridged: ridged[index],
         })
@@ -190,16 +199,60 @@ impl<'a> ChunkNoiseGenerator<'a> {
         &self.volume
     }
 
+    pub fn aquifer_fast_air_above_y(
+        &mut self,
+        height_estimator: &mut SurfaceHeightEstimateSampler,
+    ) -> i32 {
+        for sampler in &mut self.state_sampler.samplers {
+            if let BlockStateSampler::Aquifer(aquifer) = sampler {
+                return aquifer.fast_air_above_y(height_estimator);
+            }
+        }
+        i32::MAX
+    }
+
     pub fn sample_density(&mut self) -> ChunkDensities {
         let mut density = DensityBuffer::acquire(&self.volume);
         self.router.final_density_volume(&mut density, &self.volume);
-        let veins = self.ore_veins.then(|| {
-            let mut toggle = DensityBuffer::acquire(&self.volume);
-            self.router.vein_toggle_volume(&mut toggle, &self.volume);
-            let mut ridged = DensityBuffer::acquire(&self.volume);
-            self.router.vein_ridged_volume(&mut ridged, &self.volume);
-            [toggle, ridged]
-        });
+
+        let veins = if self.ore_veins {
+            let vein_volume = if self.volume.step_block_x == 1
+                && self.volume.step_block_y == 1
+                && self.volume.step_block_z == 1
+            {
+                let chunk_min_y = self.volume.min_block_y;
+                let chunk_max_y_excl = chunk_min_y + self.volume.size_y as i32;
+                let vein_min_y = ore_sampler::vein_type::MIN_Y.max(chunk_min_y);
+                let vein_max_y_excl = (ore_sampler::vein_type::MAX_Y + 1).min(chunk_max_y_excl);
+                let vein_height = (vein_max_y_excl - vein_min_y).max(0) as usize;
+                (vein_height > 0).then(|| {
+                    DensityVolume::with_block_step(
+                        self.volume.size_x,
+                        vein_height,
+                        self.volume.size_z,
+                        self.volume.min_block_x,
+                        vein_min_y,
+                        self.volume.min_block_z,
+                    )
+                })
+            } else {
+                Some(self.volume)
+            };
+
+            vein_volume.and_then(|vein_volume| {
+                let mut toggle = DensityBuffer::acquire(&vein_volume);
+                self.router.vein_toggle_volume(&mut toggle, &vein_volume);
+                // `OreVeinSampler` requires `toggle.abs() + mapped_diff >= 0.4` with
+                // `mapped_diff <= 0.0`, so skip `vein_ridged` when no block can qualify.
+                toggle.iter().any(|&v| v.abs() >= 0.4).then(|| {
+                    let mut ridged = DensityBuffer::acquire(&vein_volume);
+                    self.router.vein_ridged_volume(&mut ridged, &vein_volume);
+                    (vein_volume, [toggle, ridged])
+                })
+            })
+        } else {
+            None
+        };
         ChunkDensities { density, veins }
     }
 

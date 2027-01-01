@@ -77,7 +77,7 @@ impl ChatType {
             Self::TeamMsgCommandOutgoing => "chat.type.team.sent",
         }
     }
-    #[doc = "Returns all vanilla chat types."]
+    #[doc = "Returns every vanilla chat type."]
     #[must_use]
     pub const fn all() -> &'static [Self] {
         &[

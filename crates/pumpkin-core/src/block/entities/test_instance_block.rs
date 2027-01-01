@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::block::entities::BlockEntityChanges;
 use std::sync::{Arc, Mutex};
 
 use pumpkin_data::packet::CURRENT_MC_VERSION;
@@ -330,7 +330,7 @@ pub struct TestInstanceBlockBlockEntity {
     pub position: BlockPos,
     pub data: Mutex<Option<NbtCompound>>,
     pub errors: Mutex<Option<Vec<NbtTag>>>,
-    pub dirty: AtomicBool,
+    pub changes: BlockEntityChanges,
 }
 
 impl BlockEntity for TestInstanceBlockBlockEntity {
@@ -352,7 +352,7 @@ impl BlockEntity for TestInstanceBlockBlockEntity {
             position,
             data: Mutex::new(data),
             errors: Mutex::new(errors),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -386,12 +386,8 @@ impl BlockEntity for TestInstanceBlockBlockEntity {
         Some(nbt)
     }
 
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -408,12 +404,12 @@ impl TestInstanceBlockBlockEntity {
             position,
             data: Mutex::new(None),
             errors: Mutex::new(None),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
     pub fn mark_dirty(&self) {
-        self.dirty.store(true, Ordering::Release);
+        self.changes.mark_unsaved();
     }
 
     #[must_use]

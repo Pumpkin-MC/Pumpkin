@@ -1,4 +1,4 @@
-use std::sync::{Arc, PoisonError, atomic::Ordering};
+use std::sync::{Arc, PoisonError};
 
 use pumpkin_data::block_properties::DecoratedPotLikeProperties;
 use pumpkin_data::fluid::Fluid;
@@ -183,7 +183,7 @@ impl BlockBehaviour for DecoratedPotBlock {
             7,
             Particle::DustPlume,
         );
-        pot_entity.dirty.store(true, Ordering::Relaxed);
+        pot_entity.changes.mark_unsaved();
         args.world
             .update_neighbour_for_output_signal(args.position, args.block);
         args.world.emit_game_event_with_context(
