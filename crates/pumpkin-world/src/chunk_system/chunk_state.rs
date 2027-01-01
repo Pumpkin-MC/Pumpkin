@@ -164,17 +164,9 @@ impl StagedChunkEnum {
             // the Biome Step, this should be more efficient
             Self::Biomes => &[Self::Empty],
             Self::StructureStart => &[Self::Biomes],
-            Self::StructureReferences => &[
-                Self::StructureStart,
-                Self::StructureStart,
-                Self::StructureStart,
-                Self::StructureStart,
-                Self::StructureStart,
-                Self::StructureStart,
-                Self::StructureStart,
-                Self::StructureStart,
-                Self::StructureStart,
-            ],
+            // `set_structure_references` computes and caches nearby starts in radius 8
+            // lazily without reading neighbor chunks, so it only depends on this chunk.
+            Self::StructureReferences => &[Self::StructureStart],
             Self::Noise => &[Self::StructureReferences],
             Self::Surface => &[Self::Noise, Self::Biomes],
             Self::Carvers => &[Self::Surface],

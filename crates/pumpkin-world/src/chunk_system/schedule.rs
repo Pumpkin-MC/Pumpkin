@@ -213,10 +213,11 @@ impl GenerationSchedule {
             .spawn(io_write_work(recv_write_io, level.clone()));
 
         let cpus = thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        let gen_threads = (cpus / 2).clamp(2, 16);
         let generation_executor = CpuExecutor::shared(CpuWorkClass::Generation)
             .expect("Failed to start chunk generation workers");
-        let max_in_flight = (gen_threads * 2) as u16;
+        // Match `CpuExecutor`'s idle generation pool (`cpus - 1`) without building a deep
+        // FIFO backlog that would defeat priority ordering and hold extra 3x3 write locks.
+        let max_in_flight = cpus.saturating_sub(1).clamp(2, 32) as u16;
 
         let level_sched = level;
         let lighting_config = level_sched.lighting_config;
@@ -2135,7 +2136,7 @@ impl GenerationSchedule {
                                         .as_ref()
                                         .expect("surface biome dependency is available");
                                     assert!(
-                                        neighborhood.push_chunk(chunk),
+                                        neighborhood.push_chunk_deferred(chunk),
                                         "surface biome dependency has an incomplete palette"
                                     );
                                 }
