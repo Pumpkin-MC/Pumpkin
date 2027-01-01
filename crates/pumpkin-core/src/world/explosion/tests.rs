@@ -337,34 +337,45 @@ async fn cached_ray_march_matches_the_stepwise_march() -> Result<(), Box<dyn std
         let rolls: Vec<f32> = (0..1352).map(|_| (next() % 1000) as f32 / 1000.0).collect();
         let mut cached_rolls = rolls.iter().copied();
         let mut stepwise_rolls = rolls.iter().copied();
-        let chunks = super::ExplosionChunks::around(&world, center, f64::from(power) * 2.0 + 2.0);
-        let cached =
-            explosion.exploded_positions(&world, &chunks, || cached_rolls.next().unwrap_or(0.5));
+        let mut chunks =
+            super::ExplosionChunks::around(&world, center, f64::from(power) * 2.0 + 1.0);
+        let cached = explosion
+            .exploded_positions(&world, &mut chunks, || cached_rolls.next().unwrap_or(0.5));
         let stepwise =
             stepwise_positions(&explosion, &world, || stepwise_rolls.next().unwrap_or(0.5));
         assert!(!stepwise.is_empty());
         assert_eq!(cached, stepwise, "power {power}, rails {rails}");
 
-        // Exposure through the cached chunks sees what a clip through the world sees.
-        for _ in 0..40 {
-            let at = Vector3::new(
-                f64::from(next() % 1400) / 100.0 - 7.0,
-                f64::from(next() % 1400) / 100.0 + 57.0,
-                f64::from(next() % 1400) / 100.0 - 7.0,
-            );
-            let body = crate::entity::Entity::new(
-                world.clone(),
-                at,
-                &pumpkin_data::entity::EntityType::ZOMBIE,
-            );
-            chunks.next_pass();
-            let through_cache = Explosion::calculate_exposure(&center, &body, &chunks);
-            let through_world = Explosion::calculate_exposure(&center, &body, world.as_ref());
-            assert_eq!(
-                through_cache.to_bits(),
-                through_world.to_bits(),
-                "at {at:?}"
-            );
+        // Exposure through cached chunks (oracle + flat DDA) matches direct world clip,
+        // including narrow entities (`ITEM`, width 0.25) whose sample offset extends past `bbox.max`.
+        chunks.ensure_exposure_oracle();
+        for entity_type in [
+            &pumpkin_data::entity::EntityType::ZOMBIE,
+            &pumpkin_data::entity::EntityType::ITEM,
+        ] {
+            for _ in 0..40 {
+                let at = Vector3::new(
+                    f64::from(next() % 1400) / 100.0 - 7.0,
+                    f64::from(next() % 1400) / 100.0 + 57.0,
+                    f64::from(next() % 1400) / 100.0 - 7.0,
+                );
+                let body = crate::entity::Entity::new(world.clone(), at, entity_type);
+                let bbox = body.bounding_box.load();
+                let mut last_exposure = None;
+                let through_oracle = explosion.resolve_entity_exposure(
+                    &bbox,
+                    super::bbox_to_bits(&bbox),
+                    &mut chunks,
+                    &mut last_exposure,
+                );
+                let through_world = Explosion::calculate_exposure(&center, &body, world.as_ref());
+                assert_eq!(
+                    through_oracle.to_bits(),
+                    through_world.to_bits(),
+                    "entity {:?} at {at:?}",
+                    entity_type.id
+                );
+            }
         }
     }
     world.level.shutdown().await;

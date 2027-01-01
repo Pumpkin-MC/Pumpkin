@@ -74,6 +74,9 @@ pub trait ExplosionDamageCalculator: Send + Sync {
 }
 
 /// Default explosion damage calculator implementing vanilla standard explosion rules.
+///
+/// `block_cache::DEFAULT_RAY_COST` and `SourceCostCache` mirror this default resistance
+/// formula when `Explosion::damage_calculator` is `None`; keep them in sync if this changes.
 pub struct DefaultExplosionDamageCalculator;
 
 impl ExplosionDamageCalculator for DefaultExplosionDamageCalculator {}
