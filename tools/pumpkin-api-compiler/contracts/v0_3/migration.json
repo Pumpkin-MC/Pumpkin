@@ -3,7 +3,10 @@
   "rules": {
     "renames": {},
     "defaults": {},
-    "adapters": {},
+    "adapters": {
+      "pumpkin:plugin/event/[method]event.set-area-effect-cloud-apply": "v0_2_set_area_effect_cloud_apply",
+      "pumpkin:plugin/event/[method]event.set-potion-splash": "v0_2_set_potion_splash"
+    },
     "semantics": {},
     "removed": [
       "pumpkin:plugin/world/[method]chunk-buffer.fill-biome",
