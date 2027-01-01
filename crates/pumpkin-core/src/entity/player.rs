@@ -384,7 +384,9 @@ use crate::plugin::player::player_transfer::PlayerTransferEvent;
 use crate::plugin::server::packet::PacketSentEvent;
 use crate::plugin::world::chunk_send::ChunkSend;
 use crate::server::Server;
-use crate::world::{BlockBreakingProgress, World, chunker, region::PlayerChunks};
+use crate::world::{
+    BlockBreakingProgress, World, bedrock_dimension_id, chunker, region::PlayerChunks,
+};
 use bytes::Bytes;
 
 use super::breath::BreathManager;
@@ -870,6 +872,10 @@ pub struct Player {
     /// Whether the client has reported that it has loaded.
     pub client_loaded: AtomicBool,
     pub bedrock_spawned: AtomicBool,
+    /// The dimension a Bedrock client was last told it is in. A respawn does not tell it.
+    pub bedrock_dimension: AtomicI32,
+    /// The tick since which a Bedrock teleport waits for the chunks around its destination.
+    pub bedrock_teleport_held_since: AtomicCell<Option<i32>>,
     /// Whether the player is frozen in place (movement locked for dialogues/cutscenes).
     pub is_movement_locked: AtomicBool,
     /// The amount of time (in ticks) the client has to report having finished loading before being timed out.
@@ -1232,6 +1238,8 @@ impl Player {
             last_attacked_ticks: AtomicU32::new(0),
             client_loaded: AtomicBool::new(initially_loaded),
             bedrock_spawned: AtomicBool::new(false),
+            bedrock_dimension: AtomicI32::new(bedrock_dimension_id(&world.dimension)),
+            bedrock_teleport_held_since: AtomicCell::new(None),
             client_loaded_timeout: AtomicU32::new(if initially_loaded { 0 } else { 60 }),
             chat_spam_tick_count: AtomicU32::new(0),
             // Item usage tracking
@@ -2005,6 +2013,8 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         sender.reset();
+        // Under the lock, or a spawn could end the next hold on the limit of this one.
+        self.bedrock_teleport_held_since.store(None);
         // A Bedrock spawn of the old world may have marked the player loaded meanwhile
         self.set_client_loaded(false);
         self.watched_section.set_index(&new_world.entity_index);
@@ -4026,6 +4036,13 @@ impl Player {
             }
         }
 
+        // The client cannot confirm a held teleport, which is what moves the view otherwise.
+        if self.bedrock_teleport_held_since.load().is_some()
+            && let Some(player) = self.world().get_player_by_id(self.entity_id())
+        {
+            chunker::update_position(&player);
+        }
+
         let world = self.world();
         let player_chunk = self.get_entity().chunk_pos.load();
         let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
@@ -4687,8 +4704,11 @@ impl Player {
         self.client_loaded.store(loaded, Ordering::Relaxed);
     }
 
-    /// Spawns a Bedrock player once five chunks are queued ahead of `PlayerSpawn`.
+    /// Spawns a Bedrock player once five chunks are queued ahead of `PlayerSpawn`. A held
+    /// teleport follows it, so that waits for the chunks around the destination instead.
     fn try_bedrock_spawn(&self) {
+        const MAX_TELEPORT_HOLD_TICKS: i32 = 60;
+
         let ClientPlatform::Bedrock(bedrock_client) = self.client.as_ref() else {
             return;
         };
@@ -4701,7 +4721,16 @@ impl Player {
         let Ok(sender) = self.chunk_sender.try_lock() else {
             return;
         };
-        if sender.ready_chunks_count() <= 4 || self.bedrock_spawned.swap(true, Ordering::Relaxed) {
+        let held_since = self.bedrock_teleport_held_since.load();
+        let ready = held_since.map_or_else(
+            || sender.ready_chunks_count() > 4,
+            |since| {
+                // A cancelled or slow chunk must not hold the player for good.
+                self.tick_counter.load(Ordering::Relaxed) - since >= MAX_TELEPORT_HOLD_TICKS
+                    || self.arrival_chunks_ready(&sender)
+            },
+        );
+        if !ready || self.bedrock_spawned.swap(true, Ordering::Relaxed) {
             return;
         }
         let Ok(data) = bedrock_client.serialize_packet(&CPlayStatus::PlayerSpawn) else {
@@ -4716,11 +4745,23 @@ impl Player {
         }
         // Under the lock, so a world change resetting the sender also undoes this
         self.set_client_loaded(true);
+        self.bedrock_teleport_held_since.store(None);
         drop(sender);
+        if held_since.is_some() {
+            self.send_bedrock_teleport(bedrock_client);
+        }
         self.send_health();
         if self.living_entity.health.load() <= 0.0 {
             self.send_bedrock_respawn_state(RespawnState::SearchingForSpawn);
         }
+    }
+
+    /// Whether the player's chunk and its neighbours are queued to the client.
+    fn arrival_chunks_ready(&self, sender: &crate::net::ChunkSender) -> bool {
+        let center = self.get_entity().chunk_pos.load();
+        (-1..=1).all(|x| {
+            (-1..=1).all(|z| sender.is_chunk_ready(&Vector2::new(center.x + x, center.y + z)))
+        })
     }
 
     pub fn get_attack_cooldown_progress(&self, tps: f64, base_time: f64, attack_speed: f64) -> f64 {
@@ -6367,6 +6408,14 @@ impl Player {
                 return false;
             }
             self.change_world_chunks(&current_world.level, &new_world);
+            // Without a dimension change the client keeps the old world's blocks, and would
+            // fall through or get stuck in them until the new chunks arrive.
+            // Set after the reset, so the old world's chunks cannot release it.
+            let bedrock_dimension = bedrock_dimension_id(&new_world.dimension);
+            let held = self.client.bedrock().is_some()
+                && bedrock_dimension == self.bedrock_dimension.load(Ordering::Relaxed);
+            self.bedrock_teleport_held_since
+                .store(held.then(|| self.tick_counter.load(Ordering::Relaxed)));
             if cause == TeleportCause::EndPortal && current_world.dimension == Dimension::THE_END {
                 self.living_entity.entity.velocity.store(Vector3::default());
             }
@@ -6412,28 +6461,25 @@ impl Player {
                     }
                 }
                 ClientPlatform::Bedrock(bedrock) => {
-                    let bedrock_dimension = if new_world.dimension == Dimension::OVERWORLD {
-                        0
-                    } else if new_world.dimension == Dimension::THE_NETHER {
-                        1
-                    } else if new_world.dimension == Dimension::THE_END {
-                        2
-                    } else {
-                        0
-                    };
-                    let pos_f32 =
-                        Vector3::new(position.x as f32, position.y as f32, position.z as f32);
-                    let change_dim_packet = pumpkin_protocol::bedrock::client::CChangeDimension {
-                        dimension_id: bedrock_dimension.into(),
-                        position: pos_f32,
-                        respawn: false,
-                        loading_screen_id: None,
-                    };
-                    if let Ok(data) = bedrock.serialize_packet(&change_dim_packet) {
-                        if regional {
-                            bedrock.try_enqueue_packet(data);
-                        } else {
-                            bedrock.enqueue_packet(data).await;
+                    // The client freezes the player if told to change to the dimension it is in.
+                    if bedrock_dimension != self.bedrock_dimension.load(Ordering::Relaxed) {
+                        let pos_f32 =
+                            Vector3::new(position.x as f32, position.y as f32, position.z as f32);
+                        let change_dim_packet =
+                            pumpkin_protocol::bedrock::client::CChangeDimension {
+                                dimension_id: bedrock_dimension.into(),
+                                position: pos_f32,
+                                respawn: false,
+                                loading_screen_id: None,
+                            };
+                        if let Ok(data) = bedrock.serialize_packet(&change_dim_packet) {
+                            self.bedrock_dimension
+                                .store(bedrock_dimension, Ordering::Relaxed);
+                            if regional {
+                                bedrock.try_enqueue_packet(data);
+                            } else {
+                                bedrock.enqueue_packet(data).await;
+                            }
                         }
                     }
                     self.bedrock_spawned.store(false, Ordering::Relaxed);
@@ -6874,7 +6920,11 @@ impl Player {
     /// Sends the pending teleport as a teleport `MovePlayer`. Its target, not wherever
     /// the player stands by now, since the client handling it there is what ends the
     /// teleport. Without a pending teleport the current position is sent.
+    /// Does nothing while the teleport is held, [`Self::try_bedrock_spawn`] sends it then.
     pub fn send_bedrock_teleport(&self, client: &crate::net::bedrock::BedrockClient) {
+        if self.bedrock_teleport_held_since.load().is_some() {
+            return;
+        }
         client
             .teleport_unconfirmed_inputs
             .store(0, Ordering::Relaxed);

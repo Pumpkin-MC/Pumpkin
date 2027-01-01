@@ -737,7 +737,9 @@ impl BedrockClient {
             };
 
         let cache_enabled = server.advanced_config.networking.bedrock.chunk_caching
-            && self.client_cache_supported.load(Ordering::Relaxed);
+            && self.client_cache_supported.load(Ordering::Relaxed)
+            // A cached chunk only has its blocks after another round trip.
+            && player.bedrock_teleport_held_since.load().is_none();
 
         let world = player.world();
         let (tx, rx) = tokio::sync::oneshot::channel();

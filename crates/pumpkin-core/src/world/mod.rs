@@ -229,7 +229,7 @@ const BLOCK_EVENT_RANGE: f64 = 64.0;
 const PRECIPITATION_CHANCE: i64 = 48;
 pub const MOON_BRIGHTNESS_PER_PHASE: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
 
-const fn bedrock_dimension_id(dimension: &Dimension) -> i32 {
+pub(crate) const fn bedrock_dimension_id(dimension: &Dimension) -> i32 {
     match dimension.minecraft_name.as_bytes() {
         b"minecraft:the_nether" => 1,
         b"minecraft:the_end" => 2,
@@ -3452,6 +3452,9 @@ impl World {
         client.send_packet(&CJigsawStructureData).await;
         client.send_packet(&CVoxelShapes).await;
         if let Ok(data) = client.serialize_packet(&start_game) {
+            player
+                .bedrock_dimension
+                .store(bedrock_dimension_id(&self.dimension), Ordering::Relaxed);
             client.send_game_packet(data).await;
         }
 
