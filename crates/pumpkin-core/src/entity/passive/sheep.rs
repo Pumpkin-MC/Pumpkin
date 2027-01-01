@@ -24,6 +24,7 @@ use crate::entity::{
     player::Player,
     shearable::{Shearable, shear_by_player},
 };
+use crate::plugin::api::events::entity::SheepRegrowWoolEvent;
 use crate::world::World;
 use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
 
@@ -343,6 +344,20 @@ impl Mob for SheepEntity {
     }
 
     fn on_eating_grass(&self) {
+        let entity = self.get_entity();
+        let world = entity.world.load();
+        if let Some(server) = world.server.upgrade() {
+            let event = server.plugin_manager.fire_blocking(
+                &server,
+                SheepRegrowWoolEvent {
+                    entity_id: entity.entity_id,
+                    cancelled: false,
+                },
+            );
+            if event.cancelled {
+                return;
+            }
+        }
         self.set_sheared(false);
         if self.can_age_up() {
             self.age_up(60, false);

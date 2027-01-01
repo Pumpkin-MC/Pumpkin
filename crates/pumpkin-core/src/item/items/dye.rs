@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::block::entities::{BlockEntity, sign::Text};
 use pumpkin_data::data_component_impl::DyeImpl;
+use pumpkin_data::dye_color::DyeColor;
 use pumpkin_data::tag;
 use pumpkin_data::tag::Taggable;
 
@@ -9,6 +10,7 @@ use crate::{
     block::{UseWithItemArgs, registry::BlockActionResult},
     entity::player::Player,
     item::{ItemBehaviour, ItemMetadata},
+    plugin::api::events::entity::SheepDyeWoolEvent,
 };
 
 use crate::entity::EntityBase;
@@ -29,7 +31,7 @@ impl ItemBehaviour for DyeItem {
         player: &Player,
         entity: Arc<dyn EntityBase>,
     ) -> bool {
-        let Some(color) = item.get_data_component::<DyeImpl>().map(|d| d.color.id()) else {
+        let Some(mut color) = item.get_data_component::<DyeImpl>().map(|d| d.color.id()) else {
             return false;
         };
         if let Some(sheep) = entity
@@ -43,7 +45,24 @@ impl ItemBehaviour for DyeItem {
                 return true;
             }
             let ent = entity.get_entity();
-            ent.world.load().play_sound_expect(
+            let world = ent.world.load();
+            if let Some(server) = world.server.upgrade() {
+                let event = server.plugin_manager.fire_blocking(
+                    &server,
+                    SheepDyeWoolEvent {
+                        entity_id: ent.entity_id,
+                        dye_color: color,
+                        player_id: Some(player.get_entity().entity_id),
+                        cancelled: false,
+                    },
+                );
+                if event.cancelled {
+                    return false;
+                }
+                // Plugins can write any u8, so map unknown ids to a real color.
+                color = DyeColor::from(event.dye_color).id();
+            }
+            world.play_sound_expect(
                 player,
                 pumpkin_data::sound::Sound::ItemDyeUse,
                 pumpkin_data::sound::SoundCategory::Players,
