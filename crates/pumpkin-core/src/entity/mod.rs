@@ -83,6 +83,7 @@ use uuid::Uuid;
 pub mod ageable;
 pub mod ai;
 pub mod area_effect_cloud;
+pub(crate) mod atomic_math;
 pub mod attributes;
 pub mod boss;
 pub mod bouncy;
@@ -2131,7 +2132,7 @@ impl EntityChunkPos {
 
 /// Entity motion, including vanilla shulkers' no-op `setDeltaMovement`.
 pub struct EntityVelocity {
-    value: AtomicCell<Vector3<f64>>,
+    value: atomic_math::AtomicVec3,
     movable: bool,
 }
 
@@ -2146,11 +2147,20 @@ impl EntityVelocity {
             self.value.store(value);
         }
     }
+
+    #[inline]
+    pub(crate) fn add_and_load(&self, delta: Vector3<f64>) -> Vector3<f64> {
+        if self.movable {
+            self.value.fetch_add(delta)
+        } else {
+            self.value.load()
+        }
+    }
 }
 
 /// Entity bounds that keep the world's spatial queries current when written.
 pub struct EntityBoundingBox {
-    value: AtomicCell<BoundingBox>,
+    value: atomic_math::AtomicBBox,
     index: std::sync::RwLock<std::sync::Weak<crate::world::EntityIndex>>,
     is_player: bool,
     entity_id: i32,
@@ -2159,7 +2169,7 @@ pub struct EntityBoundingBox {
 impl EntityBoundingBox {
     fn new(world: &World, entity_id: i32, entity_type: &EntityType, bounds: BoundingBox) -> Self {
         Self {
-            value: AtomicCell::new(bounds),
+            value: atomic_math::AtomicBBox::new(bounds),
             index: std::sync::RwLock::new(Arc::downgrade(&world.entity_index)),
             is_player: entity_type == &EntityType::PLAYER,
             entity_id,
@@ -2197,9 +2207,9 @@ impl EntityBoundingBox {
 
     fn store_in(&self, index: &crate::world::EntityIndex, bounds: BoundingBox) {
         if self.is_player {
-            index.set_player_bounds(self.entity_id, &self.value, bounds);
+            index.set_player_bounds_atomic(self.entity_id, &self.value, bounds);
         } else {
-            index.set_bounds(self.entity_id, &self.value, bounds);
+            index.set_bounds_atomic(self.entity_id, &self.value, bounds);
         }
     }
 
@@ -2369,7 +2379,7 @@ impl Entity {
             body_yaw: AtomicCell::new(0.0),
             pitch: AtomicCell::new(0.0),
             velocity: EntityVelocity {
-                value: AtomicCell::new(Vector3::default()),
+                value: atomic_math::AtomicVec3::new(Vector3::default()),
                 movable: true,
             },
             pose: AtomicCell::new(EntityPose::Standing),
@@ -2442,7 +2452,8 @@ impl Entity {
     }
 
     pub fn add_velocity(&self, velocity: Vector3<f64>) {
-        self.set_velocity(self.velocity.load() + velocity);
+        let next = self.velocity.add_and_load(velocity);
+        self.send_velocity_with(next);
     }
 
     pub fn set_velocity(&self, velocity: Vector3<f64>) {
@@ -2800,14 +2811,31 @@ impl Entity {
             player.send_hurt_velocity();
             return;
         }
-        self.send_velocity_to_watchers();
+        self.send_velocity_to_watchers_with(self.velocity.load());
+    }
+
+    fn send_velocity_with(&self, velocity: Vector3<f64>) {
+        if self.entity_type == &EntityType::PLAYER
+            && let Some(player) = self.world.load().get_player_by_id(self.entity_id)
+        {
+            player.send_hurt_velocity();
+            return;
+        }
+        self.send_velocity_to_watchers_with(velocity);
     }
 
     /// watchers only: Own client predicts its pushes.
     pub fn send_velocity_to_watchers(&self) {
-        let velocity = self.velocity.load();
+        self.send_velocity_to_watchers_with(self.velocity.load());
+    }
+
+    fn send_velocity_to_watchers_with(&self, velocity: Vector3<f64>) {
         self.last_sent_velocity.store(velocity);
-        self.world.load().send_to_tracking_players_editioned(
+        let world = self.world.load();
+        if !world.entity_tracker.has_any_viewers() {
+            return;
+        }
+        world.send_to_tracking_players_editioned(
             self,
             &CEntityVelocity::new(self.entity_id.into(), velocity),
             &CSetActorMotion {
@@ -3225,31 +3253,22 @@ impl Entity {
         caller: &dyn EntityBase,
     ) -> Vec<BoundingBox> {
         let mut collisions = Vec::new();
-        for entity in self.world.load().get_all_at_box(test_area) {
-            let other = entity.get_entity();
-            if other.entity_id != self.entity_id
-                && !entity.is_spectator()
-                && entity.is_collidable(Some(caller))
-                && !self.is_passenger_of_same_vehicle(other)
-            {
-                collisions.push(other.bounding_box.load());
-            }
-        }
+        self.world
+            .load()
+            .collect_entity_collisions(test_area, caller, &mut collisions);
         collisions
     }
 
     /// Vanilla `collide` without writing state.
     pub(crate) fn collide(&self, movement: Vector3<f64>, caller: &dyn EntityBase) -> Collision {
-        let test_area = self
-            .bounding_box
-            .load()
-            .stretch(movement)
-            .expand_all(1.0e-7);
-        let entity_colliders = self.get_entity_collisions(&test_area, caller);
-        self.collide_with_entities(movement, caller, &entity_colliders)
+        let bounding_box = self.bounding_box.load();
+        let test_area = bounding_box.stretch(movement).expand_all(1.0e-7);
+        let world = self.world.load();
+        let mut entity_colliders = Vec::new();
+        world.collect_entity_collisions(&test_area, caller, &mut entity_colliders);
+        self.collide_with_entities_in(&world, bounding_box, movement, caller, &entity_colliders)
     }
 
-    #[expect(clippy::float_cmp)]
     pub(crate) fn collide_with_entities(
         &self,
         movement: Vector3<f64>,
@@ -3257,11 +3276,21 @@ impl Entity {
         entity_colliders: &[BoundingBox],
     ) -> Collision {
         let bounding_box = self.bounding_box.load();
+        let world = self.world.load();
+        self.collide_with_entities_in(&world, bounding_box, movement, caller, entity_colliders)
+    }
 
-        let (mut collisions, block_positions) = self
-            .world
-            .load()
-            .get_block_collisions(bounding_box.stretch(movement), caller);
+    #[expect(clippy::float_cmp)]
+    fn collide_with_entities_in(
+        &self,
+        world: &World,
+        bounding_box: BoundingBox,
+        movement: Vector3<f64>,
+        caller: &dyn EntityBase,
+        entity_colliders: &[BoundingBox],
+    ) -> Collision {
+        let (mut collisions, block_positions) =
+            world.get_block_collisions(bounding_box.stretch(movement), caller);
 
         collisions.extend(entity_colliders.iter().copied());
 
@@ -3540,6 +3569,9 @@ impl Entity {
 
         let min = aabb.min_block_pos();
         let max = aabb.max_block_pos();
+        if world.is_box_all_air(min, max) {
+            return false;
+        }
 
         let eye_height = self.get_eye_height();
         let eye_width = f64::from(self.width()) * 0.8;
@@ -3669,42 +3701,44 @@ impl Entity {
 
         let world = self.world.load();
 
-        for x in min.0.x..=max.0.x {
-            for y in min.0.y..=max.0.y {
-                for z in min.0.z..=max.0.z {
-                    let pos = BlockPos::new(x, y, z);
+        if !world.is_box_fluid_free(min, max) {
+            for x in min.0.x..=max.0.x {
+                for y in min.0.y..=max.0.y {
+                    for z in min.0.z..=max.0.z {
+                        let pos = BlockPos::new(x, y, z);
 
-                    let (fluid, state) = world.get_fluid_and_fluid_state(&pos);
+                        let (fluid, state) = world.get_fluid_and_fluid_state(&pos);
 
-                    if fluid.id != Fluid::EMPTY.id {
-                        let surface_y =
-                            f64::from(world.get_fluid_height(&pos, fluid, &state)) + f64::from(y);
+                        if fluid.id != Fluid::EMPTY.id {
+                            let surface_y = f64::from(world.get_fluid_height(&pos, fluid, &state))
+                                + f64::from(y);
 
-                        if surface_y >= bounding_box.min.y {
-                            let marginal_height = surface_y - entity_box.min.y;
-                            let i = usize::from(fluid.matches_type(&Fluid::LAVA));
+                            if surface_y >= bounding_box.min.y {
+                                let marginal_height = surface_y - entity_box.min.y;
+                                let i = usize::from(fluid.matches_type(&Fluid::LAVA));
 
-                            fluid_height[i] = fluid_height[i].max(marginal_height);
+                                fluid_height[i] = fluid_height[i].max(marginal_height);
 
-                            in_fluid[i] = true;
+                                in_fluid[i] = true;
 
-                            if !is_pushed {
+                                if !is_pushed {
+                                    fluids.insert(fluid.id, fluid);
+
+                                    continue;
+                                }
+
+                                let mut fluid_velo = world.get_fluid_velocity(pos, fluid, &state);
+
+                                if fluid_height[i] < 0.4 {
+                                    fluid_velo = fluid_velo * fluid_height[i];
+                                }
+
+                                fluid_push[i] += fluid_velo;
+
+                                fluid_n[i] += 1;
+
                                 fluids.insert(fluid.id, fluid);
-
-                                continue;
                             }
-
-                            let mut fluid_velo = world.get_fluid_velocity(pos, fluid, &state);
-
-                            if fluid_height[i] < 0.4 {
-                                fluid_velo = fluid_velo * fluid_height[i];
-                            }
-
-                            fluid_push[i] += fluid_velo;
-
-                            fluid_n[i] += 1;
-
-                            fluids.insert(fluid.id, fluid);
                         }
                     }
                 }
@@ -3871,11 +3905,50 @@ impl Entity {
     #[expect(clippy::float_cmp)]
     pub fn get_block_speed_factor(&self) -> f32 {
         let world = self.world.load();
-        let (block, _state) = world.get_block_and_state(&self.block_pos.load());
+        let block_pos = self.block_pos.load();
+        let below_pos = self.get_block_pos_below_that_affects_my_movement();
+        if block_pos.chunk_position() == below_pos.chunk_position()
+            && world.is_in_build_limit(block_pos)
+            && world.is_in_build_limit(below_pos)
+        {
+            let (chunk_pos, rel_here) = block_pos.chunk_and_chunk_relative_position();
+            return world
+                .level
+                .read_chunk_sync(&chunk_pos, |chunk| {
+                    let here_id = chunk
+                        .section
+                        .get_block_absolute_y(
+                            rel_here.x as usize,
+                            block_pos.0.y,
+                            rel_here.z as usize,
+                        )
+                        .unwrap_or(pumpkin_data::BlockStateId::AIR);
+                    let block = Block::from_state_id(here_id);
+                    let speed_factor_here = block.get_speed_factor();
+                    if block == &Block::WATER
+                        || block == &Block::BUBBLE_COLUMN
+                        || speed_factor_here != 1.0
+                        || below_pos == block_pos
+                    {
+                        return speed_factor_here;
+                    }
+                    let (_, rel_below) = below_pos.chunk_and_chunk_relative_position();
+                    let below_id = chunk
+                        .section
+                        .get_block_absolute_y(
+                            rel_below.x as usize,
+                            below_pos.0.y,
+                            rel_below.z as usize,
+                        )
+                        .unwrap_or(pumpkin_data::BlockStateId::AIR);
+                    Block::from_state_id(below_id).get_speed_factor()
+                })
+                .unwrap_or(1.0);
+        }
+        let (block, _state) = world.get_block_and_state(&block_pos);
         let speed_factor_here = block.get_speed_factor();
         if block != &Block::WATER && block != &Block::BUBBLE_COLUMN {
             if speed_factor_here == 1.0 {
-                let below_pos = self.get_block_pos_below_that_affects_my_movement();
                 let (below_block, _below_state) = world.get_block_and_state(&below_pos);
                 below_block.get_speed_factor()
             } else {
@@ -3982,11 +4055,13 @@ impl Entity {
 
         // Vanilla `getBlockSpeedFactor` only slows X/Z.
         let speed_factor = f64::from(caller.get_block_speed_factor());
-        self.velocity.store(
-            self.velocity
-                .load()
-                .multiply(speed_factor, 1.0, speed_factor),
-        );
+        if speed_factor != 1.0 {
+            self.velocity.store(
+                self.velocity
+                    .load()
+                    .multiply(speed_factor, 1.0, speed_factor),
+            );
+        }
     }
 
     /// Vanilla `limitPistonMovement`: pistons move an entity at most `TICK_MOVEMENT` per axis

@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use arc_swap::{ArcSwap, Guard};
@@ -7,6 +7,8 @@ use rustc_hash::FxHashMap;
 use crate::entity::EntityBase;
 
 use super::EntityIndex;
+
+pub type EntitySnapshotGuard = Guard<Arc<Vec<Arc<dyn EntityBase>>>>;
 
 const COMPACT_MIN_SLOTS: usize = 256;
 
@@ -50,6 +52,7 @@ pub struct EntityRegistry {
     /// of entities not already marked `removed`), avoiding torn-read ABA in explosion caches.
     structural_gen: AtomicU64,
     snapshot_gen: AtomicU64,
+    tombstones_count: AtomicUsize,
 }
 
 impl EntityRegistry {
@@ -61,6 +64,22 @@ impl EntityRegistry {
     #[inline]
     pub(crate) fn structural_gen(&self) -> u64 {
         self.structural_gen.load(Ordering::Acquire)
+    }
+
+    /// Returns `(live_gen, snapshot_guard)` without rebuilding when tombstones are present; when
+    /// there are no tombstones, refreshes the lazy snapshot once so subsequent collision queries
+    /// avoid per-entity `Weak::upgrade` and snapshot `Arc` refcount traffic.
+    #[inline]
+    pub(crate) fn load_guard_if_no_tombstones(&self) -> Option<(u64, EntitySnapshotGuard)> {
+        if self.tombstones_count.load(Ordering::Acquire) != 0 {
+            return None;
+        }
+        let snap = self.load();
+        let snap_gen = self.snapshot_gen.load(Ordering::Acquire);
+        (self.tombstones_count.load(Ordering::Acquire) == 0
+            && self.live_gen.load(Ordering::Acquire) == snap_gen
+            && Arc::ptr_eq(&self.snapshot.load(), &snap))
+        .then_some((snap_gen, snap))
     }
 
     /// Returns whether `snapshot` is still the current live entity list without forcing a
@@ -85,6 +104,8 @@ impl EntityRegistry {
             return;
         }
         let vec = live.snapshot_vec();
+        self.tombstones_count
+            .store(live.tombstones, Ordering::Release);
         self.snapshot.store(Arc::new(vec));
         self.snapshot_gen.store(generation, Ordering::Release);
     }
@@ -121,6 +142,7 @@ impl EntityRegistry {
         }
         live.live_count = entities.len();
         live.tombstones = 0;
+        self.tombstones_count.store(0, Ordering::Release);
         let next_gen = self.live_gen.fetch_add(1, Ordering::AcqRel) + 1;
         self.structural_gen.fetch_add(1, Ordering::AcqRel);
         self.snapshot.store(entities);
@@ -165,6 +187,8 @@ impl EntityRegistry {
         };
         live.live_count -= 1;
         live.tombstones += 1;
+        self.tombstones_count
+            .store(live.tombstones, Ordering::Release);
         if !removed.get_entity().is_removed() {
             self.structural_gen.fetch_add(1, Ordering::AcqRel);
         }
@@ -189,6 +213,8 @@ impl EntityRegistry {
             }
         }
         if !removed.is_empty() {
+            self.tombstones_count
+                .store(live.tombstones, Ordering::Release);
             self.structural_gen.fetch_add(1, Ordering::AcqRel);
             let prev_gen = self.live_gen.fetch_add(1, Ordering::AcqRel);
             if removed.len() <= 32 {

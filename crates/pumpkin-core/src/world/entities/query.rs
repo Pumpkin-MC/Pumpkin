@@ -60,13 +60,25 @@ impl World {
             .collect()
     }
 
+    /// Collects collidable entity bounding boxes overlapping `aabb` for movement collision.
+    pub(crate) fn collect_entity_collisions(
+        &self,
+        aabb: &BoundingBox,
+        caller: &dyn EntityBase,
+        out: &mut Vec<BoundingBox>,
+    ) {
+        let players = self.players.load();
+        self.entity_index
+            .collect_collidable_boxes(&self.entities, &players, aabb, caller, out);
+    }
+
     /// Cached 3D box query for explosions; returns `(entities, players)` in registry order.
     /// Callers filter `is_removed()` and `aabb` membership once before iterating.
     pub(crate) fn get_all_for_explosion(
         &self,
         aabb: &BoundingBox,
     ) -> crate::world::entities::ExplosionQueryResult {
-        let players = self.players.load_full();
+        let players = self.players.load();
         self.entity_index
             .query_explosion_box(&self.entities, &players, *aabb)
     }
