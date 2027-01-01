@@ -2,7 +2,7 @@
 
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
-use crate::world::World;
+use crate::world::{PlayerRegistry, World};
 use arc_swap::ArcSwap;
 use pumpkin_protocol::bedrock::client::remove_actor::CRemoveActor;
 use pumpkin_protocol::codec::var_long::VarLong;
@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 
 impl World {
     pub(in crate::world) fn take_from_list(
-        list: &ArcSwap<Vec<Arc<Player>>>,
+        list: &ArcSwap<PlayerRegistry>,
         player: &Player,
     ) -> Option<Arc<Player>> {
         let mut removed = None;
@@ -74,6 +74,12 @@ impl World {
             })
         };
         self.add_arriving_player(player);
+        if player
+            .living_entity
+            .has_effect(&pumpkin_data::effect::StatusEffect::HERO_OF_THE_VILLAGE)
+        {
+            self.mark_hero_of_village_active();
+        }
         // Leaving the level dropped every entity from its client.
         self.pair_new_player_with_tracked_entities(player);
         true

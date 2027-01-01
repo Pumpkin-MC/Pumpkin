@@ -28,6 +28,10 @@ impl ZombieEntity {
 impl Mob for ZombieEntity {
     crate::zombie_mob_hooks!(entity);
 
+    fn has_audited_tick(&self) -> bool {
+        self.entity.can_audit_tick(self)
+    }
+
     fn wants_to_pick_up(
         &self,
         stack: &ItemStack,

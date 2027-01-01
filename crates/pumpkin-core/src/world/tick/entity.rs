@@ -245,6 +245,8 @@ impl EntityTicks {
     ) -> Result<Vec<usize>, SchedulerError> {
         let directory = world.regions();
         let revision = directory.revision();
+        let planned_high_visibility =
+            pumpkin_inventory::entity_equipment::has_high_mob_visibility_equipped();
         let islands = island_schedule
             .filter(|_| {
                 self.should_split(indices.len())
@@ -331,7 +333,11 @@ impl EntityTicks {
             .islands
             .par_iter()
             .with_max_len(1)
-            .map(|island| run(island))
+            .map(|island| {
+                let _vis_cap = (!planned_high_visibility)
+                    .then(crate::entity::ai::target_predicate::ParallelVisibilityCapGuard::enter);
+                run(island)
+            })
             .try_reduce(Vec::new, |mut left, right| {
                 left.extend(right);
                 Ok(left)

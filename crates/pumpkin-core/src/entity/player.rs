@@ -701,6 +701,69 @@ struct DeferredBlockAck {
     resync_count: usize,
 }
 
+/// Tracked watched-chunk region that keeps the world's watcher index current on write.
+pub struct WatchedSection {
+    value: AtomicCell<Cylindrical>,
+    index: std::sync::RwLock<std::sync::Weak<crate::world::EntityIndex>>,
+    entity_id: i32,
+}
+
+impl WatchedSection {
+    fn new(world: &World, entity_id: i32, initial: Cylindrical) -> Self {
+        Self {
+            value: AtomicCell::new(initial),
+            index: std::sync::RwLock::new(Arc::downgrade(&world.entity_index)),
+            entity_id,
+        }
+    }
+
+    #[must_use]
+    pub fn load(&self) -> Cylindrical {
+        self.value.load()
+    }
+
+    pub fn store(&self, value: Cylindrical) {
+        if self.value.load() == value {
+            return;
+        }
+        let owner = self
+            .index
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(index) = owner.upgrade() {
+            index.set_player_watched_section(self.entity_id, &self.value, value);
+        } else {
+            self.value.store(value);
+        }
+    }
+
+    pub fn swap(&self, value: Cylindrical) -> Cylindrical {
+        let owner = self
+            .index
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev = self.value.load();
+        if prev == value {
+            return prev;
+        }
+        if let Some(index) = owner.upgrade() {
+            index.set_player_watched_section(self.entity_id, &self.value, value);
+        } else {
+            self.value.store(value);
+        }
+        prev
+    }
+
+    pub(crate) fn set_index(&self, index: &Arc<crate::world::EntityIndex>) {
+        let mut owner = self
+            .index
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *owner = Arc::downgrade(index);
+        index.set_player_watched_section(self.entity_id, &self.value, self.value.load());
+    }
+}
+
 #[repr(C)]
 pub struct Player {
     /// The underlying living entity object that represents the player.
@@ -789,7 +852,7 @@ pub struct Player {
     /// The pending teleport information, including the teleport ID and target location.
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
     /// The coordinates of the chunk section the player is currently watching.
-    pub watched_section: AtomicCell<Cylindrical>,
+    pub watched_section: WatchedSection,
     /// The last time the player performed an action (for idle timeout).
     pub last_action_time: AtomicCell<Instant>,
     /// The ping in millis.
@@ -1092,6 +1155,15 @@ impl Player {
             ClientPlatform::SimulatedPlayer(_) => false,
         };
         let initially_loaded = !supports_player_loaded;
+        let watched_section = WatchedSection::new(
+            &living_entity.entity.world.load(),
+            living_entity.entity.entity_id,
+            Cylindrical::new(
+                Vector2::new(0, 0),
+                // Since 1 is not possible in vanilla it is used as uninit
+                NonZero::new(1).unwrap_or(NonZero::<u8>::MIN),
+            ),
+        );
 
         Self {
             living_entity,
@@ -1154,11 +1226,7 @@ impl Player {
             // We want this to be an impossible watched section so that `chunker::update_position`
             // will mark chunks as watched for a new join rather than a respawn.
             // (We left shift by one so we can search around that chunk)
-            watched_section: AtomicCell::new(Cylindrical::new(
-                Vector2::new(0, 0),
-                // Since 1 is not possible in vanilla it is used as uninit
-                NonZero::new(1).unwrap_or(NonZero::<u8>::MIN),
-            )),
+            watched_section,
             last_action_time: AtomicCell::new(std::time::Instant::now()),
             ping: AtomicU32::new(0),
             last_attacked_ticks: AtomicU32::new(0),
@@ -1939,6 +2007,7 @@ impl Player {
         sender.reset();
         // A Bedrock spawn of the old world may have marked the player loaded meanwhile
         self.set_client_loaded(false);
+        self.watched_section.set_index(&new_world.entity_index);
     }
 
     /// Hitting a fireball or wind charge sends it where the player looks.
@@ -7742,7 +7811,7 @@ impl Player {
                         &mut *main_inv,
                         std::array::from_fn(|_| ItemStack::EMPTY.clone()),
                     ),
-                    std::mem::take(&mut equipment.equipment),
+                    equipment.take_all(),
                 )
             };
             for stack in main_inv.into_iter().chain(equipment.into_values()) {

@@ -88,6 +88,12 @@ impl World {
                 player.get_entity().chunk_pos.load()
             });
         drop(registration);
+        if player
+            .living_entity
+            .has_effect(&pumpkin_data::effect::StatusEffect::HERO_OF_THE_VILLAGE)
+        {
+            self.mark_hero_of_village_active();
+        }
         self.update_sleeping_player_list();
     }
 
