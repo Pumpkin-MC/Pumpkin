@@ -331,7 +331,7 @@ mod test {
         let data = SynchedEntityData::new();
         data.set(PLAYER_MODE_CUSTOMISATION, 0x7Fu8);
         data.set(
-            pumpkin_data::tracked_data::living_entity::EFFECT_PARTICLES,
+            pumpkin_data::tracked_data::living_entity::DATA_HEALTH_ID,
             PartialFailure,
         );
 
