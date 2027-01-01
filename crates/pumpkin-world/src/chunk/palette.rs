@@ -523,6 +523,29 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
         }
     }
 
+    /// Copies a contiguous X-row `rx_start..rx_start + dst.len()` at `(ry, rz)` into `dst`.
+    #[inline]
+    pub fn copy_x_row(&self, rx_start: usize, ry: usize, rz: usize, dst: &mut [V]) {
+        debug_assert!(ry < Self::SIZE);
+        debug_assert!(rz < Self::SIZE);
+        debug_assert!(rx_start + dst.len() <= Self::SIZE);
+        match self {
+            Self::Homogeneous(value) => dst.fill(*value),
+            Self::Heterogeneous(data) => match &data.storage {
+                PaletteStorage::Dense(cube) => {
+                    dst.copy_from_slice(&cube[ry][rz][rx_start..rx_start + dst.len()]);
+                }
+                PaletteStorage::Indexed(indices) => {
+                    let row = &indices[ry][rz][rx_start..rx_start + dst.len()];
+                    let palette = &data.palette;
+                    for (out, &idx) in dst.iter_mut().zip(row.iter()) {
+                        *out = palette[idx as usize];
+                    }
+                }
+            },
+        }
+    }
+
     pub fn set(&mut self, x: usize, y: usize, z: usize, value: V) -> V {
         debug_assert!(x < Self::SIZE);
         debug_assert!(y < Self::SIZE);
