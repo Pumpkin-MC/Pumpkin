@@ -11,6 +11,7 @@ use super::World;
 pub mod end;
 pub mod nether;
 pub mod poi;
+pub(super) mod teleport_queue;
 
 pub use nether::{NetherPortal, PortalSearchResult};
 pub use poi::PortalPoiStorage;

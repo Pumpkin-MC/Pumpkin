@@ -10,6 +10,7 @@ use crate::{
         Entity, EntityBase, ai::test_support::world, passive::cow::CowEntity, player::Player,
     },
     net::{ClientPlatform, GameProfile, PlayerConfig},
+    plugin::api::events::player::player_teleport::TeleportCause,
 };
 
 #[tokio::test]
@@ -201,7 +202,7 @@ async fn dimension_transfer_removes_the_source_region_member()
             None,
             None,
             &destination,
-            super::TeleportCause::Unknown,
+            TeleportCause::Unknown,
         )
     else {
         return Err("Entity was not transferred".into());

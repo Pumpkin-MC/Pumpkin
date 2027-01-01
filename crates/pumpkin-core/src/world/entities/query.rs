@@ -5,6 +5,7 @@ use crate::world::World;
 use crate::world::entities::entity_islands;
 use pumpkin_data::entity::EntityType;
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
+use rand::{rng, seq::IndexedRandom};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -414,5 +415,18 @@ impl World {
             }
             // TODO: Implement ender dragon handling
         }
+    }
+
+    /// A random living player in this world.
+    #[must_use]
+    pub fn get_random_player(&self) -> Option<Arc<Player>> {
+        let players: Vec<_> = self
+            .players
+            .load()
+            .iter()
+            .filter(|player| player.living_entity.entity.is_alive())
+            .cloned()
+            .collect();
+        players.choose(&mut rng()).cloned()
     }
 }

@@ -170,12 +170,16 @@ use pumpkin_world::chunk::io::Dirtiable;
 use uuid::Uuid;
 
 use super::{
-    NaturalSpawnChunkCache, bedrock_block_breaking_rate, bedrock_chest_block_actor,
-    merge_entity_records, natural_spawn_chunk_count, spawn_list_for_tick,
+    NaturalSpawnChunkCache, bedrock_chest_block_actor,
+    blocks::breaking::bedrock_block_breaking_rate, merge_entity_records, natural_spawn_chunk_count,
+    spawn_list_for_tick,
 };
 
 use crate::{
-    plugin::{BoxFuture, EventRwHandler, server::packet::PacketSentEvent},
+    plugin::{
+        BoxFuture, EventRwHandler, player::player_teleport::TeleportCause,
+        server::packet::PacketSentEvent,
+    },
     server::Server,
 };
 use pumpkin_data::{packet::clientbound::play::SOUND, sound::Sound};
@@ -233,7 +237,7 @@ async fn a_player_portal_keeps_the_exit_loaded_during_admission()
         .queue_portal_teleport(
             player.entity_id(),
             player.get_entity().invalidate_pending_teleports(),
-            super::TeleportCause::NetherPortal,
+            TeleportCause::NetherPortal,
             super::portal::PortalDestination::Ready(super::portal::TeleportTransition::absolute(
                 destination.clone(),
                 exit.to_f64(),
@@ -3997,7 +4001,7 @@ async fn portal_lookup_retains_an_unloaded_exit_until_the_transfer_finishes()
     let mut lookup = std::pin::pin!(world.queue_portal_teleport(
         id,
         cow.get_entity().invalidate_pending_teleports(),
-        super::TeleportCause::NetherPortal,
+        TeleportCause::NetherPortal,
         exit(),
     ));
     assert!(futures::poll!(&mut lookup).is_pending());
@@ -4022,7 +4026,7 @@ async fn portal_lookup_retains_an_unloaded_exit_until_the_transfer_finishes()
         .queue_portal_teleport(
             id,
             cow.get_entity().invalidate_pending_teleports(),
-            super::TeleportCause::NetherPortal,
+            TeleportCause::NetherPortal,
             exit(),
         )
         .await;
