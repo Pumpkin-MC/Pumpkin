@@ -371,31 +371,24 @@ fn remove_fluid_pickup(
                 BlockFlags::NOTIFY_ALL,
                 |state_id| state_id == target_state_id,
             )?;
-            if tag::Block::MINECRAFT_ALL_SIGNS
-                .built_in_ids()
-                .contains(&block.id.as_u16())
-            {
-                // SimpleWaterloggedBlock checks survival after the water is gone.
-                if !world.block_registry.can_place_at(
-                    None,
-                    Some(world),
-                    world.as_ref(),
-                    None,
-                    block,
-                    BlockState::from_id(target_state_id),
+            // A pickup removes water before the block's survival check.
+            if !world.block_registry.can_place_at(
+                None,
+                Some(world),
+                world.as_ref(),
+                None,
+                block,
+                BlockState::from_id(drained_state_id),
+                &block_pos,
+                None,
+                None,
+            ) {
+                let _ = world.break_block_if_state(
                     &block_pos,
+                    drained_state_id,
+                    BlockFlags::NOTIFY_ALL,
                     None,
-                    None,
-                ) {
-                    let _ = world.break_block_if_state(
-                        &block_pos,
-                        drained_state_id,
-                        BlockFlags::NOTIFY_ALL,
-                        None,
-                    );
-                }
-            } else {
-                world.schedule_fluid_tick(&Fluid::WATER, block_pos, 5, TickPriority::Normal);
+                );
             }
             true
         }
@@ -541,10 +534,9 @@ fn try_place_liquid(
         return try_place_powder_snow(world, item, pos, direction, player);
     }
 
-    let (block, state) = world.get_block_and_state(&pos);
+    let block = world.get_block(&pos);
     let is_water = *bucket_content(item) == Fluid::WATER;
-    let can_waterlog_clicked =
-        is_water && !is_sneaking && block.is_waterloggable() && !block.is_waterlogged(state.id);
+    let can_waterlog_clicked = is_water && !is_sneaking && block.is_waterloggable();
 
     let place_pos = if can_waterlog_clicked {
         pos
@@ -553,9 +545,7 @@ fn try_place_liquid(
     };
 
     let (target_block, target_state) = world.get_block_and_state(&place_pos);
-    let can_waterlog_target = is_water
-        && target_block.is_waterloggable()
-        && !target_block.is_waterlogged(target_state.id);
+    let can_waterlog_target = is_water && target_block.is_waterloggable();
     let can_replace_target = target_state.is_air()
         || target_state.is_liquid()
         || can_be_replaced_by_fluid(target_block, target_state);
@@ -569,9 +559,7 @@ fn try_place_liquid(
     }
 
     let (target_block, target_state) = world.get_block_and_state(&place_pos);
-    let can_waterlog_target = is_water
-        && target_block.is_waterloggable()
-        && !target_block.is_waterlogged(target_state.id);
+    let can_waterlog_target = is_water && target_block.is_waterloggable();
     let can_replace_target = target_state.is_air()
         || target_state.is_liquid()
         || can_be_replaced_by_fluid(target_block, target_state);
@@ -584,7 +572,7 @@ fn try_place_liquid(
         return Some(place_pos);
     }
 
-    if can_waterlog_target {
+    if can_waterlog_target && !target_block.is_waterlogged(target_state.id) {
         let state_id = if target_block.has_built_in_tag(&tag::Block::MINECRAFT_CAMPFIRES) {
             let mut props = pumpkin_data::block_properties::CampfireLikeProperties::from_state_id(
                 target_state.id,
@@ -622,6 +610,8 @@ fn try_place_liquid(
         };
         world.set_block_state(&place_pos, state_id, BlockFlags::NOTIFY_ALL);
         world.schedule_fluid_tick(&Fluid::WATER, place_pos, 5, TickPriority::Normal);
+    }
+    if can_waterlog_target {
         return Some(place_pos);
     }
 
@@ -925,67 +915,4 @@ impl ItemBehaviour for MilkBucketItem {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::TestServer;
-    use pumpkin_data::dimension::Dimension;
-    use pumpkin_world::chunk::ChunkData;
-
-    #[tokio::test]
-    async fn sign_bucket_pickup_rechecks_support() -> Result<(), Box<dyn std::error::Error>> {
-        let server = TestServer::new();
-        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let pos = BlockPos::new(5, 64, 5);
-        world
-            .level
-            .loaded_chunks
-            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
-        for (sign, support) in [
-            (&Block::OAK_SIGN, pos.down()),
-            (&Block::BIRCH_WALL_SIGN, pos.add(0, 0, 1)),
-            (&Block::POPLAR_HANGING_SIGN, pos.up()),
-            (&Block::WARPED_WALL_HANGING_SIGN, pos.add(1, 0, 0)),
-        ] {
-            world.set_block_state(&support, Block::STONE.default_state.id, BlockFlags::empty());
-            world.set_block_state(&pos, sign.default_state.id, BlockFlags::empty());
-            let fill = || {
-                try_place_liquid(
-                    &world,
-                    &Item::WATER_BUCKET,
-                    pos,
-                    BlockDirection::Up,
-                    false,
-                    None,
-                )
-            };
-            assert_eq!(fill(), Some(pos));
-            assert!(world.get_block_state_id(&pos).is_waterlogged());
-            assert_eq!(try_pickup_fluid_at(&world, pos), Some(&Item::WATER_BUCKET));
-            assert_eq!(world.get_block_state_id(&pos), sign.default_state.id);
-            assert_eq!(fill(), Some(pos));
-            // Suppress shape updates so pickup sees an unsupported sign.
-            world.set_block_state(
-                &support,
-                Block::AIR.default_state.id,
-                BlockFlags::UPDATE_KNOWN_SHAPE,
-            );
-            assert!(world.get_block_state_id(&pos).is_waterlogged());
-            assert_eq!(try_pickup_fluid_at(&world, pos), Some(&Item::WATER_BUCKET));
-            if sign == &Block::WARPED_WALL_HANGING_SIGN {
-                assert_eq!(world.get_block_state_id(&pos), sign.default_state.id);
-            } else {
-                assert!(world.get_block_state(&pos).is_air(), "{}", sign.name);
-            }
-        }
-        let edge = BlockPos::new(5, 64, 15);
-        let wall = &Block::OAK_WALL_SIGN;
-        let wet = wall
-            .set_waterlogged(wall.default_state.id, true)
-            .ok_or("missing waterlogged state")?;
-        world.set_block_state(&edge, wet, BlockFlags::UPDATE_KNOWN_SHAPE);
-        assert!(!world.is_loaded(&edge.add(0, 0, 1)));
-        assert_eq!(try_pickup_fluid_at(&world, edge), Some(&Item::WATER_BUCKET));
-        assert_eq!(world.get_block_state_id(&edge), wall.default_state.id);
-        Ok(())
-    }
-}
+mod tests;

@@ -907,6 +907,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::block::{BlockIsReplacing, BlockPlaceContext, OnPlaceArgs};
         use pumpkin_data::BlockDirection;
+        use pumpkin_data::block_properties::WaterLikeProperties;
         let f = Fixture::new().await?;
         let server = f.world.server.upgrade().ok_or("Server stopped")?;
         let place_context = BlockPlaceContext {
@@ -915,6 +916,11 @@ mod tests {
             cursor_pos: Vector3::new(0.5, 1.0, 0.5),
         };
         for level in [0, 3, 8] {
+            f.world.set_block_state(
+                &f.pos,
+                WaterLikeProperties { level }.to_state_id(&Block::WATER),
+                BlockFlags::UPDATE_KNOWN_SHAPE,
+            );
             let state = SculkShriekerBlock.on_place(OnPlaceArgs {
                 server: &server,
                 world: &f.world,

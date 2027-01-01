@@ -47,6 +47,7 @@ use crate::block::blocks::glazed_terracotta::GlazedTerracottaBlock;
 use crate::block::blocks::grass_block::GrassBlock;
 use crate::block::blocks::grindstone::GrindstoneBlock;
 use crate::block::blocks::hay::HayBlock;
+use crate::block::blocks::heavy_core::HeavyCoreBlock;
 use crate::block::blocks::honey::HoneyBlock;
 use crate::block::blocks::ice::{BrittleIceBlock, FrostedIceBlock, IceBlock};
 use crate::block::blocks::infested::InfestedBlock;
@@ -391,6 +392,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(EndRodBlock);
     manager.register(BarrierBlock);
     manager.register(MangroveRootsBlock);
+    manager.register(HeavyCoreBlock);
     manager.register(LayeredSnowBlock);
     manager.register(CobwebBlock);
     manager.register_override(WitherRoseBlock);
@@ -1312,6 +1314,7 @@ impl BlockRegistry {
 
 #[cfg(test)]
 mod tests {
+    use crate::block::PathComputationType;
     use pumpkin_data::tag::{self, Taggable};
     use pumpkin_data::{Block, BlockId};
 
@@ -1333,6 +1336,32 @@ mod tests {
     #[test]
     fn default_registry_has_no_unintended_duplicate_registrations() {
         let _registry = super::default_registry();
+    }
+
+    #[test]
+    fn heavy_core_and_mangrove_roots_pathfinding() -> Result<(), &'static str> {
+        let registry = super::default_registry();
+        let heavy = &Block::HEAVY_CORE;
+        let roots = &Block::MANGROVE_ROOTS;
+        assert_eq!(behaviour_of(&registry, heavy), Some("HeavyCoreBlock"));
+        assert_eq!(behaviour_of(&registry, roots), Some("MangroveRootsBlock"));
+        for path in [
+            PathComputationType::Land,
+            PathComputationType::Water,
+            PathComputationType::Air,
+        ] {
+            assert!(!registry.is_pathfindable(heavy, heavy.default_state, path));
+            assert!(!registry.is_pathfindable(roots, roots.default_state, path));
+        }
+        let wet_roots = roots
+            .set_waterlogged(roots.default_state.id, true)
+            .ok_or("missing wet roots")?;
+        assert!(registry.is_pathfindable(
+            roots,
+            pumpkin_data::BlockState::from_id(wet_roots),
+            PathComputationType::Water
+        ));
+        Ok(())
     }
 
     #[test]

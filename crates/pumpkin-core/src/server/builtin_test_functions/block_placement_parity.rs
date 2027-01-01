@@ -331,6 +331,22 @@ pub(super) async fn test_placement_replaces_like_vanilla(
             format!("Wrong conduit waterlogging at water level {level}"),
         )?;
     }
+
+    // Heavy cores waterlog only in source water, never flowing water.
+    for (x, level, waterlogged) in [(1, 0, true), (2, 7, false), (3, 8, false), (4, 15, false)] {
+        let pos = BlockPos::new(x, 1, 5);
+        test.set_block(
+            &pos,
+            WaterLikeProperties { level }.to_state_id(&Block::WATER),
+        )
+        .await?;
+        placer.place(&test, &Block::HEAVY_CORE, pos.down(), Face::Up, 1.0)?;
+        test.assert_block_present(&pos, &Block::HEAVY_CORE).await?;
+        test.assert_true(
+            test.block_state_id(&pos).await.is_waterlogged() == waterlogged,
+            format!("Wrong heavy core waterlogging at water level {level}"),
+        )?;
+    }
     test.succeed();
     Ok(())
 }
