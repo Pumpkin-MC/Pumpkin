@@ -194,6 +194,11 @@ impl Block {
         self.jump_velocity_multiplier
     }
 
+    #[must_use]
+    pub const fn has_shape_offset(&self) -> bool {
+        self.shape_offset().is_some()
+    }
+
     pub(crate) fn shape_offset_delta(&self, pos: &BlockPos) -> Vector3<f64> {
         let Some(shape_offset) = self.shape_offset() else {
             return Vector3::new(0.0, 0.0, 0.0);
