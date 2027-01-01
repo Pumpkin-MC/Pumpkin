@@ -1,6 +1,9 @@
 use pumpkin_data::{
     Block, BlockStateId,
-    block_properties::{PoweredRailLikeProperties, RailShapeStraight},
+    block_properties::{
+        OakLeavesLikeProperties, PoweredRailLikeProperties, RailShapeStraight,
+        WhiteWoolSlabLikeProperties,
+    },
 };
 use pumpkin_gametest::{GameTestContext, GameTestResult};
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
@@ -225,6 +228,68 @@ pub(super) async fn test_water_falls_downward_into_basin(
         .then_execute(move |test| async move {
             test.assert_block_present(&BlockPos::new(2, 1, 2), &Block::WATER)
                 .await
+        })
+        .then_succeed();
+    Ok(())
+}
+
+pub(super) async fn test_waterlogged_blocks_leak_only_through_open_sides(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(7, 4, 5).await?;
+    let leaves = BlockPos::new(1, 2, 1);
+    let mut props = OakLeavesLikeProperties::default(&Block::OAK_LEAVES);
+    props.persistent = true;
+    props.waterlogged = true;
+    test.set_block(&leaves, props.to_state_id(&Block::OAK_LEAVES))
+        .await?;
+    let slab = BlockPos::new(5, 2, 1);
+    let mut props = WhiteWoolSlabLikeProperties::default(&Block::OAK_SLAB);
+    props.waterlogged = true;
+    test.set_block(&slab, props.to_state_id(&Block::OAK_SLAB))
+        .await?;
+    // Only the top side of azalea is closed.
+    let azalea = BlockPos::new(3, 1, 3);
+    test.set_block_default(&azalea.down(), &Block::DIRT).await?;
+    test.set_block_default(&azalea, &Block::AZALEA).await?;
+    test.set_block_default(&azalea.up(), &Block::WATER).await?;
+
+    test.start_sequence()
+        .then_idle(8)
+        .then_execute(move |test| async move {
+            test.assert_block_present(&leaves.down(), &Block::AIR)
+                .await?;
+            test.assert_block_present(&leaves.east(), &Block::AIR)
+                .await?;
+            test.assert_block_present(&slab.down(), &Block::AIR).await?;
+            test.assert_block_present(&slab.west(), &Block::WATER)
+                .await?;
+            test.assert_block_present(&azalea, &Block::AZALEA).await
+        })
+        .then_succeed();
+    Ok(())
+}
+
+pub(super) async fn test_water_ignores_sources_behind_closed_sides(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 5, 5).await?;
+    let water = BlockPos::new(2, 3, 2);
+    let mut props = OakLeavesLikeProperties::default(&Block::OAK_LEAVES);
+    props.persistent = true;
+    props.waterlogged = true;
+    for leaves in [water.north(), water.west(), water.east()] {
+        test.set_block(&leaves, props.to_state_id(&Block::OAK_LEAVES))
+            .await?;
+    }
+    test.set_block_default(&water, &Block::WATER).await?;
+
+    test.start_sequence()
+        .then_idle(8)
+        .then_execute(move |test| async move {
+            test.assert_block_present(&water.down(), &Block::WATER)
+                .await?;
+            test.assert_block_present(&water.south(), &Block::AIR).await
         })
         .then_succeed();
     Ok(())
