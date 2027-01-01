@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::block::{BlockBehaviour, OnNeighborUpdateArgs, PlacedArgs};
 use pumpkin_data::particle::Particle;
 use pumpkin_data::sound::{Sound, SoundCategory};
-use pumpkin_data::{Block, BlockStateId};
+use pumpkin_data::{Block, BlockDirection, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::BlockFlags;
 
@@ -15,50 +15,29 @@ pub struct SpongeBlock;
 
 impl SpongeBlock {
     pub fn absorb_water(world: &Arc<crate::world::World>, position: &BlockPos) -> bool {
+        const MAX_DEPTH: u8 = 6;
+        const MAX_COUNT: usize = 64;
+
         let mut water_blocks = Vec::new();
         let mut visited = HashSet::new();
         let mut queue = VecDeque::new();
 
-        // Start from the sponge position
-        queue.push_back(*position);
+        queue.push_back((*position, 0));
         visited.insert(*position);
 
-        while let Some(current_pos) = queue.pop_front() {
-            for direction in &[
-                (1, 0, 0),
-                (-1, 0, 0),
-                (0, 1, 0),
-                (0, -1, 0),
-                (0, 0, 1),
-                (0, 0, -1),
-            ] {
-                let next_pos = BlockPos::new(
-                    current_pos.0.x + direction.0,
-                    current_pos.0.y + direction.1,
-                    current_pos.0.z + direction.2,
-                );
-
-                if visited.contains(&next_pos) {
+        'search: while let Some((current_pos, depth)) = queue.pop_front() {
+            for direction in BlockDirection::all() {
+                let next_pos = current_pos.offset(direction.to_offset());
+                if !visited.insert(next_pos) || world.get_block(&next_pos) != &Block::WATER {
                     continue;
                 }
 
-                let taxicab_dist = (next_pos.0.x - position.0.x).abs()
-                    + (next_pos.0.y - position.0.y).abs()
-                    + (next_pos.0.z - position.0.z).abs();
-
-                // Vanilla SpongeBlock: MAX_DEPTH = 6, MAX_COUNT = 64
-                if taxicab_dist > 6 || water_blocks.len() >= 64 {
-                    continue;
+                water_blocks.push(next_pos);
+                if water_blocks.len() == MAX_COUNT {
+                    break 'search;
                 }
-
-                visited.insert(next_pos);
-                let (block, _state) = world.get_block_and_state(&next_pos);
-
-                // Only add to queue if it's water.
-                // This prevents "jumping" through air or solid blocks.
-                if block.id == Block::WATER.id {
-                    water_blocks.push(next_pos);
-                    queue.push_back(next_pos);
+                if depth + 1 < MAX_DEPTH {
+                    queue.push_back((next_pos, depth + 1));
                 }
             }
         }
@@ -74,12 +53,23 @@ impl SpongeBlock {
             if let Some(server) = world.server.upgrade() {
                 event = server.plugin_manager.fire_blocking(&server, event);
             }
-            if event.cancelled {
+            if event.cancelled || world.get_block(position) != &Block::SPONGE {
                 return false;
             }
 
+            let mut absorbed = false;
             for water_pos in &water_blocks {
-                world.set_block_state(water_pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
+                absorbed |= world
+                    .set_block_state_if(
+                        water_pos,
+                        BlockStateId::AIR,
+                        BlockFlags::NOTIFY_ALL,
+                        |state| Block::from_state_id(state) == &Block::WATER,
+                    )
+                    .is_some();
+            }
+            if !absorbed {
+                return false;
             }
             world.set_block_state(
                 position,
