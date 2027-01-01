@@ -8100,6 +8100,7 @@ impl World {
     }
 
     pub async fn unload(self: &Arc<Self>) {
+        self.entity_index.clear_explosion_query_cache();
         let event =
             crate::plugin::api::events::world::world_load::WorldUnloadEvent::new(self.clone());
         if let Some(server) = self.server.upgrade() {

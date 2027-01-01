@@ -1089,6 +1089,7 @@ impl World {
     // Sending ticket changes can block on the chunk loader. Only the dragon
     // fight needs to change blocks and entities across regions.
     async fn finish_world_tick(self: &Arc<Self>) -> Result<(), super::region::RegionAccessError> {
+        self.entity_index.clear_explosion_query_cache();
         if self.dragon_fight.is_some() {
             let idle = self
                 .run_simulation(|world| {

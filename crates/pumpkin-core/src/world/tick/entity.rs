@@ -250,7 +250,7 @@ impl EntityTicks {
         let islands = island_schedule
             .filter(|_| {
                 self.should_split(indices.len())
-                    && Arc::ptr_eq(&world.entities.load(), &self.entities)
+                    && world.entities.is_snapshot_current(&self.entities)
                     && !indices.iter().any(|&i| {
                         self.entity(i).get_entity().entity_type
                             == &EntityType::COMMAND_BLOCK_MINECART
@@ -272,7 +272,7 @@ impl EntityTicks {
         // additional owners unless the region map changes.
         if islands.is_some()
             && (directory.revision() != revision
-                || !Arc::ptr_eq(&world.entities.load(), &self.entities))
+                || !world.entities.is_snapshot_current(&self.entities))
         {
             return Ok(indices.to_vec());
         }
@@ -296,7 +296,7 @@ impl EntityTicks {
                 let planned = first_turn_local
                     && offset == 0
                     && directory.revision() == revision
-                    && Arc::ptr_eq(&world.entities.load(), &self.entities)
+                    && world.entities.is_snapshot_current(&self.entities)
                     && !entity.get_entity().has_passengers();
                 if !planned
                     && world
@@ -631,7 +631,7 @@ impl World {
         let base = entity.get_entity();
         !base.is_removed()
             && base.world.load().uuid == self.uuid
-            && (Arc::ptr_eq(&self.entities.load(), &plan.entities)
+            && (self.entities.is_snapshot_current(&plan.entities)
                 || self
                     .get_entity_by_id(base.entity_id)
                     .is_some_and(|current| Arc::ptr_eq(&current, entity)))
