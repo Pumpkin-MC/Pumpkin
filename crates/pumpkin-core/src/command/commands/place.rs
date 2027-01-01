@@ -9,6 +9,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::hash_block_pos;
 use pumpkin_util::text::TextComponent;
+use pumpkin_world::generation::height_limit::HeightLimitView;
 use pumpkin_world::generation::proto_chunk::ProtoChunk;
 use pumpkin_world::world::{BlockAccessor, WorldPortalExt};
 
@@ -24,6 +25,7 @@ use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::world::block_placer::WorldBlockPlacer;
+use crate::world::chunks::generation_cache::WorldGenerationCache;
 use pumpkin_world::generation::feature::configured_features::CONFIGURED_FEATURES;
 use pumpkin_world::generation::feature::placed_features::{Feature, PLACED_FEATURES};
 use pumpkin_world::generation::structure::structures::StructureGeneratorContext;
@@ -58,6 +60,14 @@ static STRUCTURE_INVALID: CommandErrorType<1> = CommandErrorType::new(
 static FEATURE_INVALID: CommandErrorType<1> = CommandErrorType::new(
     translation::java::COMMANDS_PLACE_FEATURE_INVALID,
     "commands.place.feature.invalid",
+);
+static FEATURE_FAILED: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::COMMANDS_PLACE_FEATURE_FAILED,
+    "commands.place.feature.failed",
+);
+static NOT_LOADED: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::ARGUMENT_POS_UNLOADED,
+    translation::java::ARGUMENT_POS_UNLOADED,
 );
 
 const CHUNK_DIM: i32 = 16;
@@ -576,75 +586,37 @@ impl CommandExecutor for PlaceFeatureExecutor {
             BlockPos::new(p.x as i32, p.y as i32, p.z as i32)
         });
 
-        let world_gen = context.world().level.world_gen();
-        let cx = block_pos.0.x >> 4;
-        let cz = block_pos.0.z >> 4;
-        let mut chunk = ProtoChunk::new(cx, cz, &world_gen);
-        let generation_bottom_y = chunk.generation_bottom_y();
-        let generation_height = chunk.generation_height();
-        let chunk_min_y = chunk.bottom_y() as i32;
-        let chunk_height = chunk.height() as i32;
-        let surface_y = ground_y(block_pos.0.y, chunk_min_y, chunk_height);
-
-        let ground = surface_y as i16;
-        chunk.flat_surface_height_map = [ground; 256];
-        chunk.flat_ocean_floor_height_map = [ground; 256];
-        chunk.flat_motion_blocking_height_map = [ground; 256];
-        chunk.flat_motion_blocking_no_leaves_height_map = [ground; 256];
-
-        // Feature generation runs against a synthetic solid terrain, not the
-        // live chunk. Features that depend on existing air, caves, or fluids
-        // may therefore differ from normal world generation.
-        for x in 0..CHUNK_DIM {
-            for z in 0..CHUNK_DIM {
-                for y in chunk_min_y..surface_y {
-                    chunk.set_block_state(x, y, z, Block::STONE.default_state);
-                }
-                chunk.set_block_state(x, surface_y, z, Block::GRASS_BLOCK.default_state);
-            }
+        let world = context.world();
+        if !world.has_chunks_at(
+            block_pos.0.x - CHUNK_DIM,
+            block_pos.0.z - CHUNK_DIM,
+            block_pos.0.x + CHUNK_DIM,
+            block_pos.0.z + CHUNK_DIM,
+        ) {
+            return Err(NOT_LOADED.create_without_context());
         }
 
-        let snapshot = snapshot_blocks(&chunk, cx, cz, chunk_min_y, chunk_height);
-
-        let reg = CommandBlockRegistry;
+        let portal = world.level.world_portal.load_full();
+        let Some(portal) = portal.as_ref() else {
+            return Err(FEATURE_FAILED.create_without_context());
+        };
+        let mut cache = WorldGenerationCache::new(world.clone(), &block_pos);
         let seed = hash_block_pos(block_pos.0.x, block_pos.0.y, block_pos.0.z) as u64;
         let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(seed));
-
-        configured.generate(
-            &mut chunk,
-            &reg,
-            generation_bottom_y,
-            generation_height,
+        let (min_y, height) = (cache.bottom_y(), cache.height());
+        let placed_any = configured.generate(
+            &mut cache,
+            &**portal,
+            min_y,
+            height,
             key,
             &mut random,
             block_pos,
         );
-
-        let mut placer = WorldBlockPlacer::new(context.world());
-        apply_delta(
-            &chunk,
-            &snapshot,
-            cx,
-            cz,
-            chunk_min_y,
-            chunk_height,
-            &mut placer,
-        );
-
-        for nbt in chunk.pending_block_entities.drain(..) {
-            placer.block_entity_nbts.push(nbt);
+        cache.apply();
+        if !placed_any {
+            return Err(FEATURE_FAILED.create_without_context());
         }
-
-        placer.finalize();
-        for tick in chunk.block_ticks {
-            context
-                .world()
-                .schedule_block_tick(tick.value, tick.position, 0, tick.priority);
-        }
-        context
-            .world()
-            .queue_block_updates(&placer.changed_positions);
-        context.world().flush_block_updates();
 
         context.source.send_feedback(
             pumpkin_macros::translate_cross!(

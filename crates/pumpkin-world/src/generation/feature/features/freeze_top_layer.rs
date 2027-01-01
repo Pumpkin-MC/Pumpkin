@@ -1,5 +1,4 @@
 use crate::generation::proto_chunk::GenerationCache;
-use crate::lighting::engine::{BlockLightProvider, LightProvider};
 use pumpkin_data::block_properties::{
     BlockProperties, GrassBlockLikeProperties, SnowLikeProperties,
 };
@@ -60,7 +59,7 @@ impl FreezeTopLayerFeature {
                         && (below_block.has_tag(tag::Block::MINECRAFT_SUPPORT_OVERRIDE_SNOW_LAYER)
                             || is_top_face_full(below.to_state())
                             || is_full_snow_layer(below))
-                        && block_light_at(chunk, x, y, z) < 10
+                        && chunk.get_block_light_level(&BlockPos::new(x, y, z)) < 10
                     {
                         chunk.set_block_state(&top_vec, Block::SNOW.default_state);
 
@@ -121,24 +120,6 @@ fn is_top_face_full(state: &BlockState) -> bool {
 // block as support, even though its collision shape is only 7/8 blocks tall.
 fn is_full_snow_layer(state: BlockStateId) -> bool {
     state.to_block_id() == BlockId::SNOW && SnowLikeProperties::from_state_id(state).layers == 8
-}
-
-/// Block light at a world position during generation. Sections without
-/// computed light read as 0, matching vanilla worldgen behavior.
-fn block_light_at<T: GenerationCache>(chunk: &T, x: i32, y: i32, z: i32) -> u8 {
-    let Some(proto) = chunk.get_chunk(x >> 4, z >> 4) else {
-        return 0;
-    };
-    let Ok(section_idx) = usize::try_from((y - i32::from(proto.bottom_y())) / 16) else {
-        return 0;
-    };
-    BlockLightProvider::get_light_proto(
-        proto,
-        section_idx,
-        (x & 15) as usize,
-        (y & 15) as usize,
-        (z & 15) as usize,
-    )
 }
 
 #[cfg(test)]
