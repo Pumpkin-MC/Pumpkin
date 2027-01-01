@@ -7,7 +7,6 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::LazyLock,
 };
 
 use serde::de::DeserializeOwned;
@@ -15,28 +14,15 @@ use serde::de::DeserializeOwned;
 /// The `minecraft` namespace of the vanilla datapack, relative to `assets/`.
 const VANILLA_DATA: &str = "datapack/data/minecraft";
 
-/// Finds assets beside the executable, falling back to the source checkout.
-// TODO: `main` only checks the checkout for the datapack, so old assets beside the executable go
-// unnoticed. Only the Android tests needed that folder, and codegen no longer runs there.
-static ASSETS_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
-    let bundled = std::env::current_exe()
-        .expect("Failed to locate codegen executable")
-        .with_file_name("assets");
-    if bundled.is_dir() {
-        bundled
-    } else {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")
-    }
-});
-
 /// Resolves a path relative to `assets/`.
 pub fn asset_path(path: &str) -> PathBuf {
-    ASSETS_DIR.join(path)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets")
+        .join(path)
 }
 
-/// Resolves a path relative to the vanilla datapack's `minecraft` namespace.
-fn data_path(path: &str) -> PathBuf {
-    ASSETS_DIR.join(VANILLA_DATA).join(path)
+pub fn vanilla_data_dir() -> PathBuf {
+    asset_path(VANILLA_DATA)
 }
 
 /// Parses a JSON file relative to `assets/`.
@@ -47,10 +33,29 @@ pub fn read_json<T: DeserializeOwned>(path: &str) -> T {
 /// Parses every JSON file below a vanilla datapack directory, keyed by its
 /// path without extension (`adventure/root`).
 pub fn read_data_dir<T: DeserializeOwned>(dir: &str) -> BTreeMap<String, T> {
-    files_in(&data_path(dir), "json")
-        .into_iter()
-        .map(|file| (file.id, parse_json_file(&file.path)))
-        .collect()
+    let mut entries = BTreeMap::new();
+    read_entries(&vanilla_data_dir().join(dir), "", &mut entries);
+    entries
+}
+
+fn read_entries<T: DeserializeOwned>(dir: &Path, prefix: &str, entries: &mut BTreeMap<String, T>) {
+    let files = fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("failed to list {}: {error}", dir.display()));
+    for file in files {
+        let path = file
+            .unwrap_or_else(|error| panic!("failed to read entry in {}: {error}", dir.display()))
+            .path();
+        if path.is_dir() {
+            let prefix = format!("{prefix}{}/", file_name(&path));
+            read_entries(&path, &prefix, entries);
+        } else if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            let id = format!("{prefix}{}", file_name(&path.with_extension("")));
+            entries.insert(id, parse_json_file(&path));
+        }
+    }
 }
 
 fn parse_json_file<T: DeserializeOwned>(path: &Path) -> T {
@@ -60,43 +65,6 @@ fn parse_json_file<T: DeserializeOwned>(path: &Path) -> T {
 
 fn read_file(path: &Path) -> Vec<u8> {
     fs::read(path).unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()))
-}
-
-/// A data file and its id, the `/`-separated path below the listed directory
-/// without the extension.
-struct DataFile {
-    id: String,
-    path: PathBuf,
-}
-
-/// Lists every file with `extension` below `dir`, sorted by id so the output
-/// does not depend on the file system.
-fn files_in(dir: &Path, extension: &str) -> Vec<DataFile> {
-    fn visit(dir: &Path, prefix: &str, extension: &str, files: &mut Vec<DataFile>) {
-        for path in entries(dir) {
-            if path.is_dir() {
-                let prefix = format!("{prefix}{}/", file_name(&path));
-                visit(&path, &prefix, extension, files);
-            } else if path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
-            {
-                let id = format!("{prefix}{}", file_name(&path.with_extension("")));
-                files.push(DataFile { id, path });
-            }
-        }
-    }
-
-    let mut files = Vec::new();
-    visit(dir, "", extension, &mut files);
-    files.sort_by(|a, b| a.id.cmp(&b.id));
-    files
-}
-
-fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> {
-    fs::read_dir(dir)
-        .unwrap_or_else(|error| panic!("failed to list {}: {error}", dir.display()))
-        .map(|entry| entry.expect("failed to read directory entry").path())
 }
 
 fn file_name(path: &Path) -> String {

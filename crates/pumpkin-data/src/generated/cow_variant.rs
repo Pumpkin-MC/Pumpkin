@@ -27,9 +27,9 @@ impl CowVariant {
     #[must_use]
     pub const fn from_id(id: u8) -> Option<Self> {
         match id {
-            0u8 => Some(Self::Cold),
-            1u8 => Some(Self::Temperate),
-            2u8 => Some(Self::Warm),
+            0 => Some(Self::Cold),
+            1 => Some(Self::Temperate),
+            2 => Some(Self::Warm),
             _ => None,
         }
     }

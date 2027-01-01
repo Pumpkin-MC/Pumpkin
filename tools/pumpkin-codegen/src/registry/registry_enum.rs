@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use proc_macro2::{Ident, TokenStream};
+use proc_macro2::{Ident, Literal, TokenStream};
 use quote::{format_ident, quote};
 use serde::Deserialize;
 
@@ -152,7 +152,7 @@ impl<'a, T> RegistryEnum<'a, T> {
 
         let all_items = quote! { &[#(Self::#variants,)*] };
         let (all_const, all_body, from_id) = if indexed {
-            let ids = 0u8..;
+            let ids = (0..variants.len()).map(Literal::usize_unsuffixed);
             (
                 quote! { pub const ALL: &'static [Self] = #all_items; },
                 quote! { Self::ALL },

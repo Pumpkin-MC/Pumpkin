@@ -25,8 +25,8 @@ impl CatSoundVariant {
     #[must_use]
     pub const fn from_id(id: u8) -> Option<Self> {
         match id {
-            0u8 => Some(Self::Classic),
-            1u8 => Some(Self::Royal),
+            0 => Some(Self::Classic),
+            1 => Some(Self::Royal),
             _ => None,
         }
     }

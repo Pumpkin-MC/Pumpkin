@@ -25,8 +25,8 @@ impl ZombieNautilusVariant {
     #[must_use]
     pub const fn from_id(id: u8) -> Option<Self> {
         match id {
-            0u8 => Some(Self::Temperate),
-            1u8 => Some(Self::Warm),
+            0 => Some(Self::Temperate),
+            1 => Some(Self::Warm),
             _ => None,
         }
     }

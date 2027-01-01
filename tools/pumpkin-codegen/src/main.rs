@@ -164,7 +164,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let mc_data_dir = std::path::Path::new("../../assets/datapack/data/minecraft");
+    let mc_data_dir = assets::vanilla_data_dir();
     if !mc_data_dir.is_dir() {
         println!(
             "Vanilla datapack missing. Triggering pumpkin-data build script to download it..."
