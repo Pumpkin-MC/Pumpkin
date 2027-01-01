@@ -202,6 +202,7 @@ pub trait InventoryPlayer: Send + Sync {
         _level_requirements: &[i32; 3],
         _enchantment_id: &[i32; 3],
         _enchantment_level: &[i32; 3],
+        _first_offer_id: u32,
     ) {
     }
 

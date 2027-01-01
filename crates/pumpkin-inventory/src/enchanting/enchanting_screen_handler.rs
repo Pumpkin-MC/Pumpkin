@@ -1,5 +1,6 @@
 use std::any::Any;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::inventory::Inventory;
 use pumpkin_data::Enchantment;
@@ -54,6 +55,12 @@ impl Slot for LapisSlot {
     }
 }
 
+fn next_offer_id() -> u32 {
+    // Shared by all tables, so an offer from a closed screen never matches a new one.
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    NEXT.fetch_add(3, Ordering::Relaxed)
+}
+
 pub struct EnchantingTableScreenHandler {
     pub inventory: Arc<dyn Inventory>,
     behaviour: ScreenHandlerBehaviour,
@@ -62,6 +69,8 @@ pub struct EnchantingTableScreenHandler {
     pub enchantment_level: [i32; 3],
     pub enchantment_seed: i32,
     pub bookshelf_count: i32,
+    /// Id of the first of the three offers last sent to a Bedrock client.
+    first_offer_id: u32,
 }
 
 impl EnchantingTableScreenHandler {
@@ -80,6 +89,7 @@ impl EnchantingTableScreenHandler {
             enchantment_level: [-1; 3],
             enchantment_seed,
             bookshelf_count,
+            first_offer_id: next_offer_id(),
         };
 
         // Enchanting slots: 0 is item, 1 is lapis
@@ -92,7 +102,18 @@ impl EnchantingTableScreenHandler {
         handler
     }
 
+    /// Returns the button for a selected offer, or `None` if the offer is no longer current.
+    #[must_use]
+    pub fn offer_button(&self, offer_id: u32) -> Option<i32> {
+        offer_id
+            .checked_sub(self.first_offer_id)
+            .filter(|button| *button < 3)
+            .map(|button| button as i32)
+    }
+
     pub fn update_enchantments(&mut self, player: &dyn InventoryPlayer) {
+        // A selection made against the previous offers must not apply to these.
+        self.first_offer_id = next_offer_id();
         let item = self.inventory.get_stack(0);
 
         if item.is_empty() || item.has_enchantments() {
@@ -301,6 +322,7 @@ impl EnchantingTableScreenHandler {
                 &self.level_requirements,
                 &self.enchantment_id,
                 &self.enchantment_level,
+                self.first_offer_id,
             );
         }
     }

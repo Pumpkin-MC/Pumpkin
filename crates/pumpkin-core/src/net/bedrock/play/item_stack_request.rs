@@ -598,14 +598,13 @@ impl BedrockClient {
                             if screen_handler.window_type()
                                 == Some(pumpkin_data::screen::WindowType::Enchantment)
                             {
-                                let button_id = if recipe_id.0 < 3 {
-                                    recipe_id.0 as i32
-                                } else {
-                                    recipe_id.0.saturating_sub(1) as i32
-                                };
-                                if (0..3).contains(&button_id)
-                                    && screen_handler.on_button_click(player.as_ref(), button_id)
-                                {
+                                let button_id = screen_handler
+                                    .as_any()
+                                    .downcast_ref::<EnchantingTableScreenHandler>()
+                                    .and_then(|table| table.offer_button(recipe_id.0));
+                                if button_id.is_some_and(|button_id| {
+                                    screen_handler.on_button_click(player.as_ref(), button_id)
+                                }) {
                                     let enchanted_item =
                                         screen_handler.get_behaviour().slots[0].get_cloned_stack();
                                     let lapis_item =

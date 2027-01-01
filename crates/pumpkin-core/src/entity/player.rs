@@ -11507,6 +11507,7 @@ impl InventoryPlayer for Player {
         level_requirements: &[i32; 3],
         enchantment_id: &[i32; 3],
         enchantment_level: &[i32; 3],
+        first_offer_id: u32,
     ) {
         use pumpkin_protocol::bedrock::{
             client::player_enchant_options::{
@@ -11524,7 +11525,11 @@ impl InventoryPlayer for Player {
             let cost = level_requirements[i];
             let enc_id = enchantment_id[i];
             let enc_lvl = enchantment_level[i];
-            if cost <= 0 || enc_id < 0 || enc_lvl <= 0 {
+            // An option whose cost does not fit the packet cannot be shown truthfully.
+            let Ok(cost) = u8::try_from(cost) else {
+                continue;
+            };
+            if cost == 0 || enc_id < 0 || enc_lvl <= 0 {
                 continue;
             }
             let Some(enc) = u8::try_from(enc_id)
@@ -11550,7 +11555,7 @@ impl InventoryPlayer for Player {
                 format!("{} {roman}", enc.name)
             };
             options.push(BedrockEnchantOption {
-                cost: cost.clamp(1, u8::MAX as i32) as u8,
+                cost,
                 slot: i as i32,
                 equip_enchantments: vec![BedrockEnchantData {
                     id: bedrock_id as u8,
@@ -11559,7 +11564,7 @@ impl InventoryPlayer for Player {
                 held_enchantments: Vec::new(),
                 self_enchantments: Vec::new(),
                 name,
-                option_id: i as u32,
+                option_id: first_offer_id + i as u32,
             });
         }
 
