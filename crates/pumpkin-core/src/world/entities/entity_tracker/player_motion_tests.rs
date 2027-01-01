@@ -234,3 +234,178 @@ async fn a_cancelled_recovery_must_succeed_before_the_next_delta() -> Result<(),
     server.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn coalesced_player_move_batches_and_skips_viewers_paired_after_snapshot() -> Result<(), Error>
+{
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (actor, _peer) = java_sound_recipient(&server, &world, "Coalesced")?;
+    let (viewer, viewer_peer) = java_sound_recipient(&server, &world, "Existing")?;
+    let mut viewer_reader = TCPNetworkDecoder::new(BufReader::new(viewer_peer));
+    let entity = actor.get_entity();
+    entity.set_pos(Vector3::new(10.0, 64.0, 10.0));
+    entity.set_rotation(0.0, 0.0);
+    entity.head_yaw.store(0.0);
+    entity.on_ground.store(true, Relaxed);
+    let tracked = track(&world, &actor)?;
+    tracked.add_pairing(&viewer);
+    packets(&viewer, &mut viewer_reader).await?;
+
+    // Multiple moves before flush coalesce into one relative delta.
+    entity.set_pos(Vector3::new(10.5, 64.0, 10.0));
+    tracked.mark_player_move_dirty();
+    entity.set_pos(Vector3::new(11.0, 64.0, 10.0));
+    tracked.mark_player_move_dirty();
+
+    // Simulate a late viewer pairing after `take_pending_player_move_encoded` published the
+    // new baseline (`X=11`): `spawn_move_seq` must prevent double-applying the `+1` delta.
+    let pending = tracked
+        .take_pending_player_move_encoded(&world)
+        .ok_or("Expected encoded move")?;
+    let seq = pending.seq;
+    let (first, second) = pending.java.ok_or("Expected Java move bytes")?;
+    let (late_viewer, late_peer) = java_sound_recipient(&server, &world, "Late")?;
+    let mut late_reader = TCPNetworkDecoder::new(BufReader::new(late_peer));
+    tracked.add_pairing(&late_viewer);
+    // Drain initial spawn packets for `late_viewer`.
+    let spawn_packets = packets(&late_viewer, &mut late_reader).await?;
+    assert!(!spawn_packets.is_empty());
+
+    tracked.send_encoded_player_move(&world, Some(seq), &first, second.as_ref());
+
+    let existing_sent = packets(&viewer, &mut viewer_reader).await?;
+    assert_eq!(existing_sent.len(), 1);
+    assert_packet(
+        &existing_sent[0],
+        &CUpdateEntityPos::new(VarInt(actor.entity_id()), Vector3::new(4096, 0, 0), true),
+    )?;
+    // `late_viewer` already spawned at `X=11` (`spawn_move_seq == seq`) and must not get `+1`.
+    assert!(packets(&late_viewer, &mut late_reader).await?.is_empty());
+
+    // Also exercise the `>= 16` player batched path in `EntityTracker::update_tracked`.
+    let mut extra_players = vec![actor.clone(), viewer.clone(), late_viewer.clone()];
+    for i in 0..14 {
+        let (p, _peer) = java_sound_recipient(&server, &world, &format!("Crowd{i}"))?;
+        extra_players.push(p);
+    }
+    entity.set_pos(Vector3::new(12.0, 64.0, 10.0));
+    tracked.mark_player_move_dirty();
+    EntityTracker::update_tracked(&world, std::slice::from_ref(&tracked), &extra_players);
+    let batched_existing = packets(&viewer, &mut viewer_reader).await?;
+    let batched_late = packets(&late_viewer, &mut late_reader).await?;
+    assert_eq!(batched_existing.len(), 1);
+    assert_eq!(batched_late.len(), 1);
+    assert_packet(
+        &batched_existing[0],
+        &CUpdateEntityPos::new(VarInt(actor.entity_id()), Vector3::new(4096, 0, 0), true),
+    )?;
+    assert_packet(
+        &batched_late[0],
+        &CUpdateEntityPos::new(VarInt(actor.entity_id()), Vector3::new(4096, 0, 0), true),
+    )?;
+
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn same_world_teleport_sends_one_sync_and_confirm_rotation_updates_tracker()
+-> Result<(), Error> {
+    use crate::plugin::api::events::player::player_teleport::TeleportCause;
+    use pumpkin_protocol::java::server::play::SConfirmTeleport;
+
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (actor, _actor_peer) = java_sound_recipient(&server, &world, "Teleporter")?;
+    let (viewer, viewer_peer) = java_sound_recipient(&server, &world, "Watcher")?;
+    let mut viewer_reader = TCPNetworkDecoder::new(BufReader::new(viewer_peer));
+    let entity = actor.get_entity();
+    entity.set_pos(Vector3::new(2.0, 64.0, 2.0));
+    entity.set_rotation(0.0, 0.0);
+    entity.on_ground.store(true, Relaxed);
+    let tracked = track(&world, &actor)?;
+    tracked.add_pairing(&viewer);
+    viewer
+        .watched_section
+        .store(pumpkin_world::cylindrical_chunk_iterator::Cylindrical::new(
+            Vector2::new(0, 0),
+            std::num::NonZeroU8::new(4).ok_or("view distance is non-zero")?,
+        ));
+    packets(&viewer, &mut viewer_reader).await?;
+
+    // Same-world teleport must emit a single position sync (plus `CHeadRot` when head yaw
+    // changed), not a duplicate move from `send_committed_teleport`.
+    let dest = Vector3::new(5.0, 64.0, 2.0);
+    actor.teleport_with_cause(
+        dest,
+        Some(90.0),
+        Some(15.0),
+        world.clone(),
+        TeleportCause::Command,
+    );
+    let sent = packets(&viewer, &mut viewer_reader).await?;
+    assert_eq!(sent.len(), 2);
+    assert_packet(
+        &sent[0],
+        &CEntityPositionSync::new(
+            VarInt(actor.entity_id()),
+            dest,
+            Vector3::default(),
+            90.0,
+            15.0,
+            90.0,
+            true,
+        ),
+    )?;
+    assert_packet(
+        &sent[1],
+        &CHeadRot::new(VarInt(actor.entity_id()), pack_degrees(90.0)),
+    )?;
+
+    // A pure position teleport without rotation change emits only one `CEntityPositionSync`.
+    let dest2 = Vector3::new(15.0, 64.0, 2.0);
+    actor.teleport_with_cause(dest2, None, None, world.clone(), TeleportCause::Command);
+    let sent2 = packets(&viewer, &mut viewer_reader).await?;
+    assert_eq!(sent2.len(), 1);
+    assert_packet(
+        &sent2[0],
+        &CEntityPositionSync::new(
+            VarInt(actor.entity_id()),
+            dest2,
+            Vector3::default(),
+            90.0,
+            15.0,
+            90.0,
+            true,
+        ),
+    )?;
+
+    // Confirming the teleport with a different client rotation must mark the tracker dirty
+    // so the updated rotation is published and cached for future pairings.
+    let teleport_id = actor.teleport_id_count.load(Relaxed);
+    let actor_java = actor.client.java().ok_or("Expected Java actor")?;
+    actor_java.handle_confirm_teleport(
+        &actor,
+        &SConfirmTeleport {
+            teleport_id: VarInt(teleport_id),
+            position: dest2,
+            yaw: 180.0,
+            pitch: -10.0,
+        },
+    );
+    tracked.send_pending_player_move(&world);
+    let rot_packets = packets(&viewer, &mut viewer_reader).await?;
+    assert!(!rot_packets.is_empty());
+    assert_eq!(entity.last_sent_yaw.load(Relaxed), pack_degrees(-180.0));
+    assert_eq!(entity.last_sent_pitch.load(Relaxed), pack_degrees(-10.0));
+    assert_eq!(
+        entity.last_sent_head_yaw.load(Relaxed),
+        pack_degrees(-180.0)
+    );
+
+    server.shutdown().await;
+    Ok(())
+}

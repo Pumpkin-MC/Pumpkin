@@ -1,6 +1,6 @@
 use crate::entity::ai::goal::move_to_target_pos::MoveToTargetPos;
 use crate::entity::ai::goal::step_and_destroy_block::{StepAndDestroyBlockGoal, Stepping};
-use crate::entity::ai::goal::{Controls, Goal, ParentHandle};
+use crate::entity::ai::goal::{Controls, Goal, GoalReach, ParentHandle};
 use crate::entity::mob::Mob;
 use crate::world::World;
 use pumpkin_data::Block;
@@ -37,6 +37,10 @@ impl DestroyEggGoal {
 }
 
 impl Goal for DestroyEggGoal {
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+        self.step_and_destroy_block_goal.tick_reach(mob, running)
+    }
+
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         self.step_and_destroy_block_goal.can_start(mob)
     }
@@ -102,6 +106,23 @@ impl MoveToTargetPos for DestroyEggGoal {
     fn is_target_pos(&self, world: &World, block_pos: BlockPos) -> bool {
         self.step_and_destroy_block_goal
             .is_target_pos(world, block_pos)
+    }
+
+    fn has_candidate_in_range(
+        &self,
+        world: &World,
+        center: BlockPos,
+        range: i32,
+        lowest_y: i32,
+        max_y_difference: i32,
+    ) -> bool {
+        self.step_and_destroy_block_goal.has_target_block_in_range(
+            world,
+            center,
+            range,
+            lowest_y,
+            max_y_difference,
+        )
     }
 
     fn get_desired_distance_to_target(&self) -> f64 {

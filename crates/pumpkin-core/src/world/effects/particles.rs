@@ -19,9 +19,17 @@ impl World {
         particle_count: i32,
         particle: Particle,
     ) {
-        for player in self.players.load().iter() {
-            player.spawn_particle(position, offset, max_speed, particle_count, particle);
-        }
+        let packet = CParticle::new(
+            false,
+            false,
+            position,
+            offset,
+            max_speed,
+            particle_count,
+            VarInt(particle.to_id() as i32),
+            &[],
+        );
+        self.broadcast_particle_in_range(&packet);
     }
 
     /// Spawns `minecraft:block` particles textured like the given block state.
@@ -47,7 +55,7 @@ impl World {
             (pumpkin_data::particle::Particle::Block.to_id() as i32).into(),
             &data,
         );
-        self.broadcast_packet_all(&packet);
+        self.broadcast_particle_in_range(&packet);
     }
 
     pub fn spawn_block_crumble(
@@ -105,19 +113,30 @@ impl World {
 
     fn broadcast_particle_in_range(&self, packet: &CParticle<'_>) {
         let radius: f64 = if packet.force_spawn { 512.0 } else { 32.0 };
-        let players = self.players.load();
-        Self::broadcast_java_players(
-            packet,
-            players.iter().filter(|player| {
-                player
+        let radius_sq = radius * radius;
+        let pad = radius + 2.0;
+        let players = self.players.load_full();
+        let mut recipients = Vec::new();
+        self.entity_index.for_each_player_in_xz(
+            &players,
+            packet.position.x - pad,
+            packet.position.x + pad,
+            packet.position.z - pad,
+            packet.position.z + pad,
+            |player| {
+                if player
                     .get_entity()
                     .block_pos
                     .load()
                     .to_centered_f64()
                     .squared_distance_to_vec(&packet.position)
-                    < radius.powi(2)
-            }),
+                    < radius_sq
+                {
+                    recipients.push(player.clone());
+                }
+            },
         );
+        Self::broadcast_java_players(packet, recipients.iter());
     }
 
     /// Spawns `minecraft:item` particles textured like `stack`.
@@ -146,7 +165,7 @@ impl World {
             (pumpkin_data::particle::Particle::Item.to_id() as i32).into(),
             &data,
         );
-        self.broadcast_packet_all(&packet);
+        self.broadcast_particle_in_range(&packet);
     }
 
     /// Spawns a cluster of particles in the world for all players in range.
@@ -168,6 +187,6 @@ impl World {
             (particle.to_id() as i32).into(),
             &[],
         );
-        self.broadcast_packet_all(&packet);
+        self.broadcast_particle_in_range(&packet);
     }
 }

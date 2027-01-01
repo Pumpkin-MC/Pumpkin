@@ -21,7 +21,7 @@ pub struct GameTestOptions {
 }
 
 #[derive(Parser)]
-#[command(name = "pumpkin")]
+#[command(name = "pumpkin", version)]
 struct GameTestArgs {
     /// The path to the test server world. Only empty or marked `GameTest` folders are replaced.
     #[arg(long, default_value = "gametestserver")]
@@ -49,7 +49,7 @@ struct GameTestArgs {
 
 /// Holds the recognised options for dedicated startup.
 #[derive(Debug, Eq, Parser, PartialEq)]
-#[command(name = "pumpkin")]
+#[command(name = "pumpkin", version)]
 pub struct DedicatedServerOptions {
     #[arg(long = "convert-world")]
     pub convert_world: Option<String>,
@@ -76,7 +76,8 @@ fn parse_dedicated_args(
                     known.extend(args.next_if(|value| !value.starts_with('-')));
                 }
             }
-            "--init-settings" | "--initSettings" | "--force-upgrade" | "--forceUpgrade" => {
+            "--init-settings" | "--initSettings" | "--force-upgrade" | "--forceUpgrade" | "-V"
+            | "--version" => {
                 known.push(arg);
             }
             _ => warn_unknown(&arg),
@@ -160,6 +161,24 @@ mod tests {
                     report: Some(path),
                     ..
                 })) if path == Path::new(expected)
+            ));
+        }
+    }
+
+    #[test]
+    fn version_flag_displays_version() {
+        for args in [
+            vec!["--version"],
+            vec!["-V"],
+            vec!["--tests", "--version"],
+            vec!["--tests", "-V"],
+        ] {
+            let result = parse_startup_command(args.into_iter().map(str::to_owned), |_| {});
+            assert!(matches!(
+                result,
+                Err(error)
+                    if error.kind() == clap::error::ErrorKind::DisplayVersion
+                        && error.to_string().contains(env!("CARGO_PKG_VERSION"))
             ));
         }
     }

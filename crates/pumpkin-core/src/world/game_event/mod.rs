@@ -215,7 +215,7 @@ impl World {
                 }
             }
         }
-        for entity in self.entity_index.listeners(self.entities.load_full(), area) {
+        for entity in self.entity_index.listeners(&self.entities, area) {
             let Some(mob) = entity.get_mob() else {
                 continue;
             };
@@ -248,6 +248,31 @@ impl World {
             if let Some(listener) = entity.game_event_listener() {
                 listener.handle_game_event(self, event, context, position);
             }
+        }
+    }
+
+    pub fn emit_game_event(&self, event_key: impl Into<String>, position: Vector3<f64>) {
+        self.emit_game_event_with_context(event_key, position, &GameEventContext::new(None, None));
+    }
+
+    pub fn emit_game_event_with_context(
+        &self,
+        event_key: impl Into<String>,
+        position: Vector3<f64>,
+        context: &GameEventContext<'_>,
+    ) {
+        let mut event = crate::plugin::api::events::world::generic_game::GenericGameEvent::new(
+            event_key.into(),
+            position,
+        );
+        if let Some(server) = self.server.upgrade() {
+            event = server.plugin_manager.fire_blocking(&server, event);
+        }
+        if event.cancelled {
+            return;
+        }
+        if let Some(kind) = pumpkin_data::game_event::GameEvent::from_name(&event.event_key) {
+            self.post_game_event(kind, event.position, context);
         }
     }
 }

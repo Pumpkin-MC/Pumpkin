@@ -61,7 +61,7 @@ use pumpkin_protocol::{
 use pumpkin_util::math::vector3::Axis;
 use pumpkin_util::math::{
     boundingbox::{BoundingBox, EntityDimensions},
-    get_section_cord, pack_degrees,
+    get_section_cord,
     position::BlockPos,
     vector2::Vector2,
     vector3::Vector3,
@@ -666,6 +666,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     /// The team on the server's scoreboard, ignoring any scoreboard a plugin gave the player.
     fn get_shared_team(&self) -> Option<crate::world::scoreboard::Team> {
         let world = self.get_entity().world.load();
+        if !world.scoreboard_has_teams.load(Ordering::Acquire) {
+            return None;
+        }
         let scoreboard = world
             .scoreboard
             .lock()
@@ -690,6 +693,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     fn get_shared_team_name(&self) -> Option<String> {
         let world = self.get_entity().world.load();
+        if !world.scoreboard_has_teams.load(Ordering::Acquire) {
+            return None;
+        }
         let scoreboard = world
             .scoreboard
             .lock()
@@ -1799,7 +1805,11 @@ pub fn position_rider(vehicle: &dyn EntityBase, passenger: &dyn EntityBase) {
             let (own, own_scale) = attachments_of(passenger);
             attachment_point(own.vehicle, own_scale, passenger_entity.yaw.load())
         });
-    passenger_entity.set_pos(vehicle_entity.pos.load() + seat - offset);
+    let new_pos = vehicle_entity.pos.load() + seat - offset;
+    passenger_entity.set_pos(new_pos);
+    if passenger.get_player().is_some() {
+        passenger_entity.last_sent_pos.store(new_pos);
+    }
     vehicle.on_rider_positioned(passenger);
 }
 
@@ -1870,6 +1880,8 @@ pub enum LeashTick {
     Elastic(Arc<dyn EntityBase>),
     CloseRange(Arc<dyn EntityBase>),
 }
+
+pub(crate) type ActivePathEnd = Arc<AtomicCell<Option<(BlockPos, u32)>>>;
 
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
 #[repr(C)]
@@ -1996,6 +2008,8 @@ pub struct Entity {
 
     pub current_biome: ArcSwap<&'static Biome>,
     pub last_biome_update_pos: AtomicCell<BlockPos>,
+    /// Active navigation path endpoint and node count, for sound `send_block_updated` reach bounds.
+    pub(crate) active_path_end: ActivePathEnd,
 
     pub portal_cooldown: AtomicU32,
 
@@ -2164,6 +2178,16 @@ impl EntityBoundingBox {
 
     /// Publishes bounds and their spatial index membership together.
     pub fn store(&self, bounds: BoundingBox) {
+        let prev = self.value.load();
+        if prev.min.x.to_bits() == bounds.min.x.to_bits()
+            && prev.min.y.to_bits() == bounds.min.y.to_bits()
+            && prev.min.z.to_bits() == bounds.min.z.to_bits()
+            && prev.max.x.to_bits() == bounds.max.x.to_bits()
+            && prev.max.y.to_bits() == bounds.max.y.to_bits()
+            && prev.max.z.to_bits() == bounds.max.z.to_bits()
+        {
+            return;
+        }
         let index = self
             .index
             .read()
@@ -2356,6 +2380,7 @@ impl Entity {
             bounding_box,
             entity_dimension: AtomicCell::new(bounding_box_size),
             default_dimensions: AtomicCell::new(None),
+            active_path_end: Arc::new(AtomicCell::new(None)),
             behavior: None,
             scale: AtomicCell::new(1.0),
             invulnerable: AtomicBool::new(false),
@@ -2887,6 +2912,11 @@ impl Entity {
         let pos = self.pos.load();
         if pos != new_position {
             self.pos.store(new_position);
+            if let Some((end, nodes)) = self.active_path_end.load() {
+                let reach = World::navigation_path_reach(end, new_position, nodes);
+                self.world.load().record_navigation_path_reach(reach);
+            }
+
             let bounds = self.current_bounding_box(new_position, &self.entity_dimension.load());
             let new_block_pos = BlockPos::floored_v(new_position);
             if new_block_pos == old_block_pos {
@@ -4786,25 +4816,16 @@ impl Entity {
         self.world.load().remove_entity(self);
     }
 
-    /// Vanilla `ClientboundAddEntityPacket(entity, serverEntity)`: tracker, not live.
-    /// Players live: tracker skips `send_changes` for them.
+    /// Vanilla `ClientboundAddEntityPacket(entity, serverEntity)`: tracker state, not live,
+    /// so viewers paired mid-tick before `EntityTracker` flushes coalesced movement do not
+    /// apply the pending relative delta on top of the already-updated live position.
     fn spawn_state(&self) -> SpawnState {
-        if self.entity_type == &EntityType::PLAYER {
-            SpawnState {
-                pos: self.pos.load(),
-                velocity: self.velocity.load(),
-                pitch: pack_degrees(self.pitch.load()),
-                yaw: pack_degrees(self.yaw.load()),
-                head_yaw: pack_degrees(self.head_yaw.load()),
-            }
-        } else {
-            SpawnState {
-                pos: self.last_sent_pos.load(),
-                velocity: self.last_sent_velocity.load(),
-                pitch: self.last_sent_pitch.load(Relaxed),
-                yaw: self.last_sent_yaw.load(Relaxed),
-                head_yaw: self.last_sent_head_yaw.load(Relaxed),
-            }
+        SpawnState {
+            pos: self.last_sent_pos.load(),
+            velocity: self.last_sent_velocity.load(),
+            pitch: self.last_sent_pitch.load(Relaxed),
+            yaw: self.last_sent_yaw.load(Relaxed),
+            head_yaw: self.last_sent_head_yaw.load(Relaxed),
         }
     }
 
@@ -7464,6 +7485,38 @@ impl Entity {
 
             // Phase 2: Teleport to safety (unblocks movement)
             if let Some(player) = passenger.get_player() {
+                if let Some(tracked) = world
+                    .entity_tracker
+                    .get_tracked_entity(passenger_entity.entity_id)
+                {
+                    tracked.sync_sent_player_transform(passenger_entity);
+                }
+                let on_ground = passenger_entity.on_ground.load(Relaxed);
+                world.send_to_tracking_players_editioned(
+                    passenger_entity,
+                    &CEntityPositionSync::new(
+                        passenger_entity.entity_id.into(),
+                        dismount_pos,
+                        Vector3::new(0.0, 0.0, 0.0),
+                        passenger_entity.yaw.load(),
+                        passenger_entity.pitch.load(),
+                        passenger_entity.head_yaw.load(),
+                        on_ground,
+                    ),
+                    &player.bedrock_move_packet(
+                        pumpkin_protocol::bedrock::client::CMovePlayer::MODE_TELEPORT,
+                        on_ground,
+                        0,
+                    ),
+                );
+                world.send_to_tracking_players_bedrock(
+                    passenger_entity,
+                    &player.bedrock_move_packet(
+                        pumpkin_protocol::bedrock::client::CMovePlayer::MODE_NORMAL,
+                        on_ground,
+                        0,
+                    ),
+                );
                 if let Some(id) = teleport_id {
                     player.get_entity().set_pos(dismount_pos);
                     // Update awaiting_teleport with the real dismount position, unless a

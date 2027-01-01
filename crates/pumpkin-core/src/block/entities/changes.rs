@@ -5,59 +5,54 @@
 //! so it defers both until after the tick. A change queues its entity's position once, so the
 //! flush visits only the entities that changed instead of every block entity in the world.
 
-mod lock;
-
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Weak};
 
-use crossbeam::queue::SegQueue;
 use dashmap::DashMap;
+use parking_lot::Mutex;
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
-use pumpkin_world::region::cell_at;
 use rustc_hash::FxBuildHasher;
 
-use lock::Lock;
-
 /// Positions of block entities that changed since the flush last saw them.
-type ChangeQueue = SegQueue<BlockPos>;
+/// Only push or drain under this lock. World lookups and callbacks run after it is released.
+type ChangeQueue = Mutex<Vec<BlockPos>>;
 
-/// One [`ChangeQueue`] per region cell. Cells never move between queues when regions merge or
-/// split, so a region finds all its changes, and only those, in the cells it owns.
+/// A region can contain inactive chunks. Leave their changes queued until they tick.
 #[derive(Default)]
-pub struct ChangeQueues(DashMap<Vector2<i32>, Arc<ChangeQueue>, FxBuildHasher>);
+pub(crate) struct ChangeQueues(DashMap<Vector2<i32>, Arc<ChangeQueue>, FxBuildHasher>);
 
 impl ChangeQueues {
-    /// Connects the entity to the queue of its cell.
+    /// Called under the live block entity shard lock, like [`Self::remove_chunk`].
     pub(crate) fn attach(&self, changes: &BlockEntityChanges, pos: BlockPos) {
-        // The guard keeps `remove_unused` away until the entity holds the queue.
-        let queue = self.0.entry(cell_at(pos.chunk_position())).or_default();
+        let queue = self.0.entry(pos.chunk_position()).or_default();
         changes.attach(&queue, pos);
     }
 
-    /// Takes the queued positions of these cells.
-    pub(crate) fn drain(&self, cells: &[Vector2<i32>]) -> Vec<BlockPos> {
+    pub(crate) fn drain<'a>(
+        &self,
+        chunks: impl Iterator<Item = &'a Vector2<i32>>,
+    ) -> Vec<BlockPos> {
         let mut positions = Vec::new();
-        for cell in cells {
-            if let Some(queue) = self.0.get(cell) {
-                positions.extend(std::iter::from_fn(|| queue.pop()));
+        for chunk in chunks {
+            if let Some(queue) = self.0.get(chunk) {
+                positions.append(&mut queue.lock());
             }
         }
         positions
     }
 
-    /// Takes the queued positions of the whole world.
-    pub(crate) fn drain_all(&self) -> Vec<BlockPos> {
+    pub(crate) fn drain_matching(&self, include: impl Fn(Vector2<i32>) -> bool) -> Vec<BlockPos> {
         let mut positions = Vec::new();
         for queue in &self.0 {
-            positions.extend(std::iter::from_fn(|| queue.pop()));
+            if include(*queue.key()) {
+                positions.append(&mut queue.lock());
+            }
         }
         positions
     }
 
-    /// Drops the queue of the chunk's cell if no block entity is attached to it any more.
-    pub(crate) fn remove_unused(&self, chunk: Vector2<i32>) {
-        self.0
-            .remove_if(&cell_at(chunk), |_, queue| Arc::strong_count(queue) == 1);
+    pub(crate) fn remove_chunk(&self, chunk: &Vector2<i32>) {
+        self.0.remove(chunk);
     }
 }
 
@@ -78,10 +73,10 @@ pub(crate) struct PendingChanges {
 /// The change flags of one block entity, with one queue entry for all of them.
 pub struct BlockEntityChanges {
     bits: AtomicU8,
-    /// The cell's queue and the packed position (vanilla `BlockPos.asLong`), packed to keep
+    /// The chunk's queue and the packed position (vanilla `BlockPos.asLong`), packed to keep
     /// this at 32 bytes per block entity. Locked only by [`Self::attach`] and when a change
     /// queues the entity.
-    queue: Lock<Option<(Arc<ChangeQueue>, i64)>>,
+    queue: Mutex<Option<(Weak<ChangeQueue>, i64)>>,
 }
 
 impl Default for BlockEntityChanges {
@@ -95,7 +90,7 @@ impl BlockEntityChanges {
     pub const fn new() -> Self {
         Self {
             bits: AtomicU8::new(0),
-            queue: Lock::new(None),
+            queue: Mutex::new(None),
         }
     }
 
@@ -104,7 +99,7 @@ impl BlockEntityChanges {
     pub const fn new_unsaved() -> Self {
         Self {
             bits: AtomicU8::new(UNSAVED),
-            queue: Lock::new(None),
+            queue: Mutex::new(None),
         }
     }
 
@@ -112,8 +107,9 @@ impl BlockEntityChanges {
         let previous = self.bits.fetch_or(bits | QUEUED, Ordering::AcqRel);
         if previous & QUEUED == 0
             && let Some((queue, pos)) = &*self.queue.lock()
+            && let Some(queue) = queue.upgrade()
         {
-            queue.push(BlockPos::from_i64(*pos));
+            queue.lock().push(BlockPos::from_i64(*pos));
         }
     }
 
@@ -163,7 +159,7 @@ impl BlockEntityChanges {
     /// Connects the entity to a queue and queues it if it changed before. Replaces the queue of
     /// a previous world, like vanilla `BlockEntity.setLevel`.
     fn attach(&self, queue: &Arc<ChangeQueue>, pos: BlockPos) {
-        *self.queue.lock() = Some((queue.clone(), pos.as_long()));
+        *self.queue.lock() = Some((Arc::downgrade(queue), pos.as_long()));
         // A set flag may stand for an entry in the previous queue, so queue again below.
         let previous = self.bits.fetch_and(!QUEUED, Ordering::AcqRel);
         if previous & (UNSAVED | COMPARATOR) != 0 {
@@ -189,12 +185,12 @@ mod tests {
     use super::*;
 
     fn drain(queue: &ChangeQueue) -> Vec<BlockPos> {
-        std::iter::from_fn(|| queue.pop()).collect()
+        std::mem::take(&mut queue.lock())
     }
 
     #[test]
     fn a_change_queues_once_until_the_flush_sees_it() {
-        let queue = Arc::new(ChangeQueue::new());
+        let queue = Arc::new(ChangeQueue::default());
         let pos = BlockPos::new(1, 2, 3);
         let changes = BlockEntityChanges::new();
         changes.attach(&queue, pos);
@@ -224,7 +220,7 @@ mod tests {
 
     #[test]
     fn changes_before_attach_are_queued_by_attach() {
-        let queue = Arc::new(ChangeQueue::new());
+        let queue = Arc::new(ChangeQueue::default());
         let pos = BlockPos::new(-4, 70, 9);
         let changes = BlockEntityChanges::new();
         changes.mark_changed();
@@ -243,7 +239,10 @@ mod tests {
 
     #[test]
     fn attaching_to_another_world_moves_the_queue() {
-        let (first, second) = (Arc::new(ChangeQueue::new()), Arc::new(ChangeQueue::new()));
+        let (first, second) = (
+            Arc::new(ChangeQueue::default()),
+            Arc::new(ChangeQueue::default()),
+        );
         let pos = BlockPos::new(1, 2, 3);
         let changes = BlockEntityChanges::new();
         changes.attach(&first, pos);
@@ -261,7 +260,7 @@ mod tests {
 
     #[test]
     fn clearing_does_not_queue() {
-        let queue = Arc::new(ChangeQueue::new());
+        let queue = Arc::new(ChangeQueue::default());
         let changes = BlockEntityChanges::new();
         changes.attach(&queue, BlockPos::new(0, 0, 0));
         changes.clear_unsaved();
@@ -275,7 +274,10 @@ mod tests {
         const ROUNDS: usize = if cfg!(miri) { 20 } else { 2_000 };
         let pos = BlockPos::new(1, 2, 3);
         for _ in 0..ROUNDS {
-            let (first, second) = (Arc::new(ChangeQueue::new()), Arc::new(ChangeQueue::new()));
+            let (first, second) = (
+                Arc::new(ChangeQueue::default()),
+                Arc::new(ChangeQueue::default()),
+            );
             let changes = BlockEntityChanges::new();
             changes.attach(&first, pos);
             let start = std::sync::Barrier::new(2);
@@ -293,36 +295,22 @@ mod tests {
     }
 
     #[test]
-    fn a_drain_leaves_the_changes_of_other_cells() {
-        let queues = ChangeQueues::default();
-        // Chunk -1 is in cell -1, chunks 0 and 31 in cell 0, chunk 32 in cell 1.
-        let positions = [-1, 0, 511, 512].map(|x| BlockPos::new(x, 64, 0));
-        let changes = positions.map(|pos| {
-            let changes = BlockEntityChanges::new_unsaved();
-            queues.attach(&changes, pos);
-            changes
-        });
-        let mut own = queues.drain(&[Vector2::new(0, 0)]);
-        own.sort_unstable_by_key(|pos| pos.0.x);
-        assert_eq!(own, positions[1..3]);
-        assert_eq!(queues.drain(&[Vector2::new(1, 0)]), [positions[3]]);
-        assert_eq!(queues.drain_all(), [positions[0]]);
-        assert!(changes.iter().all(BlockEntityChanges::is_unsaved));
-    }
-
-    #[test]
-    fn a_queue_stays_while_an_entity_is_attached() {
+    fn a_retained_entity_does_not_keep_an_unloaded_queue_alive() -> Result<(), &'static str> {
         let queues = ChangeQueues::default();
         let pos = BlockPos::new(1, 2, 3);
         let changes = BlockEntityChanges::new();
         queues.attach(&changes, pos);
-        queues.remove_unused(pos.chunk_position());
-        changes.mark_unsaved();
-        assert_eq!(queues.drain_all(), [pos]);
+        let chunk = pos.chunk_position();
+        let Some(old) = queues.0.get(&chunk).map(|queue| Arc::downgrade(&queue)) else {
+            return Err("missing queue");
+        };
+        queues.remove_chunk(&chunk);
+        assert!(old.upgrade().is_none());
 
-        drop(changes);
-        queues.remove_unused(pos.chunk_position());
-        assert!(queues.0.is_empty());
+        changes.mark_unsaved();
+        queues.attach(&changes, pos);
+        assert_eq!(queues.drain_matching(|_| true), [pos]);
+        Ok(())
     }
 
     #[test]
@@ -332,7 +320,7 @@ mod tests {
 
     #[test]
     fn queues_the_attached_position() {
-        let queue = Arc::new(ChangeQueue::new());
+        let queue = Arc::new(ChangeQueue::default());
         let changes = BlockEntityChanges::new();
         let pos = BlockPos::new(-29_999_984, -64, 29_999_984);
         changes.attach(&queue, pos);

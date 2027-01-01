@@ -5,3 +5,5 @@ pub mod entity_islands;
 pub mod entity_tracker;
 mod items;
 mod query;
+mod registry;
+pub use registry::EntityRegistry;

@@ -2,10 +2,10 @@
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[repr(u8)]
 pub enum PigSoundVariant {
-    Big = 0u8,
+    Big,
     #[default]
-    Classic = 1u8,
-    Mini = 2u8,
+    Classic,
+    Mini,
 }
 impl PigSoundVariant {
     pub const ALL: &'static [Self] = &[Self::Big, Self::Classic, Self::Mini];
@@ -27,9 +27,9 @@ impl PigSoundVariant {
     #[must_use]
     pub const fn from_id(id: u8) -> Option<Self> {
         match id {
-            0u8 => Some(Self::Big),
-            1u8 => Some(Self::Classic),
-            2u8 => Some(Self::Mini),
+            0 => Some(Self::Big),
+            1 => Some(Self::Classic),
+            2 => Some(Self::Mini),
             _ => None,
         }
     }
@@ -172,6 +172,7 @@ impl PigSoundVariant {
             }
         }
     }
+    #[doc = "Returns every vanilla sound variant."]
     #[must_use]
     pub const fn all() -> &'static [Self] {
         Self::ALL

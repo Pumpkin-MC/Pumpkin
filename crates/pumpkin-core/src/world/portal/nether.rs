@@ -337,6 +337,7 @@ impl NetherPortal {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .add_portal(pos);
+            world.mark_poi_active();
         }
     }
 
@@ -627,6 +628,9 @@ impl NetherPortal {
                     if let Some(chunk) = records.remove(&pos).ok_or(pos)? {
                         poi_scan::scan_chunk(&mut storage, &chunk);
                     }
+                }
+                if storage.has_any_poi() {
+                    world.mark_poi_active();
                 }
             }
             let candidates = world

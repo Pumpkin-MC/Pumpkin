@@ -732,6 +732,7 @@ mod tests {
             block_ticks: ChunkTickScheduler::default(),
             fluid_ticks: ChunkTickScheduler::default(),
             block_entity_snapshot_revision: AtomicU64::new(0),
+            block_entity_saves_in_flight: std::sync::atomic::AtomicUsize::new(0),
             pending_block_entities: Mutex::new(FxHashMap::default()),
             generation_entities: std::sync::Arc::default(),
             light_engine: Mutex::new(ChunkLight::default()),

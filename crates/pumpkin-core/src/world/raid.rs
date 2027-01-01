@@ -987,6 +987,7 @@ impl Raids {
                 id,
                 Raid::new(id, raid_center_pos, world.level_info.load().difficulty),
             );
+            world.mark_raid_active();
             id
         });
         let raid = self.raid_map.get_mut(&id)?;

@@ -108,7 +108,7 @@ fn convert_single(from: &dyn Mob, to: &dyn Mob, params: ConversionParams) {
             .entity_equipment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (slot, stack) in std::mem::take(&mut from_equipment.equipment) {
+        for (slot, stack) in from_equipment.take_all() {
             if stack.is_empty() {
                 continue;
             }

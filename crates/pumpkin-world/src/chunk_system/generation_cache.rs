@@ -95,6 +95,7 @@ pub(crate) struct SurfaceBiomeNeighborhood {
     present_biomes: [u64; 4],
     single_biome: Option<u8>,
     has_multiple_biomes: bool,
+    finalized: bool,
 }
 
 impl SurfaceBiomeNeighborhood {
@@ -107,22 +108,11 @@ impl SurfaceBiomeNeighborhood {
             present_biomes: [0; 4],
             single_biome: None,
             has_multiple_biomes: false,
+            finalized: true,
         }
     }
 
-    pub(crate) fn push_chunk(&mut self, chunk: &Chunk) -> bool {
-        let Some(palette) = SurfaceBiomePalette::from_chunk(chunk) else {
-            return false;
-        };
-        let dx = palette.chunk_x - self.center_x;
-        let dz = palette.chunk_z - self.center_z;
-        if !(-1..=1).contains(&dx) || !(-1..=1).contains(&dz) {
-            return false;
-        }
-        let slot = &mut self.palettes[((dx + 1) * 3 + dz + 1) as usize];
-        if slot.is_some() {
-            return false;
-        }
+    fn record_palette(&mut self, palette: &SurfaceBiomePalette) {
         for &b in &palette.biomes {
             let word = (b >> 6) as usize;
             let bit = 1u64 << (b & 63);
@@ -140,19 +130,78 @@ impl SurfaceBiomeNeighborhood {
                 }
             }
         }
-        *slot = Some(palette);
+    }
+
+    pub(crate) fn push_chunk(&mut self, chunk: &Chunk) -> bool {
+        let Some(palette) = SurfaceBiomePalette::from_chunk(chunk) else {
+            return false;
+        };
+        let dx = palette.chunk_x - self.center_x;
+        let dz = palette.chunk_z - self.center_z;
+        if !(-1..=1).contains(&dx) || !(-1..=1).contains(&dz) {
+            return false;
+        }
+        let idx = ((dx + 1) * 3 + dz + 1) as usize;
+        if self.palettes[idx].is_some() {
+            return false;
+        }
+        if self.finalized {
+            self.record_palette(&palette);
+        }
+        self.palettes[idx] = Some(palette);
         true
+    }
+
+    /// Inserts a neighbor's biome palette without scanning `present_biomes` yet.
+    /// Callers must call [`Self::finalize`] (typically on a worker thread) before querying
+    /// [`Self::contains_biome`] or [`Self::single_biome`].
+    pub(crate) fn push_chunk_deferred(&mut self, chunk: &Chunk) -> bool {
+        let Some(palette) = SurfaceBiomePalette::from_chunk(chunk) else {
+            return false;
+        };
+        let dx = palette.chunk_x - self.center_x;
+        let dz = palette.chunk_z - self.center_z;
+        if !(-1..=1).contains(&dx) || !(-1..=1).contains(&dz) {
+            return false;
+        }
+        let slot = &mut self.palettes[((dx + 1) * 3 + dz + 1) as usize];
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(palette);
+        self.finalized = false;
+        true
+    }
+
+    /// Computes `present_biomes` and `single_biome` across all pushed neighbor palettes.
+    /// Called on the worker thread rather than the single scheduler thread.
+    pub(crate) fn finalize(&mut self) {
+        if self.finalized {
+            return;
+        }
+        self.present_biomes = [0; 4];
+        self.single_biome = None;
+        self.has_multiple_biomes = false;
+        for i in 0..self.palettes.len() {
+            if let Some(palette) = self.palettes[i].take() {
+                self.record_palette(&palette);
+                self.palettes[i] = Some(palette);
+            }
+        }
+        self.finalized = true;
     }
 
     #[inline]
     #[must_use]
     pub(crate) const fn contains_biome(&self, id: u8) -> bool {
+        debug_assert!(self.finalized);
         (self.present_biomes[(id >> 6) as usize] & (1u64 << (id & 63))) != 0
     }
 
     #[inline]
     #[must_use]
     pub(crate) const fn single_biome(&self) -> Option<u8> {
+        debug_assert!(self.finalized);
         self.single_biome
     }
 
@@ -596,7 +645,7 @@ impl Cache {
                 let dx = chunk_x - self.x;
                 let dz = chunk_z - self.z;
                 let index = (dx * self.size + dz) as usize;
-                if !neighborhood.push_chunk(&self.chunks[index]) {
+                if !neighborhood.push_chunk_deferred(&self.chunks[index]) {
                     return;
                 }
             }
@@ -700,10 +749,11 @@ impl Cache {
             },
             StagedChunkEnum::Surface => match generator {
                 generator::WorldGenerator::Noise(noise_gen) => {
-                    let surface_biomes = self
+                    let mut surface_biomes = self
                         .surface_biomes
                         .take()
                         .expect("surface stage requires a complete biome neighborhood");
+                    surface_biomes.finalize();
                     self.chunks[mid]
                         .get_proto_chunk_mut()
                         .step_to_surface(noise_gen, &surface_biomes);
@@ -715,10 +765,11 @@ impl Cache {
                     custom_gen.step_to_surface(self.chunks[mid].get_proto_chunk_mut());
                 }
                 generator::WorldGenerator::Hybrid(hybrid) => {
-                    let surface_biomes = self
+                    let mut surface_biomes = self
                         .surface_biomes
                         .take()
                         .expect("surface stage requires a complete biome neighborhood");
+                    surface_biomes.finalize();
                     hybrid.run_surface(self.chunks[mid].get_proto_chunk_mut(), &surface_biomes);
                 }
             },
@@ -779,7 +830,8 @@ impl Cache {
                 // Neighboring Lighting requires Features two chunks out. Only now
                 // can no later decoration remove a support across the boundary.
                 crate::generation::feature::features::sculk::vein::VeinRules::postprocess(self);
-                ProtoChunk::spawn_mobs(self, block_registry);
+                let spawn_original_mobs = !matches!(generator, generator::WorldGenerator::Flat(_));
+                ProtoChunk::spawn_mobs(self, block_registry, spawn_original_mobs);
             }
             StagedChunkEnum::Full => {
                 let chunk = self.chunks[mid].get_proto_chunk_mut();

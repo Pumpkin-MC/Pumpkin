@@ -92,7 +92,7 @@ impl<'a> NoiseHeightSampler<'a> {
                     &self.generator.random_config.ore_random_deriver,
                     &Vector3::new(x, block_y, z),
                     densities.density[index],
-                    densities.vein_sample(index).as_ref(),
+                    densities.vein_sample_at(x, block_y, z).as_ref(),
                     &mut self.preliminary,
                 )
                 .unwrap_or(self.generator.default_block);

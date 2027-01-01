@@ -499,7 +499,7 @@ async fn tab_list_cleanup_keeps_a_reconnected_players_entry()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
 -> Result<(), Box<dyn std::error::Error>> {
-    use super::{CPlayerList, World};
+    use super::World;
     use crate::{
         entity::player::Player,
         net::{
@@ -508,7 +508,10 @@ async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
         },
     };
     use pumpkin_data::dimension::Dimension;
-    use pumpkin_protocol::{codec::var_uint::VarUInt, packet::Packet, serial::PacketRead};
+    use pumpkin_protocol::{
+        bedrock::client::player_list::CPlayerList, codec::var_uint::VarUInt, packet::Packet,
+        serial::PacketRead,
+    };
     use pumpkin_util::GameMode;
 
     let server = TestServer::new();
@@ -4345,6 +4348,20 @@ fn natural_spawn_cap_uses_fixed_eight_chunk_radius() {
         natural_spawn_chunk_count([Vector2::new(0, 0), Vector2::new(1, 0)].into_iter()),
         306
     );
+}
+
+#[tokio::test]
+async fn navigation_rescan_keeps_paths_changed_after_visiting_the_mob() {
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    world.record_navigation_path_reach(1000);
+    world.recompute_navigation_path_reach(|| {
+        world.record_navigation_path_reach(500);
+        20
+    });
+    assert_eq!(world.current_navigation_path_reach(), 500);
+    world.recompute_navigation_path_reach(|| 20);
+    assert_eq!(world.current_navigation_path_reach(), 20);
 }
 
 #[test]
