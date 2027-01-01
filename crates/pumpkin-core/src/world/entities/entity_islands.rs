@@ -978,9 +978,7 @@ pub(crate) fn sections_have_interactable_door(world: &World, area: &BoundingBox)
                     let base_cy = get_section_cord(chunk.section.min_y);
                     let blocks = chunk
                         .section
-                        .block_sections
-                        .read()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        .read_blocks();
                     for cy in min_cy..=max_cy {
                         let Ok(idx) = usize::try_from(cy - base_cy) else {
                             continue;
@@ -1010,11 +1008,7 @@ fn contact_section_may_change_blocks(world: &World, x: i32, y: i32, z: i32) -> b
     world
         .level
         .read_chunk_sync(&Vector2::new(x, z), |chunk| {
-            let blocks = chunk
-                .section
-                .block_sections
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let blocks = chunk.section.read_blocks();
             let index = y - get_section_cord(chunk.section.min_y);
             usize::try_from(index)
                 .ok()

@@ -99,11 +99,7 @@ impl<S: Stepping, M: MoveToTargetPos> StepAndDestroyBlockGoal<S, M> {
                         &pumpkin_util::math::vector2::Vector2::new(cx, cz),
                         |chunk| {
                             let base_cy = chunk.section.min_y >> 4;
-                            let blocks = chunk
-                                .section
-                                .block_sections
-                                .read()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let blocks = chunk.section.read_blocks();
                             for cy in min_cy..=max_cy {
                                 let Ok(idx) = usize::try_from(cy - base_cy) else {
                                     continue;

@@ -1,5 +1,6 @@
 //! Recently read blocks of each thread, so repeated reads skip the lock of the chunk.
 
+use super::palette::BlockPalette;
 use pumpkin_data::BlockStateId;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -60,7 +61,10 @@ pub struct BlockIndex(u32);
 impl BlockIndex {
     #[inline]
     pub const fn new(relative_x: usize, relative_y: usize, relative_z: usize) -> Self {
-        Self((relative_y << 8 | relative_z << 4 | relative_x) as u32)
+        Self(
+            ((relative_y * BlockPalette::SIZE + relative_z) * BlockPalette::SIZE + relative_x)
+                as u32,
+        )
     }
 
     const fn slot(self) -> usize {
@@ -146,8 +150,12 @@ impl BlockReadCache {
             };
             slot.set(chunk);
         }
+        self.store(chunk.stamp, position, state);
+    }
+
+    fn store(&self, stamp: u64, position: BlockIndex, state: BlockStateId) {
         self.blocks[position.slot()].set(BlockSlot {
-            stamp: chunk.stamp,
+            stamp,
             position,
             state,
         });
@@ -168,17 +176,14 @@ impl BlockReadCache {
                 revision: previous.wrapping_add(1),
                 ..chunk
             });
-            self.blocks[position.slot()].set(BlockSlot {
-                stamp: chunk.stamp,
-                position,
-                state,
-            });
+            self.store(chunk.stamp, position, state);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::CHUNK_SLOTS;
     use crate::chunk::ChunkSections;
     use pumpkin_data::{Block, BlockStateId};
 
@@ -240,18 +245,20 @@ mod tests {
 
     #[test]
     fn chunks_sharing_a_slot_are_told_apart() {
-        let chunks: Vec<_> = (0..super::CHUNK_SLOTS * 2)
-            .map(|_| ChunkSections::new(1, 0))
-            .collect();
-        for (index, chunk) in chunks.iter().enumerate() {
-            let state = if index % 3 == 0 { STONE } else { DIRT };
-            chunk.set_relative_block(1, 3, 2, state);
-        }
+        // Other tests create chunks too, so search for the partner instead of counting.
+        let first = ChunkSections::new(1, 0);
+        let slot = |chunk: &ChunkSections| chunk.block_revision.chunk_id as usize % CHUNK_SLOTS;
+        let second = std::iter::repeat_with(|| ChunkSections::new(1, 0))
+            .find(|chunk| slot(chunk) == slot(&first))
+            .unwrap();
+        first.set_relative_block(1, 3, 2, STONE);
+        second.set_relative_block(1, 3, 2, DIRT);
+        assert_eq!(first.block_revision(), second.block_revision());
+
+        // Nothing is read in between, so only the chunk id tells the cached block apart.
         for _ in 0..2 {
-            for (index, chunk) in chunks.iter().enumerate() {
-                let state = if index % 3 == 0 { STONE } else { DIRT };
-                assert_eq!(chunk.get_block_absolute_y(1, 3, 2), Some(state));
-            }
+            assert_eq!(first.get_block_absolute_y(1, 3, 2), Some(STONE));
+            assert_eq!(second.get_block_absolute_y(1, 3, 2), Some(DIRT));
         }
     }
 

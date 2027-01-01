@@ -14,7 +14,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 use thiserror::Error;
 
 mod block_read_cache;
@@ -248,8 +248,8 @@ impl ChunkEntityData {
 /// - Subchunks: 24 separate subchunks are stored.
 pub struct ChunkSections {
     pub count: usize,
-    /// Bump `block_revision` before releasing the write lock after a change.
-    pub block_sections: RwLock<Box<[BlockPalette]>>,
+    /// Private so that every change bumps `block_revision` before it releases the write lock.
+    block_sections: RwLock<Box<[BlockPalette]>>,
     block_revision: BlockRevision,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
     pub randomly_ticking_mask: RandomTickMask,
@@ -711,16 +711,17 @@ impl ChunkSections {
 
     /// Runs `f` with the block sections read guard held once.
     ///
-    /// `get_relative_block` takes and releases that guard per block. A caller walking a
-    /// whole column pays it per step for one and the same chunk, which for a full-height
-    /// scan is a few hundred lock round trips that all protect the same data. Taking the
-    /// guard once and indexing inside is the same work minus the lock traffic.
+    /// Cheaper than `get_relative_block` for walking a column, which checks the thread's
+    /// cache for every block and takes the guard on each miss.
     pub fn with_blocks<R>(&self, f: impl FnOnce(&[BlockPalette]) -> R) -> R {
-        let sections = self
-            .block_sections
+        f(&self.read_blocks())
+    }
+
+    /// The block sections, read-only. Changes go through the setters, which invalidate caches.
+    pub fn read_blocks(&self) -> RwLockReadGuard<'_, Box<[BlockPalette]>> {
+        self.block_sections
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        f(&sections)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Gets the given block in the chunk
@@ -744,10 +745,7 @@ impl ChunkSections {
         }
 
         let relative_y = relative_y % BlockPalette::SIZE;
-        let sections = self
-            .block_sections
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sections = self.read_blocks();
         let state = sections
             .get(section_index)?
             .get(relative_x, relative_y, relative_z);

@@ -982,11 +982,7 @@ pub(crate) fn sample_sections(
     if mask.iter().all(|&word| word == 0) {
         return;
     }
-    let sections = chunk
-        .section
-        .block_sections
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let sections = chunk.section.read_blocks();
     for i in crate::chunk::iter_random_tick_sections(mask)
         .take(section_limit)
         .take_while(|&i| i < chunk.section.count)
