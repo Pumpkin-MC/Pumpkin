@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use pumpkin_data::noise_router::WrapperType;
 use pumpkin_util::math::vector3::Vector3;
 use rustc_hash::FxHashMap;
@@ -44,6 +46,61 @@ pub struct SurfaceHeightEstimateSampler<'a> {
     cache: FxHashMap<u64, i32>,
 }
 
+/// Columns per side of [`SharedHeights`], one every 4 blocks: 512 blocks.
+const SHARED_SIDE: usize = 128;
+
+/// Everything an estimate depends on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SharedHeightKey {
+    estimator_id: u64,
+    minimum_y: i32,
+    x: i32,
+    z: i32,
+}
+
+#[derive(Clone, Copy)]
+struct SharedHeight {
+    key: SharedHeightKey,
+    height: i32,
+}
+
+/// Direct-mapped estimates kept across chunks, since neighbours ask for the same columns.
+struct SharedHeights(Box<[SharedHeight]>);
+
+impl SharedHeights {
+    fn new() -> Self {
+        // Estimator ids start at 1, so 0 marks an empty slot.
+        let empty = SharedHeight {
+            key: SharedHeightKey {
+                estimator_id: 0,
+                minimum_y: 0,
+                x: 0,
+                z: 0,
+            },
+            height: 0,
+        };
+        Self(vec![empty; SHARED_SIDE * SHARED_SIDE].into_boxed_slice())
+    }
+
+    fn slot(key: &SharedHeightKey) -> usize {
+        let column = |v: i32| biome_coords::from_block(v) as usize & (SHARED_SIDE - 1);
+        column(key.x) * SHARED_SIDE + column(key.z)
+    }
+
+    fn get(&self, key: &SharedHeightKey) -> Option<i32> {
+        let entry = &self.0[Self::slot(key)];
+        (entry.key == *key).then_some(entry.height)
+    }
+
+    fn insert(&mut self, key: SharedHeightKey, height: i32) {
+        self.0[Self::slot(&key)] = SharedHeight { key, height };
+    }
+}
+
+thread_local! {
+    static SHARED_HEIGHTS: RefCell<SharedHeights> = RefCell::new(SharedHeights::new());
+}
+
 impl<'a> SurfaceHeightEstimateSampler<'a> {
     pub fn estimate_height(&mut self, block_x: i32, block_z: i32) -> i32 {
         let biome_aligned_x = biome_coords::to_block(biome_coords::from_block(block_x));
@@ -54,7 +111,18 @@ impl<'a> SurfaceHeightEstimateSampler<'a> {
             return estimate;
         }
 
-        let estimate = self.calculate_height_estimate(biome_aligned_x, biome_aligned_z);
+        let key = SharedHeightKey {
+            estimator_id: self.base.id,
+            minimum_y: self.minimum_y,
+            x: biome_aligned_x,
+            z: biome_aligned_z,
+        };
+        let shared = SHARED_HEIGHTS.with_borrow(|heights| heights.get(&key));
+        let estimate = shared.unwrap_or_else(|| {
+            let height = self.calculate_height_estimate(biome_aligned_x, biome_aligned_z);
+            SHARED_HEIGHTS.with_borrow_mut(|heights| heights.insert(key, height));
+            height
+        });
         self.cache.insert(packed_column, estimate);
         estimate
     }
@@ -178,5 +246,47 @@ impl<'a> SurfaceHeightEstimateSampler<'a> {
     #[must_use]
     pub fn into_cache(self) -> FxHashMap<u64, i32> {
         self.cache
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use pumpkin_data::noise_router::OVERWORLD_BASE_NOISE_ROUTER;
+
+    use super::{SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions};
+    use crate::generation::{
+        GlobalRandomConfig,
+        noise::router::proto_noise_router::{
+            DependentProtoNoiseFunctionComponent, ProtoNoiseFunctionComponent, ProtoNoiseRouters,
+        },
+    };
+
+    #[test]
+    fn shared_heights_depend_on_the_minimum_y() {
+        let config = GlobalRandomConfig::new(0, false);
+        let mut routers = ProtoNoiseRouters::generate(&OVERWORLD_BASE_NOISE_ROUTER, &config);
+        // The minimum only matters when the stack ends with the search itself.
+        let stack = &mut routers.surface_estimator.full_component_stack;
+        let mut components = std::mem::take(stack).into_vec();
+        let search = components.iter().position(|component| {
+            matches!(
+                component,
+                ProtoNoiseFunctionComponent::Dependent(
+                    DependentProtoNoiseFunctionComponent::FindTopSurface(_)
+                )
+            )
+        });
+        components.truncate(search.unwrap() + 1);
+        *stack = components.into_boxed_slice();
+
+        let estimate = |minimum_y| {
+            let options = SurfaceHeightSamplerBuilderOptions::new(minimum_y, 320, 48);
+            SurfaceHeightEstimateSampler::generate(&routers.surface_estimator, &options)
+                .estimate_height(0, 0)
+        };
+        let surface = estimate(-64);
+        assert!(surface < 304);
+        assert_eq!(estimate(304), 304);
+        assert_eq!(estimate(-64), surface);
     }
 }

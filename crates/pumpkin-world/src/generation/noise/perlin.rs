@@ -17,6 +17,10 @@ impl DoublePerlinNoiseSampler {
         self.noise.max_value()
     }
 
+    pub(crate) fn peak(&self) -> f32 {
+        self.noise.peak()
+    }
+
     pub fn from_params(
         rand: &mut impl RandomImpl,
         parameters: &DoublePerlinNoiseParameters,

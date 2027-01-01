@@ -120,6 +120,17 @@ impl Beardifier {
         }
     }
 
+    pub(crate) fn affects(&self, volume: &DensityVolume) -> bool {
+        self.affected_box.is_some_and(|affected| {
+            affected.min.x <= volume.max_block_x()
+                && affected.max.x >= volume.min_block_x
+                && affected.min.y <= volume.max_block_y()
+                && affected.max.y >= volume.min_block_y
+                && affected.min.z <= volume.max_block_z()
+                && affected.max.z >= volume.min_block_z
+        })
+    }
+
     #[must_use]
     pub const fn empty() -> Self {
         Self::EMPTY
@@ -217,13 +228,7 @@ impl MutableChunkNoiseFunctionComponentImpl for Beardifier {
         let Some(affected_box) = self.affected_box else {
             return;
         };
-        if affected_box.min.x > volume.max_block_x()
-            || affected_box.max.x < volume.min_block_x
-            || affected_box.min.y > volume.max_block_y()
-            || affected_box.max.y < volume.min_block_y
-            || affected_box.min.z > volume.max_block_z()
-            || affected_box.max.z < volume.min_block_z
-        {
+        if !self.affects(volume) {
             return;
         }
         let min_x = 0

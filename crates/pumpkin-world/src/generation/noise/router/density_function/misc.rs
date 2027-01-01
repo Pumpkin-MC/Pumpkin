@@ -260,6 +260,13 @@ impl NoiseFunctionComponentRange for Gradient {
 }
 
 impl Gradient {
+    /// The values at both ends of a height range, or `None` if they don't bound it.
+    pub(crate) fn y_bounds(&self, min_y: i32, max_y: i32) -> Option<[f32; 2]> {
+        let monotonic =
+            matches!(self.data.axis, Axis::Y) && matches!(self.data.tiling, Tiling::ClampToEdge);
+        monotonic.then(|| [self.compute(min_y), self.compute(max_y)])
+    }
+
     fn compute(&self, coordinate: i32) -> f32 {
         let coordinate_range = self.data.to_coordinate - self.data.from_coordinate;
         let coordinate_factor =

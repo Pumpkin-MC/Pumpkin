@@ -44,6 +44,10 @@ pub struct ChunkDensities {
 }
 
 impl ChunkDensities {
+    pub(crate) const fn has_veins(&self) -> bool {
+        self.veins.is_some()
+    }
+
     #[must_use]
     pub fn vein_sample(&self, index: usize) -> Option<VeinSample> {
         self.veins.as_ref().map(|[toggle, ridged]| VeinSample {
@@ -188,6 +192,42 @@ impl<'a> ChunkNoiseGenerator<'a> {
     #[must_use]
     pub const fn volume(&self) -> &DensityVolume {
         &self.volume
+    }
+
+    /// The height from which every block that isn't solid is air.
+    pub(crate) fn air_from_y(
+        &mut self,
+        height_estimator: &mut SurfaceHeightEstimateSampler,
+    ) -> i32 {
+        match self.state_sampler.samplers.first_mut() {
+            Some(BlockStateSampler::Aquifer(aquifer)) => aquifer.air_from_y(height_estimator),
+            _ => i32::MAX,
+        }
+    }
+
+    /// Drops the top of the volume where every block is proven to be air.
+    pub(crate) fn trim_open_sky(&mut self, height_estimator: &mut SurfaceHeightEstimateSampler) {
+        // Only decides how closely the sky is trimmed.
+        const STEP: usize = 8;
+
+        let air_from_y = self.air_from_y(height_estimator);
+        let volume = self.volume;
+        let below_air = air_from_y.saturating_sub(volume.min_block_y).max(1) as usize;
+        let (mut kept, mut limit) = (below_air.div_ceil(STEP), volume.size_y.div_ceil(STEP));
+        while kept < limit {
+            let middle = usize::midpoint(kept, limit);
+            let sky = DensityVolume {
+                min_block_y: volume.min_block_y + (middle * STEP) as i32,
+                size_y: volume.size_y - middle * STEP,
+                ..volume
+            };
+            if self.router.is_proven_open(&sky) {
+                limit = middle;
+            } else {
+                kept = middle + 1;
+            }
+        }
+        self.volume.size_y = (limit * STEP).min(volume.size_y);
     }
 
     pub fn sample_density(&mut self) -> ChunkDensities {

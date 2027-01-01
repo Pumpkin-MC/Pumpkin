@@ -57,7 +57,7 @@ use crate::generation::structure::structures::{
     HeightSampler, StructureGeneratorContext, StructureInstance, StructurePiecesCollector,
     create_chunk_random,
 };
-use crate::generation::surface::rule::try_apply_material_rule;
+use crate::generation::surface::rule::PrunedRule;
 use crate::lighting::engine::{BlockLightProvider, SkyLightProvider, proto_light};
 use crate::lighting::section_flags::SectionMask;
 use crate::{
@@ -170,6 +170,13 @@ impl StandardChunkFluidLevelSampler {
             bottom_fluid,
             bottom_y,
         }
+    }
+
+    /// The height from which there is no fluid.
+    pub(crate) fn max_fluid_y(&self) -> i32 {
+        self.top_fluid
+            .max_y_exclusive()
+            .max(self.bottom_fluid.max_y_exclusive())
     }
 }
 
@@ -1690,8 +1697,11 @@ impl ProtoChunk {
         ore_random_deriver: &XoroshiroSplitter,
         surface_height_estimate_sampler: &mut SurfaceHeightEstimateSampler,
     ) {
+        noise_sampler.trim_open_sky(surface_height_estimate_sampler);
+        let air_from_y = noise_sampler.air_from_y(surface_height_estimate_sampler);
         let volume = *noise_sampler.volume();
         let densities = noise_sampler.sample_density();
+        let has_ore_veins = densities.has_veins();
 
         for z in 0..volume.size_z {
             let block_z = volume.block_z(z);
@@ -1700,15 +1710,23 @@ impl ProtoChunk {
                 for y in (0..volume.size_y).rev() {
                     let block_y = volume.block_y(y);
                     let index = volume.index_unchecked(x, y, z);
-                    let block_state = noise_sampler
-                        .sample_block_state(
-                            ore_random_deriver,
-                            &Vector3::new(block_x, block_y, block_z),
-                            densities.density[index],
-                            densities.vein_sample(index).as_ref(),
-                            surface_height_estimate_sampler,
-                        )
-                        .unwrap_or(generator.default_block);
+                    let density = densities.density[index];
+                    if density <= 0.0 && block_y >= air_from_y {
+                        continue;
+                    }
+                    let block_state = if density > 0.0 && !has_ore_veins {
+                        generator.default_block
+                    } else {
+                        noise_sampler
+                            .sample_block_state(
+                                ore_random_deriver,
+                                &Vector3::new(block_x, block_y, block_z),
+                                density,
+                                densities.vein_sample(index).as_ref(),
+                                surface_height_estimate_sampler,
+                            )
+                            .unwrap_or(generator.default_block)
+                    };
                     // Noise is the first stage to place blocks, so air is already there.
                     if block_state.id != BlockStateId::AIR {
                         self.set_block_state(block_x, block_y, block_z, block_state);
@@ -1873,6 +1891,7 @@ impl ProtoChunk {
         let has_frozen_ocean = surface_biomes.contains_biome(Biome::FROZEN_OCEAN.id)
             || surface_biomes.contains_biome(Biome::DEEP_FROZEN_OCEAN.id);
         let check_column_biome = has_eroded_badlands || has_frozen_ocean;
+        let surface_rule = PrunedRule::new(generator.surface_rule, surface_biomes);
 
         for local_x in 0..16 {
             for local_z in 0..16 {
@@ -1953,12 +1972,9 @@ impl ProtoChunk {
                     let stone_depth_below = y - min + 1;
                     context.init_vertical(stone_depth_above, stone_depth_below, y, fluid_height);
 
-                    let new_state = try_apply_material_rule(
-                        generator.surface_rule,
-                        self,
-                        &mut context,
-                        surface_height_estimate_sampler,
-                    );
+                    let new_state = surface_rule.as_ref().and_then(|rule| {
+                        rule.try_apply(self, &mut context, surface_height_estimate_sampler)
+                    });
 
                     if let Some(state) = new_state {
                         self.set_block_state(x, y, z, state);
