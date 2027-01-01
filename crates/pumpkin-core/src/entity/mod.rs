@@ -7551,6 +7551,8 @@ impl Entity {
                     if let Some(client) = player.client.bedrock() {
                         player.send_bedrock_teleport(client);
                     }
+                    // Vanilla `ServerEntity` sends an absolute position after a ride ends.
+                    player.sync_position_to_trackers();
                 }
 
                 // Vanilla: setSneaking(false) after dismount via sneak input
