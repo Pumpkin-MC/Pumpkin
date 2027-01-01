@@ -1962,7 +1962,10 @@ impl World {
             && tickable
                 .iter()
                 .any(|(i, _)| has_player_passenger(entities_to_tick[*i].get_entity())))
-        .then(|| Arc::new(DespawnPlayerSnapshot::from_players(players)));
+        .then(|| {
+            let all_players = self.players.load();
+            Arc::new(DespawnPlayerSnapshot::from_players(&all_players))
+        });
         let defer_removals = if regional {
             !ordered
         } else {

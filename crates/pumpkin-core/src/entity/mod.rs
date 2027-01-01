@@ -7489,9 +7489,34 @@ impl Entity {
                     .entity_tracker
                     .get_tracked_entity(passenger_entity.entity_id)
                 {
-                    tracked.mark_player_move_dirty();
-                    tracked.send_pending_player_move(&world);
+                    tracked.sync_sent_player_transform(passenger_entity);
                 }
+                let on_ground = passenger_entity.on_ground.load(Relaxed);
+                world.send_to_tracking_players_editioned(
+                    passenger_entity,
+                    &CEntityPositionSync::new(
+                        passenger_entity.entity_id.into(),
+                        dismount_pos,
+                        Vector3::new(0.0, 0.0, 0.0),
+                        passenger_entity.yaw.load(),
+                        passenger_entity.pitch.load(),
+                        passenger_entity.head_yaw.load(),
+                        on_ground,
+                    ),
+                    &player.bedrock_move_packet(
+                        pumpkin_protocol::bedrock::client::CMovePlayer::MODE_TELEPORT,
+                        on_ground,
+                        0,
+                    ),
+                );
+                world.send_to_tracking_players_bedrock(
+                    passenger_entity,
+                    &player.bedrock_move_packet(
+                        pumpkin_protocol::bedrock::client::CMovePlayer::MODE_NORMAL,
+                        on_ground,
+                        0,
+                    ),
+                );
                 if let Some(id) = teleport_id {
                     player.get_entity().set_pos(dismount_pos);
                     // Update awaiting_teleport with the real dismount position, unless a

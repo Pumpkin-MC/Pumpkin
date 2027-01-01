@@ -287,7 +287,7 @@ impl super::JavaClient {
     /// Queues a batch of small unobserved packets under a single `tick_packets` lock,
     /// splitting oversized batches into `MAX_BATCH_PACKETS`-bounded groups.
     /// Returns the number of bytes that were not enqueued (0 on full success).
-    pub(super) fn send_ordered_batch(&self, mut packets: Vec<Bytes>, reserved: usize) -> usize {
+    pub(super) fn send_ordered_batch(&self, packets: Vec<Bytes>, reserved: usize) -> usize {
         let mut buffer = self.tick_packets.lock();
         if self.outgoing_packet_queue_send.is_closed() {
             return reserved;
@@ -315,14 +315,15 @@ impl super::JavaClient {
             return if buffer.writer_busy { 0 } else { reserved };
         }
         let mut remaining = reserved;
-        while !packets.is_empty() {
-            let chunk = if packets.len() > MAX_BATCH_PACKETS {
-                let tail = packets.split_off(MAX_BATCH_PACKETS);
-                std::mem::replace(&mut packets, tail)
-            } else {
-                std::mem::take(&mut packets)
-            };
-            let chunk_bytes: usize = chunk.iter().map(Bytes::len).sum();
+        let mut iter = packets.into_iter();
+        while iter.len() > 0 {
+            let chunk_len = iter.len().min(MAX_BATCH_PACKETS);
+            let mut chunk = Vec::with_capacity(chunk_len);
+            let mut chunk_bytes = 0usize;
+            for packet in iter.by_ref().take(chunk_len) {
+                chunk_bytes += packet.len();
+                chunk.push(packet);
+            }
             let sent = self
                 .outgoing_packet_queue_send
                 .send(OutgoingPacket::Data {
@@ -661,13 +662,13 @@ fn frame_packet_batch<W: AsyncWrite + Unpin>(
 /// Smaller batches compress faster inline than paying blocking-pool dispatch overhead.
 const COMPRESS_OFFLOAD_MIN_BYTES: usize = 4 * 1024;
 
-fn compression_offload_semaphore() -> &'static tokio::sync::Semaphore {
-    static SEM: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+fn compression_offload_semaphore() -> &'static Arc<tokio::sync::Semaphore> {
+    static SEM: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
     SEM.get_or_init(|| {
         let permits = std::thread::available_parallelism()
             .map_or(2, std::num::NonZeroUsize::get)
             .clamp(2, 16);
-        tokio::sync::Semaphore::new(permits)
+        Arc::new(tokio::sync::Semaphore::new(permits))
     })
 }
 
@@ -696,8 +697,13 @@ async fn frame_batch_maybe_offload<W: AsyncWrite + Unpin + Send + 'static>(
     }
 
     if compressing_bytes >= COMPRESS_OFFLOAD_MIN_BYTES {
-        let _permit = compression_offload_semaphore().acquire().await.ok();
+        let permit = compression_offload_semaphore()
+            .clone()
+            .acquire_owned()
+            .await
+            .ok();
         tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             let (writer, frame, frame_err) = frame_packet_batch(writer, &packet_batch);
             (writer, packet_batch, frame, frame_err)
         })

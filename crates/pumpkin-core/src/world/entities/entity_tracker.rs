@@ -342,6 +342,18 @@ pub struct TrackedEntity {
     bedrock_rot: AtomicCell<[u8; 3]>,
 }
 
+type PendingBedrockMove = (
+    Arc<TrackedEntity>,
+    pumpkin_protocol::bedrock::client::CMovePlayer,
+);
+type PlayerMoveShard = (Vec<Vec<Bytes>>, Vec<PendingBedrockMove>);
+
+struct PendingPlayerMoveEncoded {
+    seq: u64,
+    java: Option<(Bytes, Option<Bytes>)>,
+    bedrock: Option<pumpkin_protocol::bedrock::client::CMovePlayer>,
+}
+
 impl TrackedEntity {
     #[must_use]
     pub fn new(
@@ -425,13 +437,11 @@ impl TrackedEntity {
     /// Coalesces all client movement packets received during a tick into one tracker
     /// broadcast per player, matching vanilla `ServerEntity.sendChanges` cadence.
     /// Computes and encodes any pending relative player move for batched per-viewer dispatch.
-    /// Absolute teleports and Bedrock viewers are dispatched immediately; returns encoded
-    /// Java `(move_seq, first, second)` packets only when there are Java viewers to notify.
+    /// Absolute teleports are dispatched immediately; returns encoded Java movement bytes and
+    /// any pending Bedrock move packet so callers enqueue Java packets before invoking
+    /// synchronous Bedrock observers.
     #[expect(clippy::too_many_lines)]
-    fn take_pending_player_move_encoded(
-        &self,
-        world: &World,
-    ) -> Option<(u64, Bytes, Option<Bytes>)> {
+    fn take_pending_player_move_encoded(&self, world: &World) -> Option<PendingPlayerMoveEncoded> {
         if !self.player_move_dirty.swap(false, Ordering::AcqRel) {
             return None;
         }
@@ -547,72 +557,79 @@ impl TrackedEntity {
             return None;
         }
 
-        if self.has_bedrock_watchers() {
-            self.send_to_tracking_players_bedrock(
-                &player.bedrock_move_packet(
-                    pumpkin_protocol::bedrock::client::CMovePlayer::MODE_NORMAL,
-                    on_ground,
-                    0,
-                ),
-                world,
-            );
-        }
+        let bedrock = self.has_bedrock_watchers().then(|| {
+            player.bedrock_move_packet(
+                pumpkin_protocol::bedrock::client::CMovePlayer::MODE_NORMAL,
+                on_ground,
+                0,
+            )
+        });
 
-        if self
+        let java = if self
             .seen_by
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .is_empty()
         {
-            return None;
-        }
-
-        let head_bytes = (rot_changed || head_changed)
-            .then(|| JavaClient::encode_packet(&CHeadRot::new(entity_id.into(), head)).ok())
-            .flatten();
-        let body_bytes = if pos_changed && let (Ok(px), Ok(py), Ok(pz)) = packed {
-            let delta_i16 = Vector3::new(px, py, pz);
-            if rot_changed {
-                JavaClient::encode_packet(&CUpdateEntityPosRot::new(
+            None
+        } else {
+            let head_bytes = (rot_changed || head_changed)
+                .then(|| JavaClient::encode_packet(&CHeadRot::new(entity_id.into(), head)).ok())
+                .flatten();
+            let body_bytes = if pos_changed && let (Ok(px), Ok(py), Ok(pz)) = packed {
+                let delta_i16 = Vector3::new(px, py, pz);
+                if rot_changed {
+                    JavaClient::encode_packet(&CUpdateEntityPosRot::new(
+                        entity_id.into(),
+                        delta_i16,
+                        yaw,
+                        pitch,
+                        on_ground,
+                    ))
+                    .ok()
+                } else {
+                    JavaClient::encode_packet(&CUpdateEntityPos::new(
+                        entity_id.into(),
+                        delta_i16,
+                        on_ground,
+                    ))
+                    .ok()
+                }
+            } else if rot_changed || ground_changed {
+                JavaClient::encode_packet(&CUpdateEntityRot::new(
                     entity_id.into(),
-                    delta_i16,
                     yaw,
                     pitch,
                     on_ground,
                 ))
                 .ok()
             } else {
-                JavaClient::encode_packet(&CUpdateEntityPos::new(
-                    entity_id.into(),
-                    delta_i16,
-                    on_ground,
-                ))
-                .ok()
+                None
+            };
+
+            match (body_bytes, head_bytes) {
+                (Some(first), second) => Some((first, second)),
+                (None, Some(first)) => Some((first, None)),
+                (None, None) => None,
             }
-        } else if rot_changed || ground_changed {
-            JavaClient::encode_packet(&CUpdateEntityRot::new(
-                entity_id.into(),
-                yaw,
-                pitch,
-                on_ground,
-            ))
-            .ok()
-        } else {
-            None
         };
 
-        match (body_bytes, head_bytes) {
-            (Some(first), second) => Some((seq, first, second)),
-            (None, Some(first)) => Some((seq, first, None)),
-            (None, None) => None,
+        if java.is_none() && bedrock.is_none() {
+            return None;
         }
+        Some(PendingPlayerMoveEncoded { seq, java, bedrock })
     }
 
     pub(crate) fn send_pending_player_move(&self, world: &World) {
-        let Some((seq, first, second)) = self.take_pending_player_move_encoded(world) else {
+        let Some(pending) = self.take_pending_player_move_encoded(world) else {
             return;
         };
-        self.send_encoded_player_move(world, Some(seq), &first, second.as_ref());
+        if let Some((first, second)) = &pending.java {
+            self.send_encoded_player_move(world, Some(pending.seq), first, second.as_ref());
+        }
+        if let Some(bedrock) = &pending.bedrock {
+            self.send_to_tracking_players_bedrock(bedrock, world);
+        }
     }
 
     fn send_encoded_player_move(
@@ -3275,75 +3292,94 @@ impl EntityTracker {
         if !regional && !observed_packets && players.len() >= 16 {
             const DEFER_AT: usize = 64 * 1024;
             let player_count = players.len();
-            let shards: Vec<Vec<Vec<Bytes>>> = tracked_entities
+            let shards: Vec<PlayerMoveShard> = tracked_entities
                 .par_iter()
-                .fold(Vec::new, |mut local: Vec<Vec<Bytes>>, tracked| {
-                    RegionContext::with_optional(None, || {
-                        if tracked.entity.get_player().is_none() {
-                            return;
-                        }
-                        let Some((seq, first, second)) =
-                            tracked.take_pending_player_move_encoded(world)
-                        else {
-                            return;
-                        };
-                        let viewers = tracked
-                            .seen_by
-                            .read()
-                            .unwrap_or_else(PoisonError::into_inner);
-                        if viewers.is_empty() {
-                            return;
-                        }
-                        if local.is_empty() {
-                            local.resize_with(player_count, Vec::new);
-                        }
-                        for (viewer_uuid, viewer) in viewers.iter() {
-                            if viewer.spawn_move_seq.load(Ordering::Acquire) >= seq {
-                                continue;
+                .fold(
+                    || (Vec::new(), Vec::new()),
+                    |(mut local, mut bedrock_moves): PlayerMoveShard, tracked| {
+                        RegionContext::with_optional(None, || {
+                            if tracked.entity.get_player().is_none() {
+                                return;
                             }
-                            let Some(client) = viewer.player.client.java() else {
-                                continue;
+                            let Some(pending) = tracked.take_pending_player_move_encoded(world)
+                            else {
+                                return;
                             };
-                            let state = viewer.position_sync.load();
-                            if state == PositionSync::Deferred {
-                                continue;
+                            if let Some(bedrock) = pending.bedrock {
+                                bedrock_moves.push((tracked.clone(), bedrock));
                             }
-                            if state != PositionSync::Current
-                                || (client.version.load() == CURRENT_MC_VERSION
-                                    && client.pending_bytes.load(Relaxed) >= DEFER_AT)
-                            {
-                                viewer.position_sync.store(PositionSync::Deferred);
-                                tracked.deferred_player_moves.store(true, Ordering::Release);
-                                continue;
+                            let Some((first, second)) = pending.java else {
+                                return;
+                            };
+                            let seq = pending.seq;
+                            let viewers = tracked
+                                .seen_by
+                                .read()
+                                .unwrap_or_else(PoisonError::into_inner);
+                            if viewers.is_empty() {
+                                return;
                             }
-                            if client.version.load() == CURRENT_MC_VERSION {
-                                if let Some(&idx) = snapshot_by_uuid.get(viewer_uuid) {
-                                    let slot = &mut local[idx];
-                                    slot.push(first.clone());
-                                    if let Some(second) = &second {
-                                        slot.push(second.clone());
+                            if local.is_empty() {
+                                local.resize_with(player_count, Vec::new);
+                            }
+                            for (viewer_uuid, viewer) in viewers.iter() {
+                                if viewer.spawn_move_seq.load(Ordering::Acquire) >= seq {
+                                    continue;
+                                }
+                                let Some(client) = viewer.player.client.java() else {
+                                    continue;
+                                };
+                                let state = viewer.position_sync.load();
+                                if state == PositionSync::Deferred {
+                                    continue;
+                                }
+                                if state != PositionSync::Current
+                                    || (client.version.load() == CURRENT_MC_VERSION
+                                        && client.pending_bytes.load(Relaxed) >= DEFER_AT)
+                                {
+                                    viewer.position_sync.store(PositionSync::Deferred);
+                                    tracked.deferred_player_moves.store(true, Ordering::Release);
+                                    continue;
+                                }
+                                if client.version.load() == CURRENT_MC_VERSION {
+                                    if let Some(&idx) = snapshot_by_uuid.get(viewer_uuid) {
+                                        let slot = &mut local[idx];
+                                        slot.push(first.clone());
+                                        if let Some(second) = &second {
+                                            slot.push(second.clone());
+                                        }
+                                    } else {
+                                        client.try_enqueue_unobserved_pair(
+                                            first.clone(),
+                                            second.clone(),
+                                        );
                                     }
                                 } else {
-                                    client
-                                        .try_enqueue_unobserved_pair(first.clone(), second.clone());
-                                }
-                            } else {
-                                client.try_enqueue_packet(first.clone());
-                                if let Some(second) = &second {
-                                    client.try_enqueue_packet(second.clone());
+                                    client.try_enqueue_packet(first.clone());
+                                    if let Some(second) = &second {
+                                        client.try_enqueue_packet(second.clone());
+                                    }
                                 }
                             }
-                        }
-                    });
-                    local
-                })
-                .filter(|local| !local.is_empty())
+                        });
+                        (local, bedrock_moves)
+                    },
+                )
+                .filter(|(local, bedrock)| !local.is_empty() || !bedrock.is_empty())
                 .collect();
 
-            if !shards.is_empty() {
-                let mut shards = shards;
-                let mut per_viewer = shards.pop().unwrap_or_default();
-                for shard in shards {
+            let mut bedrock_moves = Vec::new();
+            let mut java_shards = Vec::new();
+            for (local, mut bedrock) in shards {
+                if !local.is_empty() {
+                    java_shards.push(local);
+                }
+                bedrock_moves.append(&mut bedrock);
+            }
+
+            if !java_shards.is_empty() {
+                let mut per_viewer = java_shards.pop().unwrap_or_default();
+                for shard in java_shards {
                     for (dst, mut src) in per_viewer.iter_mut().zip(shard) {
                         dst.append(&mut src);
                     }
@@ -3359,6 +3395,10 @@ impl EntityTracker {
                             client.try_enqueue_unobserved_batch(packets);
                         }
                     });
+            }
+
+            for (tracked, bedrock) in bedrock_moves {
+                tracked.send_to_tracking_players_bedrock(&bedrock, world);
             }
 
             tracked_entities.par_iter().for_each(|tracked| {

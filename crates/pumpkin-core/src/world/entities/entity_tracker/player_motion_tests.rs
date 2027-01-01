@@ -261,9 +261,11 @@ async fn coalesced_player_move_batches_and_skips_viewers_paired_after_snapshot()
 
     // Simulate a late viewer pairing after `take_pending_player_move_encoded` published the
     // new baseline (`X=11`): `spawn_move_seq` must prevent double-applying the `+1` delta.
-    let (seq, first, second) = tracked
+    let pending = tracked
         .take_pending_player_move_encoded(&world)
         .ok_or("Expected encoded move")?;
+    let seq = pending.seq;
+    let (first, second) = pending.java.ok_or("Expected Java move bytes")?;
     let (late_viewer, late_peer) = java_sound_recipient(&server, &world, "Late")?;
     let mut late_reader = TCPNetworkDecoder::new(BufReader::new(late_peer));
     tracked.add_pairing(&late_viewer);

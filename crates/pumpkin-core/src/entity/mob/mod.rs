@@ -1880,6 +1880,7 @@ impl MobEntity {
     }
 
     /// What this mob can touch next tick, if its species and goals are audited.
+    #[expect(clippy::too_many_lines)]
     pub fn audited_reach(&self, mob: &dyn Mob) -> Option<AuditedReach> {
         let living = &self.living_entity;
         let entity = &living.entity;
@@ -1889,7 +1890,11 @@ impl MobEntity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let main_hand = equipment.get(&EquipmentSlot::MAIN_HAND);
+            let head = equipment.get(&EquipmentSlot::HEAD);
             !equipment.get(&EquipmentSlot::FEET).is_empty()
+                || head
+                    .get_data_component::<pumpkin_data::data_component_impl::AttributeModifiersImpl>()
+                    .is_some()
                 || main_hand
                     .get_data_component::<pumpkin_data::data_component_impl::EnchantmentsImpl>()
                     .is_some_and(|ench| !ench.enchantment.is_empty())

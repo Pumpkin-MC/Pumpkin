@@ -502,6 +502,9 @@ impl Player {
 
         if pos_changed && delta.length_squared() >= 64.0 {
             let head = Self::packed_rot(entity.head_yaw.load());
+            if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity_id) {
+                tracked.sync_sent_player_transform(entity);
+            }
             world.send_to_tracking_players_editioned(
                 entity,
                 &CEntityPositionSync::new(
@@ -522,9 +525,6 @@ impl Player {
             );
             if rot_changed || head != entity.last_sent_head_yaw.load(Ordering::Relaxed) {
                 world.send_to_tracking_players(entity, &CHeadRot::new(entity_id.into(), head));
-            }
-            if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity_id) {
-                tracked.sync_sent_player_transform(entity);
             }
             return;
         }

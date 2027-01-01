@@ -650,6 +650,18 @@ impl SpawnPassContext {
             nearby_players_scratch: Vec::with_capacity(8),
         }
     }
+
+    pub fn refresh_spawn_pos(&mut self, world: &World) {
+        let level_info = world.level_info.load();
+        self.spawn_pos =
+            (level_info.spawn_dimension == world.dimension.minecraft_name).then(|| {
+                Vector3::new(
+                    f64::from(level_info.spawn_x),
+                    f64::from(level_info.spawn_y) + 0.5,
+                    f64::from(level_info.spawn_z),
+                )
+            });
+    }
 }
 
 pub fn spawn_for_chunk(
