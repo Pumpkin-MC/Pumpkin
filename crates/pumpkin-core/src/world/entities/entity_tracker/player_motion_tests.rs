@@ -234,3 +234,76 @@ async fn a_cancelled_recovery_must_succeed_before_the_next_delta() -> Result<(),
     server.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn coalesced_player_move_batches_and_skips_viewers_paired_after_snapshot() -> Result<(), Error>
+{
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (actor, _peer) = java_sound_recipient(&server, &world, "Coalesced")?;
+    let (viewer, viewer_peer) = java_sound_recipient(&server, &world, "Existing")?;
+    let mut viewer_reader = TCPNetworkDecoder::new(BufReader::new(viewer_peer));
+    let entity = actor.get_entity();
+    entity.set_pos(Vector3::new(10.0, 64.0, 10.0));
+    entity.set_rotation(0.0, 0.0);
+    entity.head_yaw.store(0.0);
+    entity.on_ground.store(true, Relaxed);
+    let tracked = track(&world, &actor)?;
+    tracked.add_pairing(&viewer);
+    packets(&viewer, &mut viewer_reader).await?;
+
+    // Multiple moves before flush coalesce into one relative delta.
+    entity.set_pos(Vector3::new(10.5, 64.0, 10.0));
+    tracked.mark_player_move_dirty();
+    entity.set_pos(Vector3::new(11.0, 64.0, 10.0));
+    tracked.mark_player_move_dirty();
+
+    // Simulate a late viewer pairing after `take_pending_player_move_encoded` published the
+    // new baseline (`X=11`): `spawn_move_seq` must prevent double-applying the `+1` delta.
+    let (seq, first, second) = tracked
+        .take_pending_player_move_encoded(&world)
+        .ok_or("Expected encoded move")?;
+    let (late_viewer, late_peer) = java_sound_recipient(&server, &world, "Late")?;
+    let mut late_reader = TCPNetworkDecoder::new(BufReader::new(late_peer));
+    tracked.add_pairing(&late_viewer);
+    // Drain initial spawn packets for `late_viewer`.
+    let spawn_packets = packets(&late_viewer, &mut late_reader).await?;
+    assert!(!spawn_packets.is_empty());
+
+    tracked.send_encoded_player_move(&world, Some(seq), &first, second.as_ref());
+
+    let existing_sent = packets(&viewer, &mut viewer_reader).await?;
+    assert_eq!(existing_sent.len(), 1);
+    assert_packet(
+        &existing_sent[0],
+        &CUpdateEntityPos::new(VarInt(actor.entity_id()), Vector3::new(4096, 0, 0), true),
+    )?;
+    // `late_viewer` already spawned at `X=11` (`spawn_move_seq == seq`) and must not get `+1`.
+    assert!(packets(&late_viewer, &mut late_reader).await?.is_empty());
+
+    // Also exercise the `>= 16` player batched path in `EntityTracker::update_tracked`.
+    let mut extra_players = vec![actor.clone(), viewer.clone(), late_viewer.clone()];
+    for i in 0..14 {
+        let (p, _peer) = java_sound_recipient(&server, &world, &format!("Crowd{i}"))?;
+        extra_players.push(p);
+    }
+    entity.set_pos(Vector3::new(12.0, 64.0, 10.0));
+    tracked.mark_player_move_dirty();
+    EntityTracker::update_tracked(&world, std::slice::from_ref(&tracked), &extra_players);
+    let batched_existing = packets(&viewer, &mut viewer_reader).await?;
+    let batched_late = packets(&late_viewer, &mut late_reader).await?;
+    assert_eq!(batched_existing.len(), 1);
+    assert_eq!(batched_late.len(), 1);
+    assert_packet(
+        &batched_existing[0],
+        &CUpdateEntityPos::new(VarInt(actor.entity_id()), Vector3::new(4096, 0, 0), true),
+    )?;
+    assert_packet(
+        &batched_late[0],
+        &CUpdateEntityPos::new(VarInt(actor.entity_id()), Vector3::new(4096, 0, 0), true),
+    )?;
+
+    server.shutdown().await;
+    Ok(())
+}

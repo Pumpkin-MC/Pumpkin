@@ -181,6 +181,11 @@ impl ChunkEncodeCache {
         self.deadline.store(Some(time.now + time.interval / 4));
     }
 
+    pub(crate) fn begin_tick_budget(&self, budget: std::time::Duration) {
+        self.chunks.clear();
+        self.deadline.store(Some(Instant::now() + budget));
+    }
+
     /// Late in a tick, send the nearest ready chunk and any cached chunks
     /// that follow it. Leave the rest in order for the next tick.
     pub(crate) fn limit_batch(&self, batch: &mut PreparedBatch) {

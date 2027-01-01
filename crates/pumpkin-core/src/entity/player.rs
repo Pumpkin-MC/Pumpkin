@@ -3184,7 +3184,8 @@ impl Player {
     /// Sends observers the absolute position, so their following relative moves start from it.
     fn sync_position_to_trackers(&self) {
         let entity = self.get_entity();
-        self.world().send_to_tracking_players(
+        let world = self.world();
+        world.send_to_tracking_players(
             entity,
             &CEntityPositionSync::new(
                 entity.entity_id.into(),
@@ -3196,6 +3197,9 @@ impl Player {
                 entity.on_ground.load(Ordering::SeqCst),
             ),
         );
+        if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity.entity_id) {
+            tracked.sync_sent_player_transform(entity);
+        }
     }
 
     /// Vanilla `LivingEntity.checkBedExists`.
@@ -3814,12 +3818,6 @@ impl Player {
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
         }
-        {
-            let world = self.world();
-            if let Some(tracked) = world.entity_tracker.get_tracked_entity(self.entity_id()) {
-                tracked.flush_player_moves(&world);
-            }
-        }
         self.tick_shoulders();
         self.living_entity.report_equipment_changes(self);
         self.flush_equipment_events();
@@ -3954,6 +3952,12 @@ impl Player {
                     let player_pos = self.living_entity.entity.pos.load();
                     if player_pos != target_pos {
                         self.living_entity.entity.set_pos(target_pos);
+                        if let Some(tracked) = world
+                            .entity_tracker
+                            .get_tracked_entity(self.living_entity.entity.entity_id)
+                        {
+                            tracked.mark_player_move_dirty();
+                        }
                         if let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id) {
                             crate::world::chunker::update_position(&p);
                         }
@@ -6792,6 +6796,11 @@ impl Player {
             pitch.unwrap_or_else(|| entity.pitch.load()),
         );
         entity.set_rotation(new_yaw, new_pitch);
+        let world = self.world();
+        if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity.entity_id) {
+            tracked.mark_player_move_dirty();
+            tracked.send_pending_player_move(&world);
+        }
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
                 client.reset_flying_ticks();
@@ -10183,7 +10192,8 @@ impl EntityBase for Player {
             let position = entity.pos.load();
             let (yaw, pitch) = (entity.yaw.load(), entity.pitch.load());
             let chunk_pos = entity.chunk_pos.load();
-            entity.world.load().broadcast_to_chunk_except(
+            let sync_world = entity.world.load();
+            sync_world.broadcast_to_chunk_except(
                 chunk_pos,
                 &[self.living_entity.entity.entity_uuid],
                 &CEntityPositionSync::new(
@@ -10196,6 +10206,12 @@ impl EntityBase for Player {
                     entity.on_ground.load(Ordering::SeqCst),
                 ),
             );
+            if let Some(tracked) = sync_world
+                .entity_tracker
+                .get_tracked_entity(entity.entity_id)
+            {
+                tracked.sync_sent_player_transform(entity);
+            }
             Some(entity.pos.load())
         } else {
             let player_arc = source.get_player_by_uuid(self.gameprofile.id)?;
