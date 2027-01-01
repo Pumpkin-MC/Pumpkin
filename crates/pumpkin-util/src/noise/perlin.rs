@@ -277,6 +277,73 @@ impl PerlinNoise {
     }
 }
 
+const MAX_STACK_X: usize = 16;
+const MAX_STACK_Y: usize = 64;
+
+impl PerlinNoise {
+    #[expect(clippy::too_many_arguments)]
+    fn add_to_volume_precomputed(
+        &self,
+        buffer: &mut [f32],
+        volume: &DensityVolume,
+        xz_scale: f64,
+        amplitude: f32,
+        y_floor: &[i32],
+        y_alpha: &[f32],
+        y_lerp: &[f32],
+    ) {
+        let mut x_x0 = [0i32; MAX_STACK_X];
+        let mut x_x1 = [0i32; MAX_STACK_X];
+        let mut x_rel = [0.0f32; MAX_STACK_X];
+        let mut x_alpha = [0.0f32; MAX_STACK_X];
+        for index_x in 0..volume.size_x {
+            let x = wrap(f64::from(volume.block_x(index_x)) * xz_scale) + self.offset_x;
+            let floor_x = floor_to_i32(x);
+            let relative_x = (x - f64::from(floor_x)) as f32;
+            x_x0[index_x] = self.permute(floor_x);
+            x_x1[index_x] = self.permute(floor_x + 1);
+            x_rel[index_x] = relative_x;
+            x_alpha[index_x] = smoothstep(relative_x);
+        }
+
+        let mut corners = Corners::zero();
+        let size_y = volume.size_y;
+        let mut index = 0;
+        for index_z in 0..volume.size_z {
+            let z = wrap(f64::from(volume.block_z(index_z)) * xz_scale) + self.offset_z;
+            let floor_z = floor_to_i32(z);
+            let relative_z = (z - f64::from(floor_z)) as f32;
+            let alpha_z = smoothstep(relative_z);
+            for index_x in 0..volume.size_x {
+                let x0 = x_x0[index_x];
+                let x1 = x_x1[index_x];
+                let relative_x = x_rel[index_x];
+                let alpha_x = x_alpha[index_x];
+                let mut last_floor_y = i32::MIN;
+                let col = &mut buffer[index..index + size_y];
+                for index_y in 0..size_y {
+                    let floor_y = y_floor[index_y];
+                    if last_floor_y != floor_y {
+                        self.corners(
+                            x0,
+                            x1,
+                            floor_y,
+                            floor_z,
+                            relative_x,
+                            relative_z,
+                            &mut corners,
+                        );
+                        last_floor_y = floor_y;
+                    }
+                    col[index_y] += amplitude
+                        * corners.lerp(alpha_x, y_alpha[index_y], alpha_z, y_lerp[index_y]);
+                }
+                index += size_y;
+            }
+        }
+    }
+}
+
 impl Noise for PerlinNoise {
     fn get(&self, x: f64, y: f64, z: f64) -> f32 {
         let x = wrap(x) + self.offset_x;
@@ -336,6 +403,23 @@ impl Noise for PerlinNoise {
                     index += volume.size_y;
                 }
             }
+            return;
+        }
+        if volume.size_x <= MAX_STACK_X && volume.size_y <= MAX_STACK_Y {
+            let mut y_floor = [0i32; MAX_STACK_Y];
+            let mut y_rel = [0.0f32; MAX_STACK_Y];
+            let mut y_alpha = [0.0f32; MAX_STACK_Y];
+            for index_y in 0..volume.size_y {
+                let y = wrap(f64::from(volume.block_y(index_y)) * y_scale) + self.offset_y;
+                let floor_y = floor_to_i32(y);
+                let relative_y = (y - f64::from(floor_y)) as f32;
+                y_floor[index_y] = floor_y;
+                y_rel[index_y] = relative_y;
+                y_alpha[index_y] = smoothstep(relative_y);
+            }
+            self.add_to_volume_precomputed(
+                buffer, volume, xz_scale, amplitude, &y_floor, &y_alpha, &y_rel,
+            );
             return;
         }
         let mut index = 0;
@@ -436,6 +520,25 @@ impl Noise for SmearedPerlinNoise {
         y_scale: f64,
         amplitude: f32,
     ) {
+        if volume.size_x <= MAX_STACK_X && volume.size_y <= MAX_STACK_Y {
+            let mut y_floor = [0i32; MAX_STACK_Y];
+            let mut y_fudged = [0.0f32; MAX_STACK_Y];
+            let mut y_alpha = [0.0f32; MAX_STACK_Y];
+            for index_y in 0..volume.size_y {
+                let original_y = f64::from(volume.block_y(index_y)) * y_scale;
+                let y = wrap(original_y) + self.noise.offset_y;
+                let floor_y = floor_to_i32(y);
+                let relative_y = y - f64::from(floor_y);
+                y_floor[index_y] = floor_y;
+                y_alpha[index_y] = smoothstep(relative_y as f32);
+                y_fudged[index_y] =
+                    (relative_y - self.compute_fudge_y(original_y, relative_y)) as f32;
+            }
+            self.noise.add_to_volume_precomputed(
+                buffer, volume, xz_scale, amplitude, &y_floor, &y_alpha, &y_fudged,
+            );
+            return;
+        }
         let mut corners = Corners::zero();
         let mut index = 0;
         for index_z in 0..volume.size_z {
