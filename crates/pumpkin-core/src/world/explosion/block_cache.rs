@@ -38,9 +38,9 @@ pub(super) struct CachedRayBlock {
     pub(super) added: bool,
 }
 
-const RAY_STAMP_MASK: u32 = 0x3FFF_FFFF;
-const RAY_FLAG_PROTECTS_RAIL: u32 = 1 << 30;
-const RAY_FLAG_ADDED: u32 = 1 << 31;
+pub(super) const RAY_STAMP_MASK: u32 = 0x3FFF_FFFF;
+pub(super) const RAY_FLAG_PROTECTS_RAIL: u32 = 1 << 30;
+pub(super) const RAY_FLAG_ADDED: u32 = 1 << 31;
 
 const COLLIDER_EMPTY: u8 = 0;
 const COLLIDER_FULL_CUBE: u8 = 1;
@@ -217,7 +217,8 @@ fn is_air_section(section: &BlockPalette) -> bool {
 
 // Keep dynamic-collider blocks (any block with custom shape logic in
 // `pumpkin_world::clip::check_block` / `has_collider_hit`, currently `MOVING_PISTON`)
-// classified as `COLLIDER_COMPLEX` so exposure rays always delegate to `has_collider_hit`.
+// classified as `COLLIDER_COMPLEX` so exposure rays always delegate to `has_collider_hit`
+// (preserving `ExplosionChunks`'s `BlockAccessor` semantics with `master`).
 #[inline]
 fn classify_state(state_id: BlockStateId) -> u8 {
     if state_id == BlockStateId::AIR {
@@ -264,6 +265,7 @@ pub(super) struct ExplosionChunks<'w> {
     header: ChunkRegionHeader,
     air_min_y: i32,
     air_max_y: i32,
+    air_checked: bool,
     all_sections_air: bool,
     chunks: Vec<Option<Arc<ChunkData>>>,
     chunk_ids: Vec<u64>,
@@ -280,8 +282,13 @@ pub(super) struct BlockCache {
     snap_revs: Vec<u64>,
     has_states: bool,
     has_colliders: bool,
+    has_air_info: bool,
+    air_min_y: i32,
+    air_max_y: i32,
+    all_sections_air: bool,
     states: Vec<BlockStateId>,
     collider_class: Vec<u8>,
+    non_air_y_mask: u64,
     solid_rows: Vec<u64>,
     full_rows: Vec<u64>,
     brick_origin: [i32; 3],
@@ -366,8 +373,13 @@ impl BlockCache {
             snap_revs: Vec::new(),
             has_states: false,
             has_colliders: false,
+            has_air_info: false,
+            air_min_y: 0,
+            air_max_y: -1,
+            all_sections_air: false,
             states: Vec::new(),
             collider_class: Vec::new(),
+            non_air_y_mask: 0,
             solid_rows: Vec::new(),
             full_rows: Vec::new(),
             brick_origin: [0; 3],
@@ -386,7 +398,7 @@ impl BlockCache {
             && (cache.origin[2] >> 4) >= cur_min_z
             && ((cache.origin[2] + cache.side - 1) >> 4) < cur_min_z + cur_d;
 
-        let reusable = cache.has_states
+        let reusable = (cache.has_states || cache.has_air_info)
             && cache.world_uuid == world_uuid
             && cache_in_cur_chunks
             && (0..3).all(|a| {
@@ -411,6 +423,8 @@ impl BlockCache {
             cache.side = side;
             cache.has_states = false;
             cache.has_colliders = false;
+            cache.has_air_info = false;
+            cache.all_sections_air = false;
             cache.bricks_ready = false;
             if cache.states.len() < needed {
                 cache.states.resize(needed, BlockStateId::AIR);
@@ -503,7 +517,19 @@ pub(super) struct FlatVoxelGrid<'a> {
     pub(super) origin: [i32; 3],
     pub(super) side: i32,
     pub(super) states: &'a [BlockStateId],
+    pub(super) non_air_y_mask: u64,
     pub(super) added_bits: &'a mut [u64],
+}
+
+/// Borrowed flat snapshot paired with per-voxel ray-block cache arrays for custom calculators.
+pub(super) struct FlatDynamicGrid<'a> {
+    pub(super) origin: [i32; 3],
+    pub(super) side: i32,
+    pub(super) states: &'a [BlockStateId],
+    pub(super) non_air_y_mask: u64,
+    pub(super) ray_meta: &'a mut [u32],
+    pub(super) ray_costs: &'a mut [f32],
+    pub(super) ray_stamp: u32,
 }
 
 impl<'w> ExplosionChunks<'w> {
@@ -534,7 +560,6 @@ impl<'w> ExplosionChunks<'w> {
 
         let air_min_y = (fast_floor_i32(center.y - safe_radius - 1.0)).max(world.get_bottom_y());
         let air_max_y = (fast_floor_i32(center.y + safe_radius + 1.0)).min(world.get_top_y());
-        let mut all_air = true;
 
         for z in min_z..=max_z {
             for x in min_x..=max_x {
@@ -542,24 +567,7 @@ impl<'w> ExplosionChunks<'w> {
                     .level
                     .read_chunk_sync(&Vector2::new(x, z), std::clone::Clone::clone);
                 let (id, rev) = chunk.as_ref().map_or((0, 0), |c| {
-                    let rev = if all_air && air_min_y <= air_max_y {
-                        // Read `block_revision` while holding `block_sections.read()` so a
-                        // concurrent write cannot land between the air scan and the revision load.
-                        let sections = c
-                            .section
-                            .block_sections
-                            .read()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if let Some(range) =
-                            section_range(air_min_y, air_max_y, c.section.min_y, sections.len())
-                        {
-                            all_air = sections[range].iter().all(is_air_section);
-                        }
-                        c.section.block_revision()
-                    } else {
-                        c.section.block_revision()
-                    };
-                    (c.section.instance_id(), rev)
+                    (c.section.instance_id(), c.section.block_revision())
                 });
                 chunk_ids.push(id);
                 chunk_revs.push(rev);
@@ -569,6 +577,13 @@ impl<'w> ExplosionChunks<'w> {
         let bounds = [min_x, min_z, width, depth];
         let cache =
             BlockCache::acquire(world.uuid, center, radius, bounds, &chunk_ids, &chunk_revs);
+        let (air_checked, all_sections_air) = cache.as_ref().map_or((false, false), |c| {
+            if c.has_air_info && air_min_y >= c.air_min_y && air_max_y <= c.air_max_y {
+                (true, c.all_sections_air)
+            } else {
+                (false, false)
+            }
+        });
         Self {
             world,
             header: ChunkRegionHeader {
@@ -578,7 +593,8 @@ impl<'w> ExplosionChunks<'w> {
             },
             air_min_y,
             air_max_y,
-            all_sections_air: all_air,
+            air_checked,
+            all_sections_air,
             chunks,
             chunk_ids,
             chunk_revs,
@@ -587,11 +603,67 @@ impl<'w> ExplosionChunks<'w> {
     }
 
     #[inline]
-    pub(super) const fn is_all_air(&self) -> bool {
-        self.all_sections_air
+    pub(super) const fn cached_all_air(&self) -> bool {
+        self.air_checked && self.all_sections_air
+    }
+
+    /// Lazily checks whether every chunk section in the explosion's Y span is homogeneous air,
+    /// caching the result in `BlockCache` so subsequent blasts skip section locks.
+    pub(super) fn check_all_air(&mut self) -> bool {
+        if self.air_checked {
+            return self.all_sections_air;
+        }
+        let mut all_air = true;
+        if self.air_min_y <= self.air_max_y {
+            for (chunk, &expected_rev) in self.chunks.iter().zip(&self.chunk_revs) {
+                let Some(c) = chunk else {
+                    continue;
+                };
+                // Read `block_revision` while holding `block_sections.read()` so a concurrent
+                // write cannot slip between the revision check and the air scan.
+                let sections = c
+                    .section
+                    .block_sections
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if c.section.block_revision() != expected_rev {
+                    all_air = false;
+                    break;
+                }
+                if let Some(range) = section_range(
+                    self.air_min_y,
+                    self.air_max_y,
+                    c.section.min_y,
+                    sections.len(),
+                ) && !sections[range].iter().all(is_air_section)
+                {
+                    all_air = false;
+                    break;
+                }
+            }
+        }
+        self.air_checked = true;
+        self.all_sections_air = all_air;
+        if let Some(cache) = self.cache.as_mut() {
+            if !cache.has_states && !cache.has_air_info {
+                cache.snap_bounds = self.header.bounds;
+                cache.snap_ids.clear();
+                cache.snap_ids.extend_from_slice(&self.chunk_ids);
+                cache.snap_revs.clear();
+                cache.snap_revs.extend_from_slice(&self.chunk_revs);
+            }
+            if !cache.has_air_info {
+                cache.has_air_info = true;
+                cache.air_min_y = self.air_min_y;
+                cache.air_max_y = self.air_max_y;
+                cache.all_sections_air = all_air;
+            }
+        }
+        all_air
     }
 
     pub(super) fn ensure_snapshot(&mut self) -> bool {
+        let all_air = self.cached_all_air();
         let Some(cache) = self.cache.as_mut() else {
             return false;
         };
@@ -601,8 +673,9 @@ impl<'w> ExplosionChunks<'w> {
         let side = cache.side;
         let total = (side * side * side) as usize;
         cache.states[..total].fill(BlockStateId::AIR);
+        cache.non_air_y_mask = 0;
 
-        if !self.all_sections_air {
+        if !all_air {
             const MIN_HORIZ: i32 = -30_000_000;
             const MAX_HORIZ: i32 = 29_999_999;
             let [ox, oy, oz] = cache.origin;
@@ -673,23 +746,43 @@ impl<'w> ExplosionChunks<'w> {
             if matches!(section, PalettedContainer::Homogeneous(id) if *id == BlockStateId::AIR) {
                 continue;
             }
+            let is_homogeneous_non_air = matches!(section, PalettedContainer::Homogeneous(_));
             let sec_base_y = section_min_y + ((start_sec + offset) * BlockPalette::SIZE) as i32;
             let y0 = sec_base_y.max(min[1]);
             let y1 = (sec_base_y + BlockPalette::SIZE as i32 - 1).min(max[1]);
+            if is_homogeneous_non_air {
+                let ly0 = (y0 - oy) as u32;
+                let y_span = (y1 - y0 + 1) as u32;
+                cache.non_air_y_mask |= if y_span >= 64 {
+                    u64::MAX
+                } else {
+                    ((1u64 << y_span) - 1) << ly0
+                };
+            }
             for y in y0..=y1 {
                 let ry = (y - sec_base_y) as usize;
-                let cy_off = (y - oy) as usize * side;
+                let ly = (y - oy) as usize;
+                let cy_off = ly * side;
+                let mut y_has_non_air =
+                    is_homogeneous_non_air || ((cache.non_air_y_mask >> ly) & 1) != 0;
                 for z in min[2]..=max[2] {
                     let rz = (z & 15) as usize;
                     let start = (cy_off + (z - oz) as usize) * side + x_off;
-                    section.copy_x_row(rx_start, ry, rz, &mut cache.states[start..start + x_len]);
+                    let slice = &mut cache.states[start..start + x_len];
+                    section.copy_x_row(rx_start, ry, rz, slice);
+                    if !y_has_non_air && slice.iter().any(|&st| st != BlockStateId::AIR) {
+                        y_has_non_air = true;
+                    }
+                }
+                if y_has_non_air {
+                    cache.non_air_y_mask |= 1u64 << ly;
                 }
             }
         }
     }
 
     pub(super) fn ensure_exposure_oracle(&mut self) {
-        if self.all_sections_air {
+        if self.cached_all_air() {
             return;
         }
         if !self.ensure_snapshot() {
@@ -796,7 +889,27 @@ impl<'w> ExplosionChunks<'w> {
             origin: cache.origin,
             side,
             states: &cache.states[..total],
+            non_air_y_mask: cache.non_air_y_mask,
             added_bits: &mut cache.added_bits[..words],
+        })
+    }
+
+    /// Returns a flat voxel grid with per-voxel ray-block cache arrays for custom calculators.
+    pub(super) fn flat_dynamic_grid(&mut self) -> Option<FlatDynamicGrid<'_>> {
+        if !self.ensure_snapshot() {
+            return None;
+        }
+        let cache = self.cache.as_mut()?;
+        let side = cache.side;
+        let total = (side * side * side) as usize;
+        Some(FlatDynamicGrid {
+            origin: cache.origin,
+            side,
+            states: &cache.states[..total],
+            non_air_y_mask: cache.non_air_y_mask,
+            ray_meta: &mut cache.ray_meta[..total],
+            ray_costs: &mut cache.ray_costs[..total],
+            ray_stamp: cache.ray_stamp,
         })
     }
 
@@ -841,7 +954,7 @@ impl<'w> ExplosionChunks<'w> {
             fast_floor_i32(center.y.max(sample_box.max.y) + 1.0e-5),
             fast_floor_i32(center.z.max(sample_box.max.z) + 1.0e-5),
         ];
-        if self.all_sections_air && r_min[1] >= self.air_min_y && r_max[1] <= self.air_max_y {
+        if self.cached_all_air() && r_min[1] >= self.air_min_y && r_max[1] <= self.air_max_y {
             return Some(1.0);
         }
         let cache = self.cache.as_ref()?;
@@ -1097,10 +1210,13 @@ impl<'w> ExplosionChunks<'w> {
             }
         }
         if changed {
+            self.air_checked = false;
             self.all_sections_air = false;
             if let Some(cache) = self.cache.as_mut() {
                 cache.has_states = false;
                 cache.has_colliders = false;
+                cache.has_air_info = false;
+                cache.all_sections_air = false;
                 cache.bricks_ready = false;
                 cache.next_ray_pass();
             }
