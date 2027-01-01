@@ -292,6 +292,19 @@ interface %world {
         properties: list<tuple<string, string>>,
     }
 
+    /// The vanilla spawning category of an entity type.
+    @since(version = 0.3.0)
+    enum mob-category {
+        monster,
+        creature,
+        ambient,
+        axolotls,
+        underground-water-creature,
+        water-creature,
+        water-ambient,
+        misc,
+    }
+
     /// Controls how a chunk generation stage is executed.
     @since(version = 0.2.1)
     enum phase-mode {
@@ -1172,6 +1185,10 @@ interface %world {
 
     /// Returns all block tags that the block with `block-name` belongs to.
     get-block-tags: func(block-name: string) -> list<string>;
+
+    /// Returns the vanilla mob category for a registry name such as `"minecraft:zombie"`, or `none` for an unknown type.
+    @since(version = 0.3.0)
+    get-entity-type-category: func(entity-type-name: string) -> option<mob-category>;
 
     /// Returns whether the entity type with `entity-type-name` (e.g. `"minecraft:skeleton"` or `"skeleton"`) belongs to `tag` (e.g. `"#minecraft:undead"` or `"minecraft:skeletons"`).
     is-entity-type-in-tag: func(entity-type-name: string, tag: string) -> bool;

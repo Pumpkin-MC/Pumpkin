@@ -174,12 +174,12 @@ macro_rules! sdk_exports {
         pub use $crate::host::world:: { ExplosionInteraction, WorldDifficulty,
         HeightmapType, WorldSpawnLocation, BlockDirection, RaycastResult,
         RayTraceBlockResult, PistonBehavior, BlockFlags, Flammable, BoundingBox,
-        NoteblockInstrument, BlockState, Block, BlockStateId, BlockStateInfo, PhaseMode,
-        OverlayPhases, GeneratorPhases, EquipmentSlot, BuiltinAiGoal, PathNodeType,
-        DyeColor, VillagerProfession, SheepData, WolfData, CatData, VillagerData,
-        CreeperData, SlimeData, EndermanData, IronGolemData, FoxData, AgeableData,
-        ZombieData, ShulkerData, MobData, Entity, RayTraceEntityResult, World, Chunk,
-        WorldBorder, LivingEntity, Mob };
+        NoteblockInstrument, BlockState, Block, BlockStateId, BlockStateInfo,
+        MobCategory, PhaseMode, OverlayPhases, GeneratorPhases, EquipmentSlot,
+        BuiltinAiGoal, PathNodeType, DyeColor, VillagerProfession, SheepData, WolfData,
+        CatData, VillagerData, CreeperData, SlimeData, EndermanData, IronGolemData,
+        FoxData, AgeableData, ZombieData, ShulkerData, MobData, Entity,
+        RayTraceEntityResult, World, Chunk, WorldBorder, LivingEntity, Mob };
     };
     (world) => {
         sdk_exports!(types world); pub use $crate::host::world:: { resolve_block_state,
@@ -189,8 +189,8 @@ macro_rules! sdk_exports {
         get_block_properties, get_block_from_state_id, get_block_from_state,
         get_default_state_from_block, get_default_state_from_block_id,
         get_block_state_by_id, is_block_in_tag, is_block_id_in_tag, get_blocks_in_tag,
-        get_block_ids_in_tag, get_block_tags, is_entity_type_in_tag,
-        get_entity_types_in_tag, get_entity_type_tags };
+        get_block_ids_in_tag, get_block_tags, get_entity_type_category,
+        is_entity_type_in_tag, get_entity_types_in_tag, get_entity_type_tags };
     };
     (types screens) => {
         pub use $crate::host::screens:: { Screen };
