@@ -416,6 +416,17 @@ impl Drop for EntityTickScope {
     }
 }
 
+fn has_player_passenger(base: &crate::entity::Entity) -> bool {
+    let passengers = base
+        .passengers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    passengers.iter().any(|passenger| {
+        passenger.get_player().is_some() || has_player_passenger(passenger.get_entity())
+    })
+}
+
 /// Work that still needs access to players or entities after the clock and weather advance.
 enum EnvironmentUpdate {
     Complete,
@@ -600,6 +611,8 @@ impl World {
         let player_count = players.len();
 
         let t_players = std::time::Instant::now();
+        let encode_budget = time.map_or(std::time::Duration::from_millis(12), |t| t.interval / 4);
+        self.encoded_chunk_cache.begin_tick_budget(encode_budget);
         self.tick_players(server, &players).await?;
         self.encoded_chunk_cache.clear();
         let player_elapsed = t_players.elapsed();
@@ -618,6 +631,7 @@ impl World {
         self.finish_world_tick().await?;
         self.maintain_regions().await?;
         let total_elapsed = start.elapsed();
+
         if total_elapsed.as_millis() > 50 {
             debug!(
                 "Slow Tick [{}ms]: Packets: {:?} | Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Block Entities({}): {:?}",
@@ -1168,8 +1182,7 @@ impl World {
             .await?;
         } else {
             let players = players.to_vec();
-            let serial_for_plugins = server.plugin_manager.has_loaded_plugins()
-                || !server.plugin_manager.handlers.load().is_empty();
+            let serial_for_plugins = plugins_observe_world_tick(&server.plugin_manager);
             if serial_for_plugins {
                 self.run_player_batches(players.clone(), move |_, player| {
                     player.tick(&ticking_server);
@@ -1189,7 +1202,17 @@ impl World {
                 return Ok(());
             }
             self.run_all_regions(move |world| {
-                if players.len() <= 1 {
+                // Hold the registration read barrier across the synchronous parallel phase
+                // so a plugin cannot dynamically register a blocking gameplay handler mid-tick.
+                let phase_guard = ticking_server.plugin_manager.read_handler_registry();
+                if plugins_observe_world_tick(&ticking_server.plugin_manager) {
+                    drop(phase_guard);
+                    for player in &players {
+                        if Arc::ptr_eq(&player.world(), &world) {
+                            player.tick(&ticking_server);
+                        }
+                    }
+                } else if players.len() <= 1 {
                     for player in &players {
                         if Arc::ptr_eq(&player.world(), &world) {
                             player.tick(&ticking_server);
@@ -1459,6 +1482,7 @@ impl World {
                             player.tick(&ticking_server);
                         }
                     }
+                    drop(phase_guard);
                 }
                 if push_entities {
                     for player in &players {
@@ -1700,7 +1724,6 @@ impl World {
         server: &Arc<Server>,
         context: Option<super::EntityTurn<'_>>,
     ) -> Result<(), pumpkin_scheduler::SchedulerError> {
-        let audited = plan.islands.is_some();
         let entity = plan.entity(index);
         let base = entity.get_entity();
         if base.is_removed() || base.world.load().uuid != self.uuid {
@@ -1722,15 +1745,11 @@ impl World {
                 }
                 return Ok(());
             }
-            if !audited
-                && base.get_vehicle().is_some_and(|vehicle| {
-                    let ticks_passengers = vehicle.get_player().is_none() || vehicle.is_passenger();
-                    let vehicle = vehicle.get_entity();
-                    ticks_passengers
-                        && !vehicle.is_removed()
-                        && vehicle.has_passenger(base.entity_id)
-                })
-            {
+            if base.get_vehicle().is_some_and(|vehicle| {
+                let ticks_passengers = vehicle.get_player().is_none() || vehicle.is_passenger();
+                let vehicle = vehicle.get_entity();
+                ticks_passengers && !vehicle.is_removed() && vehicle.has_passenger(base.entity_id)
+            }) {
                 return Ok(());
             }
             #[cfg(debug_assertions)]
@@ -1740,7 +1759,7 @@ impl World {
                 entity_islands::enter(islands, base.entity_id);
             }
             tick_entity(entity.as_ref(), server);
-            if !audited && !base.is_removed() && base.has_passengers() {
+            if !base.is_removed() && base.has_passengers() {
                 let ticking = plan.ticking.get_or_init(|| {
                     plan.tickable
                         .iter()
@@ -1781,18 +1800,6 @@ impl World {
             self.discard_peaceful_tick(entity.as_ref());
         }
         order::set_entity_order(None);
-        if plan.islands.is_some() {
-            for (index, _) in &plan.tickable {
-                let entity = &plan.entities[*index];
-                if !entity.get_entity().is_removed()
-                    && entity.get_entity().world.load().uuid == self.uuid
-                    && !entity.is_passenger()
-                    && entity.get_entity().has_passengers()
-                {
-                    crate::entity::ride_tick_riders(entity.as_ref());
-                }
-            }
-        }
         plan.order_spawns(self, |_| true);
     }
 
@@ -1822,7 +1829,6 @@ impl World {
                         && base.entity_type == &EntityType::COMMAND_BLOCK_MINECART)
                     || (info.difficulty == Difficulty::Peaceful
                         && despawns_in_peaceful(entity.as_ref()))
-                    || base.has_vehicle()
             })
         };
         let regional = server.advanced_config.world.region_tick_scheduler;
@@ -1850,7 +1856,21 @@ impl World {
                         .get_mob()
                         .is_some_and(|mob| mob.requires_serial_tick(&server.plugin_manager))
                 });
-        let ordered = needs_ordered_entity_ticks || ordered_callbacks;
+        // A tickable vehicle carrying a player can cross a mob's hard despawn radius
+        // mid-tick; keep entity turns ordered (non-regional globally, regional within
+        // each region) so `MobEntity::check_despawn` observes vanilla's live player
+        // position. Short-circuit via each player's lock-free `has_vehicle()` flag.
+        let has_mounted_player = !needs_ordered_entity_ticks
+            && !ordered_callbacks
+            && self
+                .players
+                .load()
+                .iter()
+                .any(|p| p.get_entity().has_vehicle())
+            && tickable
+                .iter()
+                .any(|(i, _)| has_player_passenger(entities_to_tick[*i].get_entity()));
+        let ordered = needs_ordered_entity_ticks || ordered_callbacks || has_mounted_player;
         let planned_high_visibility =
             pumpkin_inventory::entity_equipment::has_high_mob_visibility_equipped();
         let islands = if !regional && !ordered {
@@ -2178,6 +2198,58 @@ impl World {
         }
         Ok(block_entity_count)
     }
+}
+
+/// Returns `true` when any registered event handler could fire synchronously during
+/// `World::tick_players` or `World::apply_weather_and_spawning`.
+///
+/// Uses an allowlist of events that only fire outside those tick phases (server tick
+/// boundaries, lifecycle, login/join/leave, chat, commands, pings) so newly added gameplay
+/// events fail safe and preserve serial ordering / live weather reads automatically.
+pub(super) fn plugins_observe_world_tick(plugins: &crate::plugin::PluginManager) -> bool {
+    use crate::plugin::{
+        Payload,
+        player::{
+            player_chat::PlayerChatEvent, player_command_send::PlayerCommandSendEvent,
+            player_join::PlayerJoinEvent, player_leave::PlayerLeaveEvent,
+            player_login::PlayerLoginEvent,
+        },
+        server::{
+            list_ping::ServerListPingEvent, plugin_disable::PluginDisableEvent,
+            plugin_enable::PluginEnableEvent, server_broadcast::ServerBroadcastEvent,
+            server_command::ServerCommandEvent, server_load::ServerLoadEvent,
+            server_tick_end::ServerTickEndEvent, server_tick_start::ServerTickStartEvent,
+            service_register::ServiceRegisterEvent, service_unregister::ServiceUnregisterEvent,
+            tab_complete::TabCompleteEvent,
+        },
+        world::world_load::{WorldLoadEvent, WorldUnloadEvent},
+    };
+
+    let handlers = plugins.handlers.load();
+    handlers.iter().any(|(&event_name, list)| {
+        !list.is_empty()
+            && ![
+                ServerTickStartEvent::get_name_static(),
+                ServerTickEndEvent::get_name_static(),
+                ServerLoadEvent::get_name_static(),
+                ServerBroadcastEvent::get_name_static(),
+                ServerCommandEvent::get_name_static(),
+                ServerListPingEvent::get_name_static(),
+                PluginEnableEvent::get_name_static(),
+                PluginDisableEvent::get_name_static(),
+                ServiceRegisterEvent::get_name_static(),
+                ServiceUnregisterEvent::get_name_static(),
+                TabCompleteEvent::get_name_static(),
+                PlayerJoinEvent::get_name_static(),
+                PlayerLeaveEvent::get_name_static(),
+                PlayerLoginEvent::get_name_static(),
+                PlayerChatEvent::get_name_static(),
+                PlayerCommandSendEvent::get_name_static(),
+                WorldLoadEvent::get_name_static(),
+                WorldUnloadEvent::get_name_static(),
+            ]
+            .contains(&event_name)
+    })
 }
 
 #[cfg(test)]

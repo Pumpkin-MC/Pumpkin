@@ -28,7 +28,7 @@ fn verify_chunk_noise(
 
     let mismatches = count_dump_mismatches(&chunk, expected_data, test_name);
     assert_air_above_dumped_window(&chunk, expected_data, test_name);
-    let allowed_mismatches = 6000;
+    let allowed_mismatches = 0;
     assert!(
         mismatches <= allowed_mismatches,
         "[{test_name}] Chunk noise generation mismatches vanilla! (got {mismatches} mismatches, allowed {allowed_mismatches})"
@@ -118,7 +118,7 @@ fn verify_chunk_surface(
 
     let mismatches = count_dump_mismatches(&chunk, expected_data, test_name);
     assert_air_above_dumped_window(&chunk, expected_data, test_name);
-    let allowed_mismatches = 7500;
+    let allowed_mismatches = 0;
     assert!(
         mismatches <= allowed_mismatches,
         "[{test_name}] Chunk surface generation mismatches vanilla! (got {mismatches} mismatches, allowed {allowed_mismatches})"
@@ -197,7 +197,7 @@ fn verify_chunk_carvers(
 
     let mismatches = count_dump_mismatches(&chunk, expected_data, test_name);
     assert_air_above_dumped_window(&chunk, expected_data, test_name);
-    let allowed_mismatches = 8000;
+    let allowed_mismatches = 0;
     assert!(
         mismatches <= allowed_mismatches,
         "[{test_name}] Chunk carver generation mismatches vanilla! (got {mismatches} mismatches, allowed {allowed_mismatches})"

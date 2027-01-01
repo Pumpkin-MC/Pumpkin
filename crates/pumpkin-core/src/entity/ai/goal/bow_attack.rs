@@ -254,6 +254,46 @@ impl BowAttackGoal {
 }
 
 impl Goal for BowAttackGoal {
+    fn tick_reach(
+        &self,
+        mob: &dyn Mob,
+        running: bool,
+    ) -> Option<crate::entity::ai::goal::GoalReach> {
+        // Conservatively bail on the single tick where a drawn bow can release an arrow
+        // (fires `EntityShootBowEvent` and spawns a projectile).
+        if running && self.draw_ticks + 1 >= Self::DRAW_TIME {
+            return None;
+        }
+        let mob_entity = mob.get_mob_entity();
+        let mut links = Vec::new();
+        let block_reads = if let Some(target) = mob_entity.get_target() {
+            let target_entity = target.get_entity();
+            links.push(target_entity.entity_id);
+            let dist = mob_entity
+                .living_entity
+                .entity
+                .pos
+                .load()
+                .squared_distance_to_vec(&target_entity.pos.load())
+                .sqrt();
+            if !dist.is_finite() {
+                return None;
+            }
+            // `BowAttackGoal::tick` calls `has_line_of_sight` (capped at 128 blocks).
+            dist.min(128.0)
+        } else {
+            0.0
+        };
+        Some(crate::entity::ai::goal::GoalReach {
+            speed: self.speed,
+            // `tick()` can request `strafe(±0.5, ±0.5)` which produces input magnitude `hypot(0.5, 0.5)`.
+            min_input: 0.5f64.hypot(0.5),
+            block_reads,
+            links,
+            ..crate::entity::ai::goal::GoalReach::default()
+        })
+    }
+
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         if !Self::is_holding_bow(mob) {
             self.equipment = None;

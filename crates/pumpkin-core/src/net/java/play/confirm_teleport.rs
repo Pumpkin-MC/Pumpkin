@@ -26,6 +26,7 @@ fn accept_teleport(
 
 impl JavaClient {
     pub fn handle_confirm_teleport(&self, player: &Player, confirm: &SConfirmTeleport) {
+        let mut mark_move_dirty = false;
         let result = {
             let mut pending = player
                 .awaiting_teleport
@@ -49,6 +50,7 @@ impl JavaClient {
                     // Older clients only acknowledge the id and supply no rotation.
                     if self.version.load() >= JavaMinecraftVersion::V_26_3 {
                         entity.set_rotation(wrap_degrees(confirm.yaw), wrap_degrees(confirm.pitch));
+                        mark_move_dirty = true;
                     }
                     player.is_changing_dimension.store(false, Ordering::Relaxed);
                     true
@@ -63,6 +65,14 @@ impl JavaClient {
                 [],
             ));
             return;
+        }
+        if mark_move_dirty
+            && let Some(tracked) = player
+                .world()
+                .entity_tracker
+                .get_tracked_entity(player.get_entity().entity_id)
+        {
+            tracked.mark_player_move_dirty();
         }
         // Vanilla `handlePlayerPositionChange` -> `getChunkSource().move(player)`.
         // Without it the view only follows the next client move, which never comes

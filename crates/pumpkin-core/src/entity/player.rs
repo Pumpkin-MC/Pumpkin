@@ -335,7 +335,7 @@ use pumpkin_protocol::codec::var_ulong::VarULong;
 use pumpkin_protocol::java::client::play::{
     Animation, CAcknowledgeBlockChange, CActionBar, CAwardStats, CBlockEntityData, CBlockUpdate,
     CChangeDifficulty, CCloseContainer, CCombatDeath, CCustomPayload, CDisguisedChatMessage,
-    CEntityAnimation, CEntityPositionSync, CEntityVelocity, CGameEvent, CHurtAnimation,
+    CEntityAnimation, CEntityPositionSync, CEntityVelocity, CGameEvent, CHeadRot, CHurtAnimation,
     CItemCooldown, CMapItemData, COpenBook, COpenMountScreen, COpenScreen, COpenSignEditor,
     CParticle, CPlayServerLinks, CPlayerAbilities, CPlayerInfoUpdate, CPlayerPosition,
     CPlayerSpawnPosition, CRespawn, CSetCamera, CSetContainerContent, CSetContainerProperty,
@@ -3184,7 +3184,11 @@ impl Player {
     /// Sends observers the absolute position, so their following relative moves start from it.
     fn sync_position_to_trackers(&self) {
         let entity = self.get_entity();
-        self.world().send_to_tracking_players(
+        let world = self.world();
+        if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity.entity_id) {
+            tracked.sync_sent_player_transform(entity);
+        }
+        world.send_to_tracking_players(
             entity,
             &CEntityPositionSync::new(
                 entity.entity_id.into(),
@@ -3814,12 +3818,6 @@ impl Player {
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
         }
-        {
-            let world = self.world();
-            if let Some(tracked) = world.entity_tracker.get_tracked_entity(self.entity_id()) {
-                tracked.flush_player_moves(&world);
-            }
-        }
         self.tick_shoulders();
         self.living_entity.report_equipment_changes(self);
         self.flush_equipment_events();
@@ -3954,6 +3952,12 @@ impl Player {
                     let player_pos = self.living_entity.entity.pos.load();
                     if player_pos != target_pos {
                         self.living_entity.entity.set_pos(target_pos);
+                        if let Some(tracked) = world
+                            .entity_tracker
+                            .get_tracked_entity(self.living_entity.entity.entity_id)
+                        {
+                            tracked.mark_player_move_dirty();
+                        }
                         if let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id) {
                             crate::world::chunker::update_position(&p);
                         }
@@ -6446,7 +6450,14 @@ impl Player {
             // A respawn packet handler may have sent a newer teleport. A queued
             // world change alone can still be cancelled, so compare issued IDs.
             if self.teleport_id_count.load(Ordering::Relaxed) == prior_teleport {
-                player.send_committed_teleport(position, event_yaw, event_pitch, cause, yaw_turn);
+                player.send_committed_teleport(
+                    position,
+                    event_yaw,
+                    event_pitch,
+                    cause,
+                    yaw_turn,
+                    true,
+                );
             }
             new_world.add_arriving_player(&player);
             drop(transfer);
@@ -6771,7 +6782,7 @@ impl Player {
         cause: TeleportCause,
     ) {
         self.get_entity().invalidate_pending_teleports();
-        self.send_committed_teleport(position, yaw, pitch, cause, None);
+        self.send_committed_teleport(position, yaw, pitch, cause, None, true);
     }
 
     fn send_committed_teleport(
@@ -6781,6 +6792,7 @@ impl Player {
         pitch: Option<f32>,
         cause: TeleportCause,
         yaw_turn: Option<f32>,
+        notify_viewers: bool,
     ) {
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
         self.living_entity.entity.cancel_gateway();
@@ -6792,6 +6804,13 @@ impl Player {
             pitch.unwrap_or_else(|| entity.pitch.load()),
         );
         entity.set_rotation(new_yaw, new_pitch);
+        if notify_viewers {
+            let world = self.world();
+            if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity.entity_id) {
+                tracked.mark_player_move_dirty();
+                tracked.send_pending_player_move(&world);
+            }
+        }
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
                 client.reset_flying_ticks();
@@ -10175,27 +10194,49 @@ impl EntityBase for Player {
             if self.is_sleeping() {
                 self.stop_sleep_in_bed(true, true);
             }
-            self.send_teleport(position, yaw, pitch, cause);
+            self.get_entity().invalidate_pending_teleports();
+            self.send_committed_teleport(position, yaw, pitch, cause, None, false);
             if cause == TeleportCause::EndGateway {
                 world.place_portal_ticket(BlockPos::floored_v(position));
             }
             let entity = self.get_entity();
             let position = entity.pos.load();
             let (yaw, pitch) = (entity.yaw.load(), entity.pitch.load());
-            let chunk_pos = entity.chunk_pos.load();
-            entity.world.load().broadcast_to_chunk_except(
-                chunk_pos,
-                &[self.living_entity.entity.entity_uuid],
+            let head_yaw = entity.head_yaw.load();
+            let sync_world = entity.world.load();
+            let on_ground = entity.on_ground.load(Ordering::SeqCst);
+            let prev_head = entity.last_sent_head_yaw.load(Ordering::Relaxed);
+            if let Some(tracked) = sync_world
+                .entity_tracker
+                .get_tracked_entity(entity.entity_id)
+            {
+                tracked.sync_sent_player_transform(entity);
+            }
+            sync_world.send_to_tracking_players_editioned(
+                entity,
                 &CEntityPositionSync::new(
                     self.living_entity.entity.entity_id.into(),
                     position,
                     Vector3::new(0.0, 0.0, 0.0),
                     yaw,
                     pitch,
-                    entity.head_yaw.load(),
-                    entity.on_ground.load(Ordering::SeqCst),
+                    head_yaw,
+                    on_ground,
                 ),
+                &self.bedrock_move_packet(CBedrockMovePlayer::MODE_TELEPORT, on_ground, 0),
             );
+            // Bedrock ignores head yaw on teleport -> a normal move re-asserts it
+            sync_world.send_to_tracking_players_bedrock(
+                entity,
+                &self.bedrock_move_packet(CBedrockMovePlayer::MODE_NORMAL, on_ground, 0),
+            );
+            let packed_head = Self::packed_rot(head_yaw);
+            if packed_head != prev_head {
+                sync_world.send_to_tracking_players(
+                    entity,
+                    &CHeadRot::new(self.living_entity.entity.entity_id.into(), packed_head),
+                );
+            }
             Some(entity.pos.load())
         } else {
             let player_arc = source.get_player_by_uuid(self.gameprofile.id)?;

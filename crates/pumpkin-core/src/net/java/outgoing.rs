@@ -240,6 +240,109 @@ impl super::JavaClient {
             }
         }
     }
+
+    /// Queues one or two small unobserved packets under a single `tick_packets` lock.
+    pub(super) fn send_ordered_pair(&self, first: Bytes, second: Option<Bytes>) -> bool {
+        let mut buffer = self.tick_packets.lock();
+        if self.outgoing_packet_queue_send.is_closed() {
+            return false;
+        }
+        let batch_ready = buffer.writer_busy
+            || buffer.holds != 0
+            || self.tick_packets.flush_holds.load(Ordering::Acquire) != 0;
+        let small_first = first.len() <= MAX_BATCH_PACKET_LEN;
+        let small_second = second
+            .as_ref()
+            .is_none_or(|data| data.len() <= MAX_BATCH_PACKET_LEN);
+        if batch_ready && small_first && small_second {
+            let needed = 1 + usize::from(second.is_some());
+            if buffer.packets.len() + needed > MAX_BATCH_PACKETS {
+                buffer.submit(self);
+                buffer.packets.reserve(MAX_BATCH_PACKETS);
+            }
+            buffer.packets.push(first);
+            if let Some(second) = second {
+                buffer.packets.push(second);
+            }
+            return true;
+        }
+        buffer.submit(self);
+        let outgoing = if let Some(second) = second {
+            let reserved = first.len() + second.len();
+            OutgoingPacket::Data {
+                data: Bytes::new(),
+                reserved,
+                group: PacketGroup::Batch(vec![first, second]),
+                transform: None,
+                completion: None,
+                chunk_batch: None,
+            }
+        } else {
+            OutgoingPacket::normal(first)
+        };
+        buffer.writer_busy = self.outgoing_packet_queue_send.send(outgoing).is_ok();
+        buffer.writer_busy
+    }
+
+    /// Queues a batch of small unobserved packets under a single `tick_packets` lock,
+    /// splitting oversized batches into `MAX_BATCH_PACKETS`-bounded groups.
+    /// Returns the number of bytes that were not enqueued (0 on full success).
+    pub(super) fn send_ordered_batch(&self, packets: Vec<Bytes>, reserved: usize) -> usize {
+        let mut buffer = self.tick_packets.lock();
+        if self.outgoing_packet_queue_send.is_closed() {
+            return reserved;
+        }
+        let batch_ready = buffer.writer_busy
+            || buffer.holds != 0
+            || self.tick_packets.flush_holds.load(Ordering::Acquire) != 0;
+        if batch_ready && buffer.packets.len() + packets.len() <= MAX_BATCH_PACKETS {
+            buffer.packets.extend(packets);
+            return 0;
+        }
+        buffer.submit(self);
+        if packets.len() <= MAX_BATCH_PACKETS {
+            buffer.writer_busy = self
+                .outgoing_packet_queue_send
+                .send(OutgoingPacket::Data {
+                    data: Bytes::new(),
+                    reserved,
+                    group: PacketGroup::Batch(packets),
+                    transform: None,
+                    completion: None,
+                    chunk_batch: None,
+                })
+                .is_ok();
+            return if buffer.writer_busy { 0 } else { reserved };
+        }
+        let mut remaining = reserved;
+        let mut iter = packets.into_iter();
+        while iter.len() > 0 {
+            let chunk_len = iter.len().min(MAX_BATCH_PACKETS);
+            let mut chunk = Vec::with_capacity(chunk_len);
+            let mut chunk_bytes = 0usize;
+            for packet in iter.by_ref().take(chunk_len) {
+                chunk_bytes += packet.len();
+                chunk.push(packet);
+            }
+            let sent = self
+                .outgoing_packet_queue_send
+                .send(OutgoingPacket::Data {
+                    data: Bytes::new(),
+                    reserved: chunk_bytes,
+                    group: PacketGroup::Batch(chunk),
+                    transform: None,
+                    completion: None,
+                    chunk_batch: None,
+                })
+                .is_ok();
+            buffer.writer_busy = sent;
+            if !sent {
+                return remaining;
+            }
+            remaining = remaining.saturating_sub(chunk_bytes);
+        }
+        0
+    }
 }
 
 pub(super) enum OutgoingPacket {
@@ -555,7 +658,22 @@ fn frame_packet_batch<W: AsyncWrite + Unpin>(
     (writer, frame, frame_err)
 }
 
-/// Compressing batches are framed on a blocking task.
+/// Minimum compressed-batch payload size before offloading to a blocking worker.
+/// Smaller batches compress faster inline than paying blocking-pool dispatch overhead.
+const COMPRESS_OFFLOAD_MIN_BYTES: usize = 4 * 1024;
+
+fn compression_offload_semaphore() -> &'static Arc<tokio::sync::Semaphore> {
+    static SEM: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+    SEM.get_or_init(|| {
+        let permits = std::thread::available_parallelism()
+            .map_or(2, std::num::NonZeroUsize::get)
+            .clamp(2, 16);
+        Arc::new(tokio::sync::Semaphore::new(permits))
+    })
+}
+
+/// Large compressing batches are framed on a bounded blocking task so Tokio workers
+/// stay responsive without spawning unbounded blocking threads under high player counts.
 async fn frame_batch_maybe_offload<W: AsyncWrite + Unpin + Send + 'static>(
     writer: TCPNetworkEncoder<W>,
     packet_batch: Vec<FramePacket>,
@@ -568,13 +686,24 @@ async fn frame_batch_maybe_offload<W: AsyncWrite + Unpin + Send + 'static>(
     ),
     tokio::task::JoinError,
 > {
-    let needs_offload = packet_batch
-        .iter()
-        .flat_map(FramePacket::payloads)
-        .any(|data| writer.is_compressing_packet(data));
+    let mut compressing_bytes = 0usize;
+    for data in packet_batch.iter().flat_map(FramePacket::payloads) {
+        if writer.is_compressing_packet(data) {
+            compressing_bytes += data.len();
+            if compressing_bytes >= COMPRESS_OFFLOAD_MIN_BYTES {
+                break;
+            }
+        }
+    }
 
-    if needs_offload {
+    if compressing_bytes >= COMPRESS_OFFLOAD_MIN_BYTES {
+        let permit = compression_offload_semaphore()
+            .clone()
+            .acquire_owned()
+            .await
+            .ok();
         tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             let (writer, frame, frame_err) = frame_packet_batch(writer, &packet_batch);
             (writer, packet_batch, frame, frame_err)
         })

@@ -410,7 +410,8 @@ pub async fn io_write_work(mut recv: tokio::sync::mpsc::Receiver<ChunkWrite>, le
     }
 }
 
-/// Advances one stage using the center chunk's generator snapshot.
+/// Advances one stage (or a fused chain of single-chunk stages through `end_stage`)
+/// using the center chunk's generator snapshot.
 ///
 /// The caller must supply the entire area the stage can write. On success
 /// the result returns that area to the scheduler. A panic during generation
@@ -419,6 +420,7 @@ pub fn run_generation(
     pos: ChunkPos,
     mut cache: Cache,
     stage: StagedChunkEnum,
+    end_stage: StagedChunkEnum,
     level: &Level,
     generator: Arc<GeneratorSnapshot>,
 ) -> RecvChunk {
@@ -431,14 +433,20 @@ pub fn run_generation(
             error: "World portal is not initialized".to_string(),
         };
     };
+    let mut active_stage = stage;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if cache.advance(
-            stage,
-            &generator.generator,
-            portal_ref,
-            &level.lighting_config,
-        ) {
-            if stage == StagedChunkEnum::Full
+        let mut cur = stage;
+        loop {
+            active_stage = cur;
+            if !cache.advance(
+                cur,
+                &generator.generator,
+                portal_ref,
+                &level.lighting_config,
+            ) {
+                return RecvChunk::NoiseFailed(cache, Arc::downgrade(&generator.generator));
+            }
+            if cur == StagedChunkEnum::Full
                 && let Some(Chunk::Level(chunk)) = cache.chunks.first()
             {
                 let id = chunk
@@ -450,10 +458,19 @@ pub fn run_generation(
                     .and_then(|tag| tag.extract_uuid());
                 level.coordinator.replace_partial(id, None);
             }
-            RecvChunk::Generation(cache, generator)
-        } else {
-            RecvChunk::NoiseFailed(cache, Arc::downgrade(&generator.generator))
+            if cur >= end_stage
+                || generator.generator.requires_guest_callback(cur)
+                || level.coordinator.snapshot_changed_for_stage(&generator)
+            {
+                break;
+            }
+            let next = StagedChunkEnum::from(cur as u8 + 1);
+            if generator.generator.requires_guest_callback(next) {
+                break;
+            }
+            cur = next;
         }
+        RecvChunk::Generation(cache, generator)
     }));
 
     match result {
@@ -469,11 +486,11 @@ pub fn run_generation(
                 })
                 .unwrap_or("Unknown panic payload");
 
-            error!("Chunk generation FAILED at {pos:?} ({stage:?}): {msg}");
+            error!("Chunk generation FAILED at {pos:?} ({active_stage:?}): {msg}");
 
             RecvChunk::GenerationFailure {
                 pos,
-                stage,
+                stage: active_stage,
                 error: msg.to_string(),
             }
         }

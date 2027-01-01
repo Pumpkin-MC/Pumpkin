@@ -109,11 +109,13 @@ impl DensityVolume {
         self.size_x * self.size_y * self.size_z
     }
 
+    #[inline]
     #[must_use]
     pub const fn is_block_step(&self) -> bool {
         self.step_block_x == 1 && self.step_block_y == 1 && self.step_block_z == 1
     }
 
+    #[inline]
     const fn contains_block_relative(
         &self,
         relative_x: i32,
@@ -131,6 +133,7 @@ impl DensityVolume {
             && relative_z.rem_euclid(self.step_block_z) == 0
     }
 
+    #[inline]
     #[must_use]
     pub const fn index_of_block(&self, block_x: i32, block_y: i32, block_z: i32) -> Option<usize> {
         let relative_x = block_x - self.min_block_x;
@@ -140,15 +143,28 @@ impl DensityVolume {
             if relative_x >= 0
                 && relative_y >= 0
                 && relative_z >= 0
-                && relative_x < self.size_x as i32
-                && relative_y < self.size_y as i32
-                && relative_z < self.size_z as i32
+                && (relative_x as usize) < self.size_x
+                && (relative_y as usize) < self.size_y
+                && (relative_z as usize) < self.size_z
             {
                 return Some(self.index_unchecked(
                     relative_x as usize,
                     relative_y as usize,
                     relative_z as usize,
                 ));
+            }
+        } else if self.step_block_x == 4 && self.step_block_y == 4 && self.step_block_z == 4 {
+            if relative_x >= 0
+                && relative_y >= 0
+                && relative_z >= 0
+                && (relative_x | relative_y | relative_z).trailing_zeros() >= 2
+            {
+                let x = (relative_x >> 2) as usize;
+                let y = (relative_y >> 2) as usize;
+                let z = (relative_z >> 2) as usize;
+                if x < self.size_x && y < self.size_y && z < self.size_z {
+                    return Some(self.index_unchecked(x, y, z));
+                }
             }
         } else if self.contains_block_relative(relative_x, relative_y, relative_z) {
             return Some(self.index_unchecked(
