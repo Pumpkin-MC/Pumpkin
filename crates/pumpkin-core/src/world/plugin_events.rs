@@ -2,6 +2,7 @@
 
 use crate::plugin::api::events::{Cancellable, Payload};
 use crate::world::World;
+use pumpkin_data::Block;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
 
@@ -125,5 +126,22 @@ impl World {
         if let Some(server) = self.server.upgrade() {
             server.plugin_manager.fire_blocking(&server, event);
         }
+    }
+
+    /// Fires `event` and returns it, or `None` if it was cancelled, `block` is not at `position`,
+    /// or a handler changed the state there.
+    pub fn fire_block_event<E>(&self, position: &BlockPos, block: &Block, mut event: E) -> Option<E>
+    where
+        E: crate::plugin::api::events::Payload + crate::plugin::api::events::Cancellable + 'static,
+    {
+        // TODO: skip the state reads when no handler listens; this runs on every fluid spread.
+        let state_id = self.get_block_state_id(position);
+        if Block::from_state_id(state_id) != block {
+            return None;
+        }
+        if let Some(server) = self.server.upgrade() {
+            event = server.plugin_manager.fire_blocking(&server, event);
+        }
+        (!event.cancelled() && self.get_block_state_id(position) == state_id).then_some(event)
     }
 }
