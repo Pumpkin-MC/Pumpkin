@@ -184,7 +184,7 @@ pub fn particle_id_from_1_7_name(name: &str) -> i32 {
 
 // Options precede the flags without a length prefix. Consume exactly the registered
 // fields so a truncated payload cannot shift the rest of the packet on write.
-fn read_options<'a>(id: VarInt, input: &mut &'a [u8]) -> Result<&'a [u8], ReadingError> {
+pub(super) fn read_options<'a>(id: VarInt, input: &mut &'a [u8]) -> Result<&'a [u8], ReadingError> {
     let particle = u16::try_from(id.0)
         .ok()
         .and_then(Particle::from_id)

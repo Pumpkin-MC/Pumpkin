@@ -11,7 +11,7 @@ use pumpkin_util::version::JavaMinecraftVersion;
 use crate::{
     ClientPacket, VarInt,
     codec::var_long::VarLong,
-    ser::{NetworkWriteExt, WritingError},
+    ser::{NetworkReadExt, NetworkWriteExt, WritingError},
 };
 
 pub trait MetadataSerializer {
@@ -134,6 +134,14 @@ impl<T> Metadata<T> {
             return Ok(());
         }
 
+        if self.r#type == MetaDataType::PARTICLES {
+            let encoded = encode_particles_metadata(&self.value, *version)?;
+            writer.write_u8(resolved_index)?;
+            writer.write_var_int(&VarInt(remapped_type_id))?;
+            writer.write_slice(&encoded)?;
+            return Ok(());
+        }
+
         writer.write_u8(resolved_index)?;
         writer.write_var_int(&VarInt(remapped_type_id))?;
 
@@ -176,37 +184,49 @@ impl<T> Metadata<T> {
             return Ok(());
         }
 
-        if self.r#type == MetaDataType::PARTICLES {
-            let mut serialized_value = Vec::new();
-            self.value.write_metadata(&mut serialized_value, version)?;
-
-            let mut cursor = Cursor::new(serialized_value);
-            let count = VarInt::decode(&mut cursor).map_err(|e| {
-                WritingError::Message(format!("Failed to decode effect particle count: {e}"))
-            })?;
-            writer.write_var_int(&count)?;
-            for _ in 0..count.0 {
-                let particle_id = VarInt::decode(&mut cursor).map_err(|e| {
-                    WritingError::Message(format!("Failed to decode effect particle id: {e}"))
-                })?;
-                writer.write_var_int(&particle_id)?;
-                let remainder_start = cursor.position() as usize;
-                let inner = cursor.get_ref();
-                if remainder_start + 4 > inner.len() {
-                    return Err(WritingError::Message(
-                        "Truncated effect particle color".into(),
-                    ));
-                }
-                writer.write_slice(&inner[remainder_start..remainder_start + 4])?;
-                cursor.set_position((remainder_start + 4) as u64);
-            }
-            return Ok(());
-        }
-
         self.value.write_metadata(&mut writer, version)?;
 
         Ok(())
     }
+}
+
+fn encode_particles_metadata<T: MetadataSerializer>(
+    value: &T,
+    version: JavaMinecraftVersion,
+) -> Result<Vec<u8>, WritingError> {
+    let mut serialized_value = Vec::new();
+    value.write_metadata(&mut serialized_value, &version)?;
+
+    let mut input = serialized_value.as_slice();
+    let count = input.get_var_int().map_err(|e| {
+        WritingError::Message(format!("Failed to decode effect particle count: {e}"))
+    })?;
+    if count.0 < 0 {
+        return Err(WritingError::Message(format!(
+            "Negative effect particle count: {}",
+            count.0
+        )));
+    }
+
+    let mut encoded = Vec::with_capacity(serialized_value.len());
+    encoded.write_var_int(&count)?;
+    for _ in 0..count.0 {
+        let particle_id = input.get_var_int().map_err(|e| {
+            WritingError::Message(format!("Failed to decode effect particle id: {e}"))
+        })?;
+        let options = super::particle::read_options(particle_id, &mut input).map_err(|e| {
+            WritingError::Message(format!("Failed to decode effect particle options: {e}"))
+        })?;
+        encoded.write_var_int(&particle_id)?;
+        encoded.write_slice(options)?;
+    }
+    if !input.is_empty() {
+        return Err(WritingError::Message(format!(
+            "Trailing bytes in effect particle metadata: {}",
+            input.len()
+        )));
+    }
+    Ok(encoded)
 }
 
 impl MetadataSerializer for bool {
@@ -620,5 +640,70 @@ mod tests {
         pos.write_metadata(&mut buf_legacy, &JavaMinecraftVersion::V_1_8)
             .unwrap();
         assert_eq!(buf_legacy.len(), 12); // 3 * i32 (12 bytes)
+    }
+
+    #[derive(Clone)]
+    struct RawParticlesMetadata(Vec<u8>);
+
+    impl MetadataSerializer for RawParticlesMetadata {
+        fn write_metadata(
+            &self,
+            writer: &mut impl std::io::Write,
+            _version: &JavaMinecraftVersion,
+        ) -> Result<(), crate::WritingError> {
+            writer.write_slice(&self.0)
+        }
+    }
+
+    #[test]
+    fn effect_particles_mix_optionless_and_colored_entries() {
+        // Count = 2, Infested (id 41, 0 option bytes), EntityEffect (id 28, ARGB 0xFFCD5CAB).
+        let raw = vec![
+            2,
+            Particle::Infested as u8,
+            Particle::EntityEffect as u8,
+            0xFF,
+            0xCD,
+            0x5C,
+            0xAB,
+        ];
+        let mut bytes = Vec::new();
+        Metadata::new(
+            pumpkin_data::tracked_data::living_entity::EFFECT_PARTICLES,
+            RawParticlesMetadata(raw),
+        )
+        .write(&mut bytes, &JavaMinecraftVersion::V_26_4_1)
+        .unwrap();
+
+        assert_eq!(
+            bytes,
+            vec![
+                pumpkin_data::tracked_data::living_entity::EFFECT_PARTICLES
+                    .get(&JavaMinecraftVersion::V_26_4_1),
+                MetaDataType::PARTICLES.id(JavaMinecraftVersion::V_26_4_1) as u8,
+                2,
+                Particle::Infested as u8,
+                Particle::EntityEffect as u8,
+                0xFF,
+                0xCD,
+                0x5C,
+                0xAB,
+            ]
+        );
+    }
+
+    #[test]
+    fn effect_particles_error_leaves_output_buffer_untouched() {
+        // EntityEffect requires 4 color bytes; providing only 3 must fail without writing header bytes.
+        let raw = vec![1, Particle::EntityEffect as u8, 0xFF, 0xCD, 0x5C];
+        let mut bytes = Vec::new();
+        let err = Metadata::new(
+            pumpkin_data::tracked_data::living_entity::EFFECT_PARTICLES,
+            RawParticlesMetadata(raw),
+        )
+        .write(&mut bytes, &JavaMinecraftVersion::V_26_4_1);
+
+        assert!(err.is_err());
+        assert!(bytes.is_empty());
     }
 }
