@@ -537,6 +537,7 @@ mod tests {
                 result: OwnedRecipeResult {
                     item_id: output.to_owned(),
                     count: 1,
+                    result_stack: None,
                 },
             })
         };
@@ -566,6 +567,7 @@ mod tests {
                 result: OwnedRecipeResult {
                     item_id: "minecraft:bricks".to_owned(),
                     count,
+                    result_stack: None,
                 },
             })
         };

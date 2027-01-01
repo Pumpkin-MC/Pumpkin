@@ -472,6 +472,7 @@ mod tests {
                 result: OwnedRecipeResult {
                     item_id: output.into(),
                     count: 1,
+                    result_stack: None,
                 },
             })
         };
@@ -511,6 +512,7 @@ mod tests {
                 result: OwnedRecipeResult {
                     item_id: if i < 255 { "stone" } else { "bricks" }.into(),
                     count: 1,
+                    result_stack: None,
                 },
             })
         });

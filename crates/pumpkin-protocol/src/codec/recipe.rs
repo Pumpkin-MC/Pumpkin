@@ -1,6 +1,6 @@
-use pumpkin_data::recipes::RecipeCategoryTypes;
-
 use pumpkin_data::item::Item;
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::recipes::RecipeCategoryTypes;
 use pumpkin_data::tag::Taggable;
 
 #[derive(Clone, Debug)]
@@ -27,11 +27,21 @@ impl OwnedRecipeIngredient {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct OwnedRecipeResult {
     pub item_id: String,
     pub count: u8,
-    // TODO: Add components/enchantments if needed for the display result
+    pub result_stack: Option<ItemStack>,
+}
+
+impl std::fmt::Debug for OwnedRecipeResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OwnedRecipeResult")
+            .field("item_id", &self.item_id)
+            .field("count", &self.count)
+            .field("has_result_stack", &self.result_stack.is_some())
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug)]
