@@ -49,27 +49,6 @@ pub enum Feature {
 }
 
 impl PlacedFeature {
-    pub fn generate_in_proto_chunk(
-        &self,
-        chunk: &mut crate::ProtoChunk,
-        block_registry: &dyn crate::world::WorldPortalExt,
-        feature_name: pumpkin_data::placed_feature::PlacedFeature,
-        random: &mut RandomGenerator,
-        pos: BlockPos,
-    ) -> bool {
-        let min_y = chunk.generation_bottom_y();
-        let height = chunk.generation_height();
-        self.generate(
-            chunk,
-            block_registry,
-            min_y,
-            height,
-            feature_name,
-            random,
-            pos,
-        )
-    }
-
     #[expect(clippy::too_many_arguments)]
     pub fn generate<T: GenerationCache>(
         &self,

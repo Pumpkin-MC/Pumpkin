@@ -868,8 +868,8 @@ impl StructurePieceBase for PoolElementStructurePiece {
     fn place(
         &mut self,
         chunk: &mut crate::ProtoChunk,
-        block_registry: &dyn crate::world::WorldPortalExt,
-        random: &mut pumpkin_util::random::RandomGenerator,
+        _block_registry: &dyn crate::world::WorldPortalExt,
+        _random: &mut pumpkin_util::random::RandomGenerator,
         _seed: i64,
         chunk_box: &pumpkin_util::math::block_box::BlockBox,
     ) {
@@ -908,19 +908,6 @@ impl StructurePieceBase for PoolElementStructurePiece {
                     true,
                 );
             });
-
-        if let Some(feature) = self.element.feature()
-            && let Some(placed_feature) =
-                crate::generation::feature::placed_features::PLACED_FEATURES.get(&feature)
-        {
-            placed_feature.generate_in_proto_chunk(
-                chunk,
-                block_registry,
-                feature,
-                random,
-                self.pos,
-            );
-        }
     }
 }
 
@@ -1135,6 +1122,97 @@ impl StructureGenerator for JigsawGenerator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ProtoChunk;
+    use crate::chunk_system::{Chunk, generation_cache::Cache};
+    use crate::generation::get_world_gen;
+    use crate::generation::proto_chunk::GenerationCache;
+    use crate::generation::proto_chunk_test::stage_parity::TestBlockRegistry;
+    use crate::generation::structure::piece::StructurePieceType;
+    use crate::generation::structure::structures::{StructurePiece, StructurePiecesCollector};
+    use pumpkin_data::Block;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_data::placed_feature::PlacedFeature;
+    use pumpkin_util::math::block_box::BlockBox;
+    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_util::random::RandomGenerator;
+    use pumpkin_util::random::legacy_rand::LegacyRand;
+    use pumpkin_util::world_seed::Seed;
+
+    #[test]
+    fn village_trees_grow_into_neighboring_chunks() {
+        let generator = get_world_gen(
+            Seed(42),
+            Dimension::OVERWORLD,
+            false,
+            Vec::new(),
+            String::new(),
+        );
+        let mut cache = Cache::new(-1, -1, 3);
+
+        for chunk_x in -1..=1 {
+            for chunk_z in -1..=1 {
+                let mut chunk = ProtoChunk::new(chunk_x, chunk_z, &generator);
+
+                for x in 0..16 {
+                    for z in 0..16 {
+                        chunk.set_block_state(
+                            (chunk_x << 4) + x,
+                            63,
+                            (chunk_z << 4) + z,
+                            Block::GRASS_BLOCK.default_state,
+                        );
+                    }
+                }
+
+                chunk.prime_heightmaps();
+                chunk.snapshot_wg_heightmaps();
+                cache.chunks.push(Chunk::Proto(Box::new(chunk)));
+            }
+        }
+
+        let pos = BlockPos::new(15, 64, 8);
+        let mut collector = StructurePiecesCollector::new();
+
+        collector.add_piece(Box::new(PoolElementStructurePiece {
+            piece: StructurePiece::new(
+                StructurePieceType::Jigsaw,
+                BlockBox::new(15, 64, 8, 15, 64, 8),
+                0,
+            ),
+            element: Arc::new(PoolElement {
+                weight: 1,
+                projection: JigsawProjection::Rigid,
+                kind: PoolElementKind::Feature(PlacedFeature::Acacia),
+            }),
+            pos,
+            rotation: BlockRotation::None,
+            mirror: BlockMirror::None,
+            jigsaw_blocks: Vec::new(),
+            junctions: Vec::new(),
+            ground_level_delta: 0,
+            liquid_settings: LiquidSettings::ApplyWaterlog,
+            projection: JigsawProjection::Rigid,
+        }));
+
+        let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(42));
+
+        collector.generate_in_chunk(&mut cache, &TestBlockRegistry, &mut random, 42);
+
+        let has_leaves = |columns: std::ops::Range<i32>| {
+            columns.into_iter().any(|x| {
+                (64..80).any(|y| {
+                    (0..16).any(|z| {
+                        let state =
+                            GenerationCache::get_block_state(&cache, &Vector3::new(x, y, z));
+                        state.to_block_id() == Block::ACACIA_LEAVES.id
+                    })
+                })
+            })
+        };
+
+        assert!(has_leaves(16..20));
+        assert!(!has_leaves(0..5));
+    }
 
     #[test]
     fn pool_element_type_defaults_to_minecraft() {

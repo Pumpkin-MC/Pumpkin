@@ -734,14 +734,11 @@ impl StructurePiecesCollector {
         for piece in &mut self.pieces {
             if piece.bounding_box().intersects(&chunk_box) {
                 // PoolElementStructurePiece::place normally has just the center chunk.
-                // A city patch needs the region for its spread and offset growths.
+                // Features need the region, such as village trees and the spread of a city patch.
                 if let Some(pool) = piece
                     .as_any()
                     .downcast_ref::<jigsaw::PoolElementStructurePiece>()
-                    && let Some(
-                        feature
-                        @ pumpkin_data::placed_feature::PlacedFeature::SculkPatchAncientCity,
-                    ) = pool.element.feature()
+                    && let Some(feature) = pool.element.feature()
                     && let Some(placed) =
                         crate::generation::feature::placed_features::PLACED_FEATURES.get(&feature)
                 {
