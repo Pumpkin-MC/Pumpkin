@@ -15,7 +15,6 @@ use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::world::WorldEvent;
 use pumpkin_inventory::window_property::PropertyDelegate;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::BlockFlags;
@@ -160,17 +159,7 @@ impl BlockEntity for JukeboxBlockEntity {
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
-        let mut nbt = NbtCompound::new();
-        if let Ok(record) = self.item.try_lock()
-            && let Some(record_nbt) = record.to_nbt()
-        {
-            nbt.put(RECORD_ITEM_NBT_KEY, NbtTag::Compound(record_nbt));
-        }
-        nbt.put_long(
-            TICKS_SINCE_SONG_STARTED_NBT_KEY,
-            self.song_player().ticks_since_song_started as i64,
-        );
-        Some(nbt)
+        None
     }
 
     fn bedrock_block_actor_data(
@@ -382,7 +371,7 @@ impl JukeboxBlockEntity {
 
     fn spawn_music_particles(&self, world: &Arc<World>) {
         let y: f32 = 1.2 + if self.should_loop(world) { 1.0 } else { 0.0 };
-        let pos = self.position.to_f64().add_raw(0.5, f64::from(y), 0.5);
+        let pos = self.position.to_f64().add_raw(0.0, f64::from(y), 0.0);
         let random_color = rand::rng().random_range(0..4) as f32 / 24.0;
         world.spawn_particle(
             pos,
@@ -416,13 +405,13 @@ impl JukeboxBlockEntity {
         self.remove_the_item(world);
         let pos = self.position;
         let item_pos = if Self::is_in_playlist_mode(world, &pos) {
-            pos.to_f64().add_raw(0.5, f64::from(2.2f32), 0.5)
+            pos.to_f64().add_raw(0.0, 2.2, 0.0)
         } else {
             let mut rng = rand::rng();
             pos.to_f64().add_raw(
-                0.5 + rng.random_range(-0.35..0.35),
+                rng.random_range(-0.35..0.35),
                 1.01,
-                0.5 + rng.random_range(-0.35..0.35),
+                rng.random_range(-0.35..0.35),
             )
         };
         let entity = Entity::new(world.clone(), item_pos, &EntityType::ITEM);
