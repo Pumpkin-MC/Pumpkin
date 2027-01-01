@@ -246,10 +246,7 @@ impl OreFeature {
 
     pub fn is_exposed_to_air<T: GenerationCache>(chunk: &T, pos: &BlockPos) -> bool {
         for dir in BlockDirection::all() {
-            if GenerationCache::get_block_state(chunk, &pos.offset(dir.to_offset()).0)
-                .to_state()
-                .is_air()
-            {
+            if GenerationCache::is_air(chunk, &pos.offset(dir.to_offset()).0) {
                 return true;
             }
         }
