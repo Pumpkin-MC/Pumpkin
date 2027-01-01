@@ -756,6 +756,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:referenced_environment" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/referenced_environment.json"
         )),
+        "pumpkin:repeater_removal_updates_block_in_front" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/repeater_removal_updates_block_in_front.json"
+        )),
         "pumpkin:scaffolding_distance_and_collapse" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/scaffolding_distance_and_collapse.json"
         )),
@@ -1292,6 +1295,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:redstone_wire_strong_power_through_stone",
         "pumpkin:redstone_wire_t_junction",
         "pumpkin:referenced_environment",
+        "pumpkin:repeater_removal_updates_block_in_front",
         "pumpkin:scaffolding_distance_and_collapse",
         "pumpkin:scoreboard_automatic_criteria",
         "pumpkin:sculk_catalyst",
