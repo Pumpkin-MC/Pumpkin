@@ -6,7 +6,6 @@ use pumpkin_data::block_properties::{
     ChestLikeProperties, ChestType, DoubleBlockHalf, OakDoorLikeProperties,
 };
 use pumpkin_data::data_component_impl::BlockTransformerImpl;
-use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::SoundCategory;
 use pumpkin_data::tag::Taggable;
@@ -20,7 +19,7 @@ pub struct AxeItem;
 
 impl ItemMetadata for AxeItem {
     fn ids() -> Box<[u16]> {
-        tag::Item::MINECRAFT_AXES.1.into()
+        tag::Item::MINECRAFT_AXES.built_in_ids().into()
     }
 }
 
@@ -58,7 +57,8 @@ impl ItemBehaviour for AxeItem {
                 world.sync_world_event_from(Some(player), particle, location, 0);
             }
 
-            if block.has_tag(&tag::Block::MINECRAFT_DOORS) {
+            let mut other_chest = None;
+            if block.has_built_in_tag(&tag::Block::MINECRAFT_DOORS) {
                 let door_props = OakDoorLikeProperties::from_state_id(current_state_id);
                 let other_half_pos = match door_props.half {
                     DoubleBlockHalf::Lower => location.up(),
@@ -75,7 +75,7 @@ impl ItemBehaviour for AxeItem {
                         BlockFlags::NOTIFY_LISTENERS | BlockFlags::FORCE_STATE,
                     );
                 }
-            } else if block.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS) {
+            } else if block.has_built_in_tag(&tag::Block::MINECRAFT_COPPER_CHESTS) {
                 let chest_props = ChestLikeProperties::from_state_id(current_state_id);
                 if chest_props.r#type != ChestType::Single {
                     let neighbor_dir = match chest_props.r#type {
@@ -95,15 +95,23 @@ impl ItemBehaviour for AxeItem {
                             neighbor_new_state_id,
                             BlockFlags::NOTIFY_LISTENERS,
                         );
-                        if let Some(particle) = result.entry.particle {
-                            world.sync_world_event_from(Some(player), particle, neighbor_pos, 0);
-                        }
+                        other_chest = Some(neighbor_pos);
                     }
                 }
             }
 
             world.set_block_state(&location, result.new_state_id, BlockFlags::NOTIFY_ALL);
-            world.emit_game_event(GameEvent::BlockChange.name(), location.to_f64());
+            world.block_change_event(Some(player), &location, result.new_state_id.to_state());
+            if let Some(neighbor_pos) = other_chest {
+                world.block_change_event(
+                    Some(player),
+                    &neighbor_pos,
+                    world.get_block_state(&neighbor_pos),
+                );
+                if let Some(particle) = result.entry.particle {
+                    world.sync_world_event_from(Some(player), particle, neighbor_pos, 0);
+                }
+            }
 
             if player.gamemode.load() != GameMode::Creative {
                 let _ = item.damage_item(i32::from(result.entry.item_damage_per_use));

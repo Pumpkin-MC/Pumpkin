@@ -458,6 +458,14 @@ macro_rules! impl_block_entity_for_cooking {
         }
 
         impl $crate::block::entities::BlockEntity for $struct_name {
+            fn has_unsaved_changes(&self, saved: &pumpkin_nbt::compound::NbtCompound) -> bool {
+                self.is_dirty() || self.cooking_timers_changed(saved)
+            }
+
+            fn is_ticking(&self) -> bool {
+                true
+            }
+
             #[expect(clippy::too_many_lines)]
             fn tick(
                 &self,

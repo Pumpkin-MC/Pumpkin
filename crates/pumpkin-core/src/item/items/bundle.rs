@@ -17,7 +17,7 @@ impl BundleItem {
 
 impl ItemMetadata for BundleItem {
     fn ids() -> Box<[u16]> {
-        tag::Item::MINECRAFT_BUNDLES.1.into()
+        tag::Item::MINECRAFT_BUNDLES.built_in_ids().into()
     }
 }
 
@@ -84,7 +84,7 @@ impl ItemBehaviour for BundleItem {
             );
             let updated_bundle = held.clone();
 
-            player.drop_item(extracted_stack);
+            player.throw_item(extracted_stack);
             player
                 .inventory
                 .set_stack_in_hand(hand, updated_bundle.clone());

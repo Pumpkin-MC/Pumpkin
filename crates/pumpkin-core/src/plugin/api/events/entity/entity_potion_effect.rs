@@ -3,14 +3,17 @@ use pumpkin_macros::{Event, cancellable};
 /// An event that occurs when a potion status effect is applied to an entity.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct EntityPotionEffectEvent {
     /// The ID of the entity.
     pub entity_id: i32,
     /// Effect name.
     pub effect_name: String,
     /// Duration in ticks.
+    #[event(writable)]
     pub duration: i32,
     /// Amplifier.
+    #[event(writable)]
     pub amplifier: u8,
 }
 

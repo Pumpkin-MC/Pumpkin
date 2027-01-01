@@ -172,17 +172,6 @@ impl ScreenHandlerListener for CrafterScreenListener {
             self.refresh_recipe_result();
         }
     }
-
-    fn on_property_update(
-        &self,
-        screen_handler: &ScreenHandlerBehaviour,
-        property: u8,
-        value: i32,
-    ) {
-        if let Some(sync_handler) = screen_handler.sync_handler.as_ref() {
-            sync_handler.update_property(screen_handler, i32::from(property), value);
-        }
-    }
 }
 
 /// Server-side `CrafterMenu` implementation.
@@ -310,11 +299,12 @@ impl ScreenHandler for CrafterScreenHandler {
         &mut self.behaviour
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
+    fn on_closed(&mut self, player: &dyn InventoryPlayer) -> Vec<ItemStack> {
+        let items = self.take_cursor_items();
         if !self.is_spectator && !player.is_spectator() {
             self.container.on_close();
         }
+        items
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {

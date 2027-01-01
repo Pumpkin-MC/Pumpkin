@@ -1,3 +1,4 @@
+use pumpkin_data::Block;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
@@ -33,7 +34,7 @@ impl BlockEntity for EnderChestBlockEntity {
     {
         Self {
             position,
-            viewers: Arc::new(ViewerCountTracker::new()),
+            viewers: Arc::new(ViewerCountTracker::at(position)),
         }
     }
 
@@ -41,6 +42,13 @@ impl BlockEntity for EnderChestBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         Some(NbtCompound::new())
+    }
+
+    fn viewer_tracker(&self) -> Option<&ViewerCountTracker> {
+        Some(&self.viewers)
+    }
+    fn is_ticking(&self) -> bool {
+        true
     }
 
     fn tick(&self, world: &Arc<World>) {
@@ -74,7 +82,12 @@ impl ViewerCountListener for EnderChestBlockEntity {
     }
 
     fn on_viewer_count_update(&self, world: &Arc<World>, position: &BlockPos, _old: u16, new: u16) {
-        world.add_synced_block_event(*position, Self::LID_ANIMATION_EVENT_TYPE, new as u8);
+        world.add_synced_block_event(
+            *position,
+            &Block::ENDER_CHEST,
+            Self::LID_ANIMATION_EVENT_TYPE,
+            new as u8,
+        );
     }
 }
 
@@ -86,7 +99,7 @@ impl EnderChestBlockEntity {
     pub fn new(position: BlockPos) -> Self {
         Self {
             position,
-            viewers: Arc::new(ViewerCountTracker::new()),
+            viewers: Arc::new(ViewerCountTracker::at(position)),
         }
     }
 

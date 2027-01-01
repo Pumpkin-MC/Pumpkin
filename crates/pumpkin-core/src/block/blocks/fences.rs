@@ -87,7 +87,7 @@ fn is_same_fence(from: &Block, to: &Block) -> bool {
 
 fn connects_to(from: &Block, to: &Block, to_state: &BlockState, direction: BlockDirection) -> bool {
     let same_fence = is_same_fence(from, to);
-    let gate = to.has_tag(&tag::Block::MINECRAFT_FENCE_GATES) && {
+    let gate = to.has_built_in_tag(&tag::Block::MINECRAFT_FENCE_GATES) && {
         let fence_gate_props = FenceGateProperties::from_state_id(to_state.id);
         BlockDirection::from_cardinal_direction(fence_gate_props.facing).to_axis()
             == direction.rotate_clockwise().to_axis()
@@ -95,4 +95,63 @@ fn connects_to(from: &Block, to: &Block, to_state: &BlockState, direction: Block
     (!is_exception_for_connection(to) && to_state.is_side_solid(direction.opposite()))
         || same_fence
         || gate
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{ChangedTags, runs_alone};
+    use pumpkin_data::tag::RegistryKey;
+
+    #[test]
+    fn fences_connect_to_gates_by_class() {
+        if !runs_alone() {
+            return;
+        }
+        let (own, gate) = (&Block::OAK_FENCE, &Block::OAK_FENCE_GATE);
+        // The default gate faces north, so it joins its neighbours to the east and west.
+        let connects = |to: &Block| connects_to(own, to, to.default_state, BlockDirection::East);
+        assert!(connects(gate));
+        let _tags = ChangedTags::load(
+            RegistryKey::Block,
+            &[(
+                &tag::Block::MINECRAFT_FENCE_GATES,
+                &[Block::TORCH.id.as_u16()],
+            )],
+        );
+        assert!(connects(gate));
+        assert!(!connects(&Block::TORCH));
+    }
+
+    #[test]
+    fn fences_connect_to_what_the_fence_tags_list() {
+        if !runs_alone() {
+            return;
+        }
+        let connects = |to: &Block| {
+            connects_to(
+                &Block::OAK_FENCE,
+                to,
+                to.default_state,
+                BlockDirection::East,
+            )
+        };
+        assert!(!connects(&Block::TORCH));
+        let with_torch =
+            |tag: &tag::Tag| [tag.built_in_ids(), &[Block::TORCH.id.as_u16()]].concat();
+        let _tags = ChangedTags::load(
+            RegistryKey::Block,
+            &[
+                (
+                    &tag::Block::MINECRAFT_FENCES,
+                    &with_torch(&tag::Block::MINECRAFT_FENCES),
+                ),
+                (
+                    &tag::Block::MINECRAFT_WOODEN_FENCES,
+                    &with_torch(&tag::Block::MINECRAFT_WOODEN_FENCES),
+                ),
+            ],
+        );
+        assert!(connects(&Block::TORCH));
+    }
 }

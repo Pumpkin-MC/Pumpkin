@@ -8,6 +8,7 @@ use crate::{entity::EntityBase, world::World};
 /// An event that occurs when a bell is rung.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct BellRingEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,

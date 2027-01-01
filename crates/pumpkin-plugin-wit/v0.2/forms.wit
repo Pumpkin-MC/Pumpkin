@@ -1,3 +1,4 @@
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
 interface forms {
     use text.{text-component};
@@ -33,10 +34,14 @@ interface forms {
     variant custom-form-element {
         label(text-component),
         toggle(tuple<text-component, bool>),
-        slider(tuple<text-component, f32, f32, f32, f32>), // text, min, max, step, default
-        step-slider(tuple<text-component, list<string>, u32>), // text, steps, default
-        dropdown(tuple<text-component, list<string>, u32>), // text, options, default
-        input(tuple<text-component, string, string>), // text, placeholder, default
+        /// `(text, min, max, step, default)`
+        slider(tuple<text-component, f32, f32, f32, f32>),
+        /// `(text, steps, default)`
+        step-slider(tuple<text-component, list<string>, u32>),
+        /// `(text, options, default)`
+        dropdown(tuple<text-component, list<string>, u32>),
+        /// `(text, placeholder, default)`
+        input(tuple<text-component, string, string>),
     }
 
     record custom-form {

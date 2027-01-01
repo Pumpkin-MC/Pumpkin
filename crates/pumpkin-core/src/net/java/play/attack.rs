@@ -2,7 +2,13 @@
 use super::*;
 
 impl JavaClient {
-    pub fn handle_attack(&self, player: &Arc<Player>, attack: &SAttack, server: &Arc<Server>) {
+    pub(crate) fn handle_attack(
+        &self,
+        player: &Arc<Player>,
+        attack: &SAttack,
+        server: &Arc<Server>,
+        regions: &mut crate::world::PacketRegions<'_>,
+    ) {
         if !player.has_client_loaded() || player.gamemode.load() == GameMode::Spectator {
             return;
         }
@@ -42,7 +48,7 @@ impl JavaClient {
             server,
             PlayerInteractEntityEvent::new(
                 player,
-                target,
+                Arc::clone(&target),
                 ActionType::Attack,
                 None,
                 player_entity.is_sneaking(),
@@ -52,12 +58,33 @@ impl JavaClient {
         if event.cancelled || event.action != ActionType::Attack || !config.enabled {
             return;
         }
-        let target = event.target;
-        if target.get_entity().is_removed() || is_invalid_attack_target(player, target.as_ref()) {
+        if super::interact::can_route_target(&target, &event.target) {
+            Self::finish_attack(player, entity_id.0, event.target, server, regions);
+        }
+    }
+
+    pub(crate) fn finish_attack(
+        player: &Arc<Player>,
+        original_id: i32,
+        target: Arc<dyn EntityBase>,
+        server: &Arc<Server>,
+        regions: &mut crate::world::PacketRegions<'_>,
+    ) {
+        // The target's region may have been busy when the plugin returned.
+        if !player.has_client_loaded() || player.gamemode.load() == GameMode::Spectator {
             return;
         }
-        let player_target = world.get_player_by_id(target.get_entity().entity_id);
-        if let Some(player_victim) = &player_target {
+        let Some(target) = regions.interaction_target(target, ActionType::Attack) else {
+            return;
+        };
+        let world = player.world();
+        let config = &server.advanced_config.pvp;
+        if !super::interact::valid_target(player, original_id, &target)
+            || is_invalid_attack_target(player, target.as_ref())
+        {
+            return;
+        }
+        if let Some(player_victim) = target.get_player() {
             if player_victim.living_entity.health.load() <= 0.0 {
                 return;
             }
@@ -76,7 +103,7 @@ impl JavaClient {
 
 /// Vanilla `handleAttack`: items, experience orbs, the player itself and arrows that can't be
 /// hit are never valid targets.
-fn is_invalid_attack_target(player: &Player, target: &dyn EntityBase) -> bool {
+pub(super) fn is_invalid_attack_target(player: &Player, target: &dyn EntityBase) -> bool {
     let target_entity = target.get_entity();
     let entity_type = target_entity.entity_type;
     target_entity.entity_id == player.entity_id()

@@ -191,6 +191,10 @@ impl BlockEntity for CreakingHeartBlockEntity {
             .store(previous.is_comparator_dirty(), Relaxed);
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         let Some(state_id) = world.get_block_state_id_if_loaded(&self.position) else {
             return;
@@ -334,15 +338,13 @@ impl CreakingHeartBlockEntity {
         world.save_heart_link(self);
     }
 
-    fn is_current_and_awake(&self, world: &World) -> bool {
-        world
-            .get_block_state_id_if_loaded(&self.position)
-            .is_some_and(|id| {
-                id.to_block() == &Block::CREAKING_HEART
-                    && CreakingHeartLikeProperties::from_state_id(id).creaking_heart_state
-                        == CreakingHeartState::Awake
-            })
-            && self.is_current(world)
+    fn current_awake_state(&self, world: &World) -> Option<BlockStateId> {
+        let id = world.get_block_state_id_if_loaded(&self.position)?;
+        (id.to_block() == &Block::CREAKING_HEART
+            && CreakingHeartLikeProperties::from_state_id(id).creaking_heart_state
+                == CreakingHeartState::Awake
+            && self.is_current(world))
+        .then_some(id)
     }
 
     #[must_use]
@@ -430,7 +432,7 @@ impl CreakingHeartBlockEntity {
 
     fn try_spawn_protector(&self, world: &Arc<World>) {
         let position = self.position.0.to_f64();
-        if !self.is_current_and_awake(world)
+        if self.current_awake_state(world).is_none()
             || !world.should_spawn_monsters()
             || world
                 .get_nearest_player(position, PLAYER_DETECTION_RANGE, |player| {
@@ -470,7 +472,7 @@ impl CreakingHeartBlockEntity {
         {
             return false;
         }
-        if world.should_spawn_monsters() && self.is_current_and_awake(world) {
+        if world.should_spawn_monsters() && self.current_awake_state(world).is_some() {
             return true;
         }
         creaking.tear_down();
@@ -627,17 +629,23 @@ impl CreakingHeartBlockEntity {
         {
             let clumps = rand::rng().random_range(2..=3);
             for _ in 0..clumps {
-                if !self.can_notify_protector(world, creaking) || !self.is_current_and_awake(world)
-                {
+                if !self.can_notify_protector(world, creaking) {
                     break;
                 }
+                let Some(heart_state) = self.current_awake_state(world) else {
+                    break;
+                };
                 if let Some(pos) = self.spread_resin(world) {
                     world.play_sound(
                         Sound::BlockResinPlace,
                         SoundCategory::Blocks,
                         &pos.to_centered_f64(),
                     );
-                    world.emit_game_event("block_place", pos.to_centered_f64());
+                    world.emit_game_event_with_context(
+                        "block_place",
+                        pos.to_centered_f64(),
+                        &GameEventContext::new(None, Some(heart_state.to_state())),
+                    );
                 }
             }
         }
@@ -846,13 +854,114 @@ mod tests {
 
     use super::*;
     use crate::{
-        entity::ai::test_support::{server, world},
+        entity::ai::test_support::{load_entities, server, world},
         plugin::{
             BoxFuture, EventRwHandler,
-            api::events::{EventPriority, world::generic_game::GenericGameEvent},
+            api::events::{
+                EventPriority, block::block_physics::BlockPhysicsEvent,
+                world::generic_game::GenericGameEvent,
+            },
         },
         server::Server,
     };
+
+    fn place_awake_heart(
+        world: &Arc<World>,
+        position: BlockPos,
+        logs: &[BlockPos],
+    ) -> Result<Arc<dyn BlockEntity>, &'static str> {
+        let chunk_pos = position.chunk_position();
+        world
+            .level
+            .loaded_chunks
+            .insert(chunk_pos, ChunkData::empty_sync(chunk_pos.x, chunk_pos.y));
+        let awake = CreakingHeartLikeProperties {
+            creaking_heart_state: CreakingHeartState::Awake,
+            ..CreakingHeartLikeProperties::from_state_id(Block::CREAKING_HEART.default_state.id)
+        };
+        for log in logs {
+            world.set_block_state(
+                log,
+                Block::PALE_OAK_LOG.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+        }
+        world.set_block_state(
+            &position,
+            awake.to_state_id(&Block::CREAKING_HEART),
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.get_block_entity(&position).ok_or("missing heart")
+    }
+
+    struct ReplaceHeart(BlockPos);
+
+    impl EventRwHandler<BlockPhysicsEvent> for ReplaceHeart {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut BlockPhysicsEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.world.get_block(&event.changed_pos) == &Block::RESIN_CLUMP
+                    && event.world.get_block(&self.0) == &Block::CREAKING_HEART
+                {
+                    event.world.set_block_state(
+                        &self.0,
+                        Block::WHITE_WOOL.default_state.id,
+                        BlockFlags::NOTIFY_ALL,
+                    );
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resin_vibration_survives_heart_replacement_during_neighbor_updates()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let server = crate::test_support::TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        // Keep the resin and sensor above the wool so the vibration path stays clear.
+        let entity = place_awake_heart(&world, pos, &[pos.up()])?;
+        let heart = entity
+            .as_any()
+            .downcast_ref::<CreakingHeartBlockEntity>()
+            .ok_or("wrong heart type")?;
+        let protector = CreakingEntity::new(Entity::new(
+            world.clone(),
+            pos.east().to_f64(),
+            &EntityType::CREAKING,
+        ));
+        assert!(world.spawn_entity(protector.clone()));
+        heart.finish_spawn_protector(&world, &protector);
+
+        let sensor = pos.up_height(4);
+        world.set_block_state(
+            &sensor,
+            Block::SCULK_SENSOR.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        server
+            .plugin_manager
+            .register_blocking::<BlockPhysicsEvent, _>(
+                Arc::new(ReplaceHeart(pos)),
+                EventPriority::Normal,
+                None,
+            );
+        heart.creaking_hurt(&world, &protector);
+        assert_eq!(world.get_block(&pos), &Block::WHITE_WOOL);
+        let nbt = world
+            .get_block_entity_nbt(&sensor)
+            .ok_or("missing sensor")?;
+        let vibration = nbt
+            .get_compound("listener")
+            .and_then(|listener| listener.get_compound("selector"))
+            .and_then(|selector| selector.get_compound("event"))
+            .and_then(|event| event.get_string("game_event"));
+        assert_eq!(vibration, Some("minecraft:block_place"));
+        Ok(())
+    }
 
     struct RemoveProtector {
         world: Arc<World>,
@@ -885,28 +994,7 @@ mod tests {
         let server = server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let position = BlockPos::new(8, 64, 8);
-        let chunk_pos = position.chunk_position();
-        world
-            .level
-            .loaded_chunks
-            .insert(chunk_pos, ChunkData::empty_sync(chunk_pos.x, chunk_pos.y));
-        let awake = CreakingHeartLikeProperties {
-            creaking_heart_state: CreakingHeartState::Awake,
-            ..CreakingHeartLikeProperties::from_state_id(Block::CREAKING_HEART.default_state.id)
-        };
-        for log in [position.up(), position.down()] {
-            world.set_block_state(
-                &log,
-                Block::PALE_OAK_LOG.default_state.id,
-                BlockFlags::NOTIFY_ALL,
-            );
-        }
-        world.set_block_state(
-            &position,
-            awake.to_state_id(&Block::CREAKING_HEART),
-            BlockFlags::NOTIFY_ALL,
-        );
-        let block_entity = world.get_block_entity(&position).ok_or("missing heart")?;
+        let block_entity = place_awake_heart(&world, position, &[position.up(), position.down()])?;
         let heart: &CreakingHeartBlockEntity = block_entity
             .as_any()
             .downcast_ref()
@@ -1001,6 +1089,14 @@ mod tests {
             .level
             .loaded_chunks
             .insert(east, ChunkData::empty_sync(1, 0));
+        // Scheduled ticks only run in ticking chunks.
+        world
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(pos.chunk_position());
+        world.update_active_chunks();
+        load_entities(&world, pos.chunk_position());
         let state = CreakingHeartLikeProperties {
             axis: Axis::X,
             creaking_heart_state: CreakingHeartState::Uprooted,
@@ -1020,8 +1116,8 @@ mod tests {
         // Simulate a save followed by the support chunk unloading before the check.
         home.mark_dirty(false);
         world.level.loaded_chunks.remove(&east);
-        world.tick_chunks();
-        world.tick_chunks();
+        world.tick_chunks().await?;
+        world.tick_chunks().await?;
         assert!(world.is_block_tick_scheduled(&pos, &Block::CREAKING_HEART));
         assert!(home.is_dirty());
         home.mark_dirty(false);
@@ -1032,7 +1128,7 @@ mod tests {
             .loaded_chunks
             .insert(east, ChunkData::empty_sync(1, 0));
         for _ in 0..UPDATE_TICKS {
-            world.tick_chunks();
+            world.tick_chunks().await?;
         }
         assert_eq!(world.get_block_state_id(&pos), state);
         assert!(!world.is_block_tick_scheduled(&pos, &Block::CREAKING_HEART));
@@ -1053,8 +1149,8 @@ mod tests {
             world.set_block_state(&pos.east(), support, BlockFlags::empty());
             assert!(world.is_block_tick_scheduled(&pos, &Block::CREAKING_HEART));
             assert!(!home.is_dirty(), "queued {creaking_heart_state:?} check");
-            world.tick_chunks();
-            world.tick_chunks();
+            world.tick_chunks().await?;
+            world.tick_chunks().await?;
             assert!(!world.is_block_tick_scheduled(&pos, &Block::CREAKING_HEART));
             assert!(!home.is_dirty(), "consumed {creaking_heart_state:?} check");
         }
@@ -1075,6 +1171,14 @@ mod tests {
             .level
             .loaded_chunks
             .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        // Scheduled ticks only run in ticking chunks.
+        world
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(chunk);
+        world.update_active_chunks();
+        load_entities(&world, chunk);
         let mut props =
             CreakingHeartLikeProperties::from_state_id(Block::CREAKING_HEART.default_state.id);
         props.axis = Axis::X;
@@ -1107,8 +1211,9 @@ mod tests {
         );
 
         world.set_block_state(&position.west(), log, BlockFlags::empty());
-        // Run the one-tick neighbor check while the east chunk is still unloaded.
-        world.tick_chunks();
+        // Drain the neighbor update before the east chunk becomes available. Like vanilla,
+        // a tick scheduled between ticks runs on the next one.
+        world.tick_chunks().await?;
         assert_eq!(world.get_block_state_id_if_loaded(&position.east()), None);
         let uprooted = world.get_block_state_id(&position);
         assert_eq!(
@@ -1122,10 +1227,10 @@ mod tests {
         world.level.loaded_chunks.insert(neighbor, east);
         // The retry must run on the twentieth scheduler advance after the first check.
         for _ in 1..UPDATE_TICKS {
-            world.tick_chunks();
+            world.tick_chunks().await?;
         }
         assert_eq!(world.get_block_state_id(&position), uprooted);
-        world.tick_chunks();
+        world.tick_chunks().await?;
         assert_eq!(world.get_block_state_id(&position), state);
 
         world.set_block_state(

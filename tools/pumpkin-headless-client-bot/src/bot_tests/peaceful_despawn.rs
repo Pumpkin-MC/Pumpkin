@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::bot::HeadlessBot;
 
-pub fn run_peaceful_despawn_test(
+pub async fn run_peaceful_despawn_test(
     server: &Arc<Server>,
     bot: &HeadlessBot,
     summary_lines: &mut Vec<String>,
@@ -56,9 +56,9 @@ pub fn run_peaceful_despawn_test(
     let original_difficulty = server.get_difficulty();
     let tick_rate = &server.tick_rate_manager;
     let originally_frozen = tick_rate.is_frozen();
-    let tick = || {
+    let tick = async || {
         tick_rate.tick();
-        server.tick();
+        server.tick().await.map_err(|error| error.to_string())
     };
     let verify = |expected_ticks, peaceful_tick| {
         for (mob, persistent, survives) in &mobs {
@@ -76,23 +76,24 @@ pub fn run_peaceful_despawn_test(
         }
         Ok(())
     };
-    let result = (|| {
+    let result = async {
         server.set_difficulty(Difficulty::Normal, true);
         tick_rate.set_frozen(server, false);
-        tick();
+        tick().await?;
         verify(1, false)?;
 
         tick_rate.set_frozen(server, true);
         server.set_difficulty(Difficulty::Peaceful, true);
-        tick();
+        tick().await?;
         verify(1, false)?;
 
         if !tick_rate.step_game_if_paused(server, 1) {
             return Err("Could not step the frozen Peaceful world".into());
         }
-        tick();
+        tick().await?;
         verify(2, true)
-    })();
+    }
+    .await;
     server.set_difficulty(original_difficulty, true);
     tick_rate.set_frozen(server, originally_frozen);
     tick_rate.tick();
@@ -104,7 +105,7 @@ pub fn run_peaceful_despawn_test(
     Ok(())
 }
 
-pub fn run_mid_tick_difficulty_test(
+pub async fn run_mid_tick_difficulty_test(
     server: &Arc<Server>,
     bot: &HeadlessBot,
     summary_lines: &mut Vec<String>,
@@ -135,7 +136,7 @@ pub fn run_mid_tick_difficulty_test(
         BlockFlags::NOTIFY_ALL,
     );
 
-    let result = (|| {
+    let result = async {
         // Two separated groups make island planning possible without affecting the cart or mob.
         for height in [-112.0, 112.0] {
             for _ in 0..8 {
@@ -153,8 +154,9 @@ pub fn run_mid_tick_difficulty_test(
         }
 
         tick_rate.set_frozen(server, false);
-        check_mid_tick_transitions(server, &world, rail, &mut fixtures)
-    })();
+        check_mid_tick_transitions(server, &world, rail, &mut fixtures).await
+    }
+    .await;
     for entity in fixtures {
         world.remove_entity(entity.as_ref());
     }
@@ -168,16 +170,16 @@ pub fn run_mid_tick_difficulty_test(
     Ok(())
 }
 
-fn check_mid_tick_transitions(
+async fn check_mid_tick_transitions(
     server: &Arc<Server>,
     world: &Arc<World>,
     rail: BlockPos,
     fixtures: &mut Vec<Arc<dyn EntityBase>>,
 ) -> Result<(), String> {
     let marker_count = fixtures.len();
-    let tick = || {
+    let tick = async || {
         server.tick_rate_manager.tick();
-        server.tick();
+        server.tick().await.map_err(|error| error.to_string())
     };
     let mut failures = Vec::new();
     for (before, after) in [
@@ -202,7 +204,7 @@ fn check_mid_tick_transitions(
         }
         fixtures.push(cart.clone());
         for _ in 0..3 {
-            tick();
+            tick().await?;
         }
         if world.level_info.load().difficulty != before
             || !fixtures[..marker_count]
@@ -229,7 +231,7 @@ fn check_mid_tick_transitions(
             return Err("Could not spawn difficulty test zombie".into());
         }
         fixtures.push(zombie.clone());
-        tick();
+        tick().await?;
         if world.level_info.load().difficulty != after {
             return Err(format!("Minecart did not set difficulty to {after:?}"));
         }

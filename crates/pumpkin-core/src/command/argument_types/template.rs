@@ -15,7 +15,7 @@ impl<S: CommandSource> ArgumentType<S> for TemplateNameArgumentType {
 
     fn parse(&self, reader: &mut StringReader) -> Result<Self::Item, CommandSyntaxError> {
         let identifier = Identifier::from_reader(reader)?;
-        Ok(identifier.path().to_string())
+        Ok(identifier.to_string())
     }
 
     fn list_suggestions(

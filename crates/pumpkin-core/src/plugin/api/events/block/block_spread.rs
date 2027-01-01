@@ -8,10 +8,12 @@ use crate::world::World;
 /// An event that occurs when a block spreads to another position based on world conditions (e.g. grass, mycelium, fire).
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct BlockSpreadEvent {
     pub source_pos: BlockPos,
     pub target_pos: BlockPos,
     pub world: Arc<World>,
+    #[event(writable)]
     pub new_state_id: BlockStateId,
 }
 

@@ -2,7 +2,6 @@ use pumpkin_data::block_state::PistonBehavior;
 use pumpkin_data::data_component_impl::ContainerImpl;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
-use pumpkin_data::tag::Taggable;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
@@ -59,7 +58,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             comparator_dirty: AtomicBool::new(false),
             animation: AtomicCell::new(AnimationStatus::Closed),
             progress: AtomicCell::new(0.0),
-            viewers: ViewerCountTracker::new(),
+            viewers: ViewerCountTracker::at(position),
             metadata: super::ContainerMetadata::from_nbt(nbt),
         };
 
@@ -77,6 +76,13 @@ impl BlockEntity for ShulkerBoxBlockEntity {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.write_inventory_nbt(nbt, true);
         self.metadata.write_nbt(nbt);
+    }
+
+    fn viewer_tracker(&self) -> Option<&ViewerCountTracker> {
+        Some(&self.viewers)
+    }
+    fn is_ticking(&self) -> bool {
+        true
     }
 
     fn tick(&self, world: &Arc<World>) {
@@ -200,11 +206,12 @@ impl ViewerCountListener for ShulkerBoxBlockEntity {
 
     fn on_viewer_count_update(&self, world: &Arc<World>, position: &BlockPos, old: u16, new: u16) {
         // Viewer changes are batched per tick. Both sides need the first open event.
+        let block = world.get_block(position);
         if old == 0 && new > 1 {
-            world.add_synced_block_event(*position, Self::OPEN_ANIMATION_EVENT_TYPE, 1);
+            world.add_synced_block_event(*position, block, Self::OPEN_ANIMATION_EVENT_TYPE, 1);
         }
         let count = u8::try_from(new).unwrap_or(u8::MAX);
-        world.add_synced_block_event(*position, Self::OPEN_ANIMATION_EVENT_TYPE, count);
+        world.add_synced_block_event(*position, block, Self::OPEN_ANIMATION_EVENT_TYPE, count);
     }
 }
 
@@ -222,7 +229,7 @@ impl ShulkerBoxBlockEntity {
             comparator_dirty: AtomicBool::new(false),
             animation: AtomicCell::new(AnimationStatus::Closed),
             progress: AtomicCell::new(0.0),
-            viewers: ViewerCountTracker::new(),
+            viewers: ViewerCountTracker::at(position),
             metadata: super::ContainerMetadata::default(),
         }
     }
@@ -267,7 +274,10 @@ impl ShulkerBoxBlockEntity {
             });
         }
         let (block, state) = world.get_block_and_state(&self.position);
-        if !block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES) {
+        if !pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES
+            .built_in_ids()
+            .contains(&block.id.as_u16())
+        {
             return;
         }
         if finished || (opening && old == 0.0) || (!opening && old == 1.0) {
@@ -382,9 +392,10 @@ impl Inventory for ShulkerBoxBlockEntity {
     }
 
     fn is_valid_slot_for(&self, _slot: usize, stack: &ItemStack) -> bool {
-        !stack
-            .item
-            .has_tag(&pumpkin_data::tag::Item::MINECRAFT_SHULKER_BOXES)
+        // Vanilla `Item.canFitInsideContainerItems` goes by the block's class, not by the tag.
+        !pumpkin_data::tag::Item::MINECRAFT_SHULKER_BOXES
+            .built_in_ids()
+            .contains(&stack.item.id)
     }
 
     fn is_sided(&self) -> bool {
@@ -395,12 +406,8 @@ impl Inventory for ShulkerBoxBlockEntity {
         &SHULKER_SLOTS
     }
 
-    fn on_open(&self) {
-        self.viewers.open_container();
-    }
-
-    fn on_close(&self) {
-        self.viewers.close_container();
+    fn change_viewers(&self, opening: bool, notify: &mut dyn FnMut(&ViewerCountTracker)) {
+        self.viewers.change(opening, notify);
     }
 
     fn mark_dirty(&self) {

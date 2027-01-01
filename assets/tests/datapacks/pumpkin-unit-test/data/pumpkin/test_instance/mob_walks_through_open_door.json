@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:mob_walks_through_open_door",
+  "max_ticks": 160,
+  "setup_ticks": 0
+}

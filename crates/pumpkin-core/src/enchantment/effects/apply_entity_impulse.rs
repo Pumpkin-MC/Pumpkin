@@ -49,8 +49,8 @@ impl ApplyEntityImpulse {
         let v3 = v1.cross(&v2) * -1.0;
 
         let dx = v3.x * local.x + v2.x * local.y + v1.x * local.z;
-        let dy = v3.y * local.x + v2.x * local.y + v1.y * local.z;
-        let dz = v3.z * local.x + v2.x * local.y + v1.z * local.z;
+        let dy = v3.y * local.x + v2.y * local.y + v1.y * local.z;
+        let dz = v3.z * local.x + v2.z * local.y + v1.z * local.z;
 
         Vector3::new(dx, dy, dz)
     }

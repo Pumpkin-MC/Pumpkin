@@ -1,9 +1,12 @@
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
+use pumpkin_data::attributes::Attributes;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_util::GameMode;
+use pumpkin_util::random::xoroshiro128::Xoroshiro;
+use pumpkin_util::random::{RandomImpl, get_seed};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 pub const MAX_AIR: i32 = 300;
@@ -63,7 +66,17 @@ impl BreathManager {
         let prev = self.air_supply.load(Ordering::Relaxed);
 
         if in_water {
-            let mut new_air = (prev - AIR_DEPLETION_RATE).max(0);
+            let oxygen_bonus = player
+                .living_entity
+                .get_attribute_value(&Attributes::OXYGEN_BONUS);
+            let depletion = if oxygen_bonus > 0.0
+                && Xoroshiro::from_seed(get_seed()).next_f64() >= 1.0 / (oxygen_bonus + 1.0)
+            {
+                0
+            } else {
+                AIR_DEPLETION_RATE
+            };
+            let mut new_air = (prev - depletion).max(0);
             if new_air != prev {
                 let server = player.world().server.upgrade();
                 if let Some(server) = server {
@@ -81,7 +94,7 @@ impl BreathManager {
                 self.send_air_supply(player);
             }
 
-            if new_air <= 0 {
+            if new_air <= 0 && depletion > 0 {
                 let t = self.drowning_tick.fetch_add(1, Ordering::Relaxed) + 1;
 
                 if t >= DROWNING_INTERVAL {

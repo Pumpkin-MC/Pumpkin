@@ -142,14 +142,30 @@ impl MeleeAttackGoal {
 
 impl Goal for MeleeAttackGoal {
     fn tick_reach(&self, mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
-        let links = mob
-            .get_mob_entity()
-            .get_target()
-            .map(|target| target.get_entity().entity_id)
-            .into_iter()
-            .collect();
+        let mob_entity = mob.get_mob_entity();
+        let mut links = Vec::new();
+        let block_reads = if let Some(target) = mob_entity.get_target() {
+            let target_entity = target.get_entity();
+            links.push(target_entity.entity_id);
+            let dist = mob_entity
+                .living_entity
+                .entity
+                .pos
+                .load()
+                .squared_distance_to_vec(&target_entity.pos.load())
+                .sqrt();
+            if !dist.is_finite() {
+                return None;
+            }
+            // `MeleeAttackGoal::tick` calls `has_line_of_sight` (capped at 128 blocks).
+            dist.min(128.0)
+        } else {
+            0.0
+        };
         Some(GoalReach {
             speed: self.speed,
+            block_reads,
+            can_knock_back: true,
             links,
             ..GoalReach::default()
         })
@@ -502,6 +518,44 @@ mod tests {
         );
         drop(target);
 
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn first_route_rechecks_a_wall_placed_before_publication() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        build_fence_deck(&world);
+        world.level_time.lock().map_err(|_| "time")?.world_age = 40;
+        let wall = BlockPos::new(4, 64, 5);
+        *world.active_chunks.write().map_err(|_| "active chunks")? =
+            Arc::new(std::iter::once(wall.chunk_position()).collect());
+        let zombie = spawn_zombie(&world, Vector3::new(2.5, 64.0, 5.5));
+        assert!(world.add_entity_silent(zombie.clone()));
+        let crosses_wall = {
+            let living = &zombie.mob_entity.living_entity;
+            let mut nav = zombie
+                .mob_entity
+                .navigator
+                .lock()
+                .map_err(|_| "navigator")?;
+            let path = nav
+                .create_path(living, Vector3::new(5.5, 64.0, 5.5), 0)
+                .ok_or("route")?;
+            assert!(path.get_nodes().iter().any(|node| node.pos == wall));
+            for pos in [wall, wall.up()] {
+                world.set_block_state(
+                    &pos,
+                    Block::STONE.default_state.id,
+                    BlockFlags::NOTIFY_LISTENERS | BlockFlags::UPDATE_KNOWN_SHAPE,
+                );
+            }
+            nav.move_to_path(Some(path), 1.0, living);
+            nav.get_path()
+                .is_some_and(|p| p.get_nodes().iter().any(|node| node.pos == wall))
+        };
+        assert!(!crosses_wall);
         world.level.shutdown().await;
         Ok(())
     }

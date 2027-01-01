@@ -29,6 +29,10 @@ pub enum PluginInitError {
     CallInitPluginFailed(wasmtime::Error),
     #[error("Calling `get_metadata` failed: {0}")]
     CallGetMetadataFailed(wasmtime::Error),
+    #[error(
+        "Invalid plugin name {0:?}: only ASCII letters, digits, '_' and '-' are allowed (max 64)"
+    )]
+    InvalidPluginName(String),
     #[error("Failed to get absolute path: {0}")]
     PathResolutionFailed(std::io::Error),
     #[error("Failed to create cache: {0}")]

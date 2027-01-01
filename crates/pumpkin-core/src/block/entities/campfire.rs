@@ -81,6 +81,10 @@ impl BlockEntity for CampfireBlockEntity {
         Some(build_campfire_actor(self.position, &items))
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         let block = world.get_block(&self.position);
         if block != &Block::CAMPFIRE && block != &Block::SOUL_CAMPFIRE {
@@ -182,6 +186,7 @@ impl BlockEntity for CampfireBlockEntity {
             *self.cooking_total_times[slot]
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
+            world.block_change_event(None, &self.position, state_id.to_state());
             completed = true;
         }
 

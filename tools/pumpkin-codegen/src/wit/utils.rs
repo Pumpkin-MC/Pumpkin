@@ -1,166 +1,174 @@
 use heck::ToKebabCase;
+pub(super) use pumpkin_api_compiler::extract_doc_comments;
 use quote::ToTokens;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
 };
 use syn::{Fields, GenericArgument, PathArguments, Type, TypePath};
 use wit_encoder::{
-    Enum, EnumCase, Field, Interface, Record, Type as WitType, TypeDef, TypeDefKind, Variant,
-    VariantCase,
+    Enum, EnumCase, Field, Record, Type as WitType, TypeDef, TypeDefKind, Variant, VariantCase,
 };
 
-pub fn map_type(ty: &Type, defined_types: &HashSet<String>) -> (WitType, bool) {
-    match ty {
-        Type::Path(TypePath { path, .. }) => {
-            let last_segment = path.segments.last().unwrap();
-            let ident_str = last_segment.ident.to_string();
-            match ident_str.as_str() {
-                "String" | "TextComponent" | "str" | "Identifier" | "ResourceLocation"
-                | "LpVector3d" => (WitType::String, true),
-                "Uuid" => (WitType::Named("uuid".into()), true),
-                "i32" | "VarInt" | "u32" | "VarUInt" | "usize" | "u24" => (WitType::S32, true),
-                "i64" | "u64" | "VarLong" | "VarULong" => (WitType::S64, true),
-                "bool" => (WitType::Bool, true),
-                "f32" => (WitType::F32, true),
-                "f64" => (WitType::F64, true),
-                "u8" => (WitType::U8, true),
-                "i8" => (WitType::S8, true),
-                "u16" | "i16" => (WitType::S32, true),
-                "Bytes" | "BoxedU8Slice" | "ChunkData" => (WitType::list(WitType::U8), true),
-                "BitSet" | "Bitset" => (WitType::list(WitType::S64), true),
-                "NbtCompound" | "Nbt" => (WitType::Named("nbt-tree".into()), true),
-                "Option" => {
-                    if let PathArguments::AngleBracketed(args) = &last_segment.arguments
-                        && let Some(GenericArgument::Type(inner_ty)) = args.args.first()
-                    {
-                        let (inner, ok) = map_type(inner_ty, defined_types);
-                        return (WitType::option(inner), ok);
-                    }
-                    (WitType::Named("inexpressible-host-type".into()), false)
+pub type PacketTypes = HashMap<Type, PacketType>;
+
+/// The wire representation alone loses information needed by the Rust adapter.
+/// For example, `Bytes`, `Box<[u8]>` and `&[u8]` all project to `list<u8>`.
+pub struct PacketType {
+    wit: WitType,
+    supported: bool,
+    pub ident: String,
+    pub borrowed: bool,
+    pub slice: bool,
+}
+
+impl PacketType {
+    pub fn resolve(ty: &Type, defined_types: &HashSet<String>) -> Self {
+        let mut base = ty;
+        let borrowed = matches!(base, Type::Reference(_));
+        let mut depth = 0;
+        loop {
+            match base {
+                Type::Reference(r) => base = &r.elem,
+                Type::Slice(s) => {
+                    depth += 1;
+                    base = &s.elem;
                 }
-                "Box" => {
-                    if let PathArguments::AngleBracketed(args) = &last_segment.arguments
-                        && let Some(GenericArgument::Type(inner_ty)) = args.args.first()
-                    {
-                        if let Type::Slice(ts) = inner_ty {
-                            if let Type::Path(tp) = &*ts.elem
-                                && tp.path.segments.last().unwrap().ident == "u8"
-                            {
-                                return (WitType::list(WitType::U8), true);
-                            }
-                            let (inner, ok) = map_type(&ts.elem, defined_types);
-                            return (WitType::list(inner), ok);
-                        }
-                        if let Type::Path(tp) = inner_ty
-                            && tp.path.segments.last().unwrap().ident == "str"
-                        {
-                            return (WitType::String, true);
-                        }
-                        return map_type(inner_ty, defined_types);
-                    }
-                    (WitType::Named("inexpressible-host-type".into()), false)
+                _ => break,
+            }
+        }
+        let mut ident = String::new();
+        let (mut wit, supported) = match base {
+            Type::Path(TypePath { path, .. }) => {
+                let segment = path.segments.last().unwrap();
+                ident = segment.ident.to_string();
+                if ident == "Box"
+                    && let PathArguments::AngleBracketed(args) = &segment.arguments
+                    && let Some(GenericArgument::Type(Type::Slice(s))) = args.args.first()
+                    && let Type::Path(inner) = &*s.elem
+                    && inner
+                        .path
+                        .segments
+                        .last()
+                        .is_some_and(|part| part.ident == "u8")
+                {
+                    ident = "BoxedU8Slice".into();
                 }
-                "Vec" => {
-                    if let PathArguments::AngleBracketed(args) = &last_segment.arguments
-                        && let Some(GenericArgument::Type(inner_ty)) = args.args.first()
-                    {
-                        if let Type::Path(tp) = inner_ty
-                            && tp.path.segments.last().unwrap().ident == "u8"
-                        {
-                            return (WitType::list(WitType::U8), true);
-                        }
-                        let (inner, ok) = map_type(inner_ty, defined_types);
-                        return (WitType::list(inner), ok);
-                    }
-                    (WitType::Named("inexpressible-host-type".into()), false)
-                }
-                "Cow" => {
-                    if let PathArguments::AngleBracketed(args) = &last_segment.arguments {
-                        for arg in &args.args {
-                            if let GenericArgument::Type(inner_ty) = arg {
-                                if let Type::Path(tp) = inner_ty
-                                    && tp.path.segments.last().unwrap().ident == "str"
-                                {
-                                    return (WitType::String, true);
-                                }
-                                return map_type(inner_ty, defined_types);
-                            }
-                        }
-                    }
-                    (WitType::Named("inexpressible-host-type".into()), false)
-                }
-                "NonZero" | "EnumAsStr" | "IdOr" => {
-                    if let PathArguments::AngleBracketed(args) = &last_segment.arguments
-                        && let Some(GenericArgument::Type(inner_ty)) = args.args.first()
-                    {
-                        return map_type(inner_ty, defined_types);
-                    }
-                    (WitType::Named("inexpressible-host-type".into()), false)
-                }
-                "HashMap" => {
-                    if let PathArguments::AngleBracketed(args) = &last_segment.arguments {
-                        let type_args: Vec<_> = args
-                            .args
-                            .iter()
-                            .filter_map(|a| match a {
-                                GenericArgument::Type(t) => Some(t),
-                                _ => None,
-                            })
-                            .collect();
-                        if type_args.len() == 2 {
-                            let (t0, ok0) = map_type(type_args[0], defined_types);
-                            let (t1, ok1) = map_type(type_args[1], defined_types);
-                            return (WitType::list(WitType::tuple(vec![t0, t1])), ok0 && ok1);
-                        }
-                    }
-                    (WitType::Named("inexpressible-host-type".into()), false)
-                }
-                "Vector3" | "BlockPos" => {
-                    if ident_str == "Vector3" {
-                        (
-                            WitType::tuple(vec![WitType::F64, WitType::F64, WitType::F64]),
-                            true,
-                        )
-                    } else {
-                        (
-                            WitType::tuple(vec![WitType::S32, WitType::S32, WitType::S32]),
-                            true,
-                        )
-                    }
-                }
-                "Vector2" => (WitType::tuple(vec![WitType::F64, WitType::F64]), true),
-                _ => {
-                    let kebab = ident_str.to_kebab_case();
-                    if defined_types.contains(&kebab) {
-                        (WitType::named(kebab), true)
-                    } else {
-                        (WitType::Named("inexpressible-host-type".into()), false)
-                    }
+                named_type(&ident, segment, defined_types)
+            }
+            _ => map_type(base, defined_types),
+        };
+        for _ in 0..depth {
+            wit = WitType::list(wit);
+        }
+        Self {
+            wit,
+            supported,
+            ident,
+            borrowed,
+            slice: depth > 0,
+        }
+    }
+
+    fn wire(&self) -> (WitType, bool) {
+        (self.wit.clone(), self.supported)
+    }
+}
+
+fn named_type(
+    ident_str: &str,
+    last_segment: &syn::PathSegment,
+    defined_types: &HashSet<String>,
+) -> (WitType, bool) {
+    match ident_str {
+        "String" | "TextComponent" | "str" | "Identifier" | "ResourceLocation" | "LpVector3d" => {
+            (WitType::String, true)
+        }
+        "Uuid" => (WitType::Named("uuid".into()), true),
+        "i32" | "VarInt" | "u32" | "VarUInt" | "usize" | "u24" => (WitType::S32, true),
+        "i64" | "u64" | "VarLong" | "VarULong" => (WitType::S64, true),
+        "bool" => (WitType::Bool, true),
+        "f32" => (WitType::F32, true),
+        "f64" => (WitType::F64, true),
+        "u8" => (WitType::U8, true),
+        "i8" => (WitType::S8, true),
+        "u16" | "i16" => (WitType::S32, true),
+        "Bytes" | "BoxedU8Slice" | "ChunkData" => (WitType::list(WitType::U8), true),
+        "BitSet" | "Bitset" => (WitType::list(WitType::S64), true),
+        "NbtCompound" | "Nbt" => (WitType::Named("nbt-tree".into()), true),
+        "Option" | "Vec" | "Box" | "Cow" | "NonZero" | "EnumAsStr" | "IdOr" => {
+            if let PathArguments::AngleBracketed(args) = &last_segment.arguments
+                && let Some(inner_ty) = args.args.iter().find_map(|arg| match arg {
+                    GenericArgument::Type(ty) => Some(ty),
+                    _ => None,
+                })
+            {
+                let (inner, ok) = map_type(inner_ty, defined_types);
+                return (
+                    match ident_str {
+                        "Option" => WitType::option(inner),
+                        "Vec" => WitType::list(inner),
+                        _ => inner,
+                    },
+                    ok,
+                );
+            }
+            (WitType::Named("inexpressible-host-type".into()), false)
+        }
+        "HashMap" => {
+            if let PathArguments::AngleBracketed(args) = &last_segment.arguments {
+                let type_args: Vec<_> = args
+                    .args
+                    .iter()
+                    .filter_map(|a| match a {
+                        GenericArgument::Type(t) => Some(t),
+                        _ => None,
+                    })
+                    .collect();
+                if type_args.len() == 2 {
+                    let (t0, ok0) = map_type(type_args[0], defined_types);
+                    let (t1, ok1) = map_type(type_args[1], defined_types);
+                    return (WitType::list(WitType::tuple(vec![t0, t1])), ok0 && ok1);
                 }
             }
+            (WitType::Named("inexpressible-host-type".into()), false)
+        }
+        "Vector3" | "BlockPos" => {
+            if ident_str == "Vector3" {
+                (
+                    WitType::tuple(vec![WitType::F64, WitType::F64, WitType::F64]),
+                    true,
+                )
+            } else {
+                (
+                    WitType::tuple(vec![WitType::S32, WitType::S32, WitType::S32]),
+                    true,
+                )
+            }
+        }
+        "Vector2" => (WitType::tuple(vec![WitType::F64, WitType::F64]), true),
+        _ => {
+            let kebab = ident_str.to_kebab_case();
+            if defined_types.contains(&kebab) {
+                (WitType::named(kebab), true)
+            } else {
+                (WitType::Named("inexpressible-host-type".into()), false)
+            }
+        }
+    }
+}
+
+fn map_type(ty: &Type, defined_types: &HashSet<String>) -> (WitType, bool) {
+    match ty {
+        Type::Path(p) => {
+            let segment = p.path.segments.last().unwrap();
+            named_type(&segment.ident.to_string(), segment, defined_types)
         }
         Type::Reference(tr) => map_type(&tr.elem, defined_types),
-        Type::Slice(ts) => {
-            if let Type::Path(tp) = &*ts.elem
-                && tp.path.segments.last().unwrap().ident == "u8"
-            {
-                (WitType::list(WitType::U8), true)
-            } else {
-                let (inner, ok) = map_type(&ts.elem, defined_types);
-                (WitType::list(inner), ok)
-            }
-        }
-        Type::Array(ta) => {
-            if let Type::Path(tp) = &*ta.elem
-                && tp.path.segments.last().unwrap().ident == "u8"
-            {
-                (WitType::list(WitType::U8), true)
-            } else {
-                let (inner, ok) = map_type(&ta.elem, defined_types);
-                (WitType::list(inner), ok)
-            }
+        Type::Slice(syn::TypeSlice { elem, .. }) | Type::Array(syn::TypeArray { elem, .. }) => {
+            let (inner, ok) = map_type(elem, defined_types);
+            (WitType::list(inner), ok)
         }
         Type::Tuple(tt) => {
             if tt.elems.is_empty() {
@@ -184,13 +192,13 @@ pub fn map_type(ty: &Type, defined_types: &HashSet<String>) -> (WitType, bool) {
 
 pub fn collect_fields(
     named_fields: &syn::punctuated::Punctuated<syn::Field, syn::token::Comma>,
-    defined_types: &HashSet<String>,
+    types: &PacketTypes,
 ) -> Vec<Field> {
     named_fields
         .into_iter()
         .map(|field| {
             let field_name = field.ident.as_ref().unwrap().to_string().to_kebab_case();
-            let (field_type, is_ok) = map_type(&field.ty, defined_types);
+            let (field_type, is_ok) = types[&field.ty].wire();
 
             let mut docs = extract_doc_comments(&field.attrs);
             if !is_ok {
@@ -209,9 +217,9 @@ pub fn collect_fields(
 }
 
 pub fn translate_enum_to_wit(
-    e: syn::ItemEnum,
+    e: &syn::ItemEnum,
     enum_wit_name: String,
-    defined_types: &HashSet<String>,
+    types: &PacketTypes,
 ) -> (TypeDef, Vec<TypeDef>) {
     let case_names = e
         .variants
@@ -247,7 +255,7 @@ pub fn translate_enum_to_wit(
                 _ => None,
             })
             .map(|(fields, name)| {
-                let fields_list = collect_fields(&fields.named, defined_types);
+                let fields_list = collect_fields(&fields.named, types);
                 let mut def = TypeDef::new(
                     format!("{enum_wit_name}-{name}"),
                     TypeDefKind::Record(Record::new(fields_list)),
@@ -265,9 +273,9 @@ pub fn translate_enum_to_wit(
             .zip(case_names.into_iter())
             .map(|(v, variant_wit_name)| {
                 let (mut case, warning) = match &v.fields {
-                    Fields::Named(fields) => {
+                    Fields::Named(_) => {
                         let sub_record_name = format!("{}-{}", enum_wit_name, variant_wit_name);
-                        let fields_list = collect_fields(&fields.named, defined_types);
+
                         (
                             VariantCase::value(variant_wit_name, WitType::named(sub_record_name)),
                             None,
@@ -276,7 +284,7 @@ pub fn translate_enum_to_wit(
                     Fields::Unnamed(fields) => match fields.unnamed.len() {
                         0 => (VariantCase::empty(variant_wit_name), None),
                         1 => {
-                            let (ty, is_ok) = map_type(&fields.unnamed[0].ty, defined_types);
+                            let (ty, is_ok) = types[&fields.unnamed[0].ty].wire();
                             let warning = (!is_ok).then(|| {
                                 format!(
                                     "WARNING: Could not fully translate type `{}` to WIT",
@@ -287,11 +295,8 @@ pub fn translate_enum_to_wit(
                             (case, warning)
                         }
                         _ => {
-                            let types: Vec<_> = fields
-                                .unnamed
-                                .iter()
-                                .map(|f| map_type(&f.ty, defined_types))
-                                .collect();
+                            let types: Vec<_> =
+                                fields.unnamed.iter().map(|f| types[&f.ty].wire()).collect();
                             let warning = types.iter().any(|(_, is_ok)| !is_ok).then(|| {
                                 format!(
                                     "WARNING: Could not fully translate some types to WIT: {}",
@@ -351,56 +356,17 @@ pub fn is_valid_helper_enum(e: &syn::ItemEnum) -> bool {
         && e.generics.const_params().next().is_none()
 }
 
-pub fn process_helper_struct(
-    s: syn::ItemStruct,
-    interface: &mut Interface,
-    processed_types: &mut HashSet<String>,
-    defined_types: &HashSet<String>,
-) {
-    let wit_name = s.ident.to_string().to_kebab_case();
-    if !processed_types.insert(wit_name.clone()) {
-        panic!("Encountered duplicate type: {}", wit_name);
-    }
-
-    let fields_list = match s.fields {
-        Fields::Named(fields) => collect_fields(&fields.named, defined_types),
-        _ => Vec::new(),
-    };
-
-    if !fields_list.is_empty() {
-        let mut def = TypeDef::new(wit_name, TypeDefKind::Record(Record::new(fields_list)));
-        def.set_docs(extract_doc_comments(&s.attrs));
-        interface.type_def(def);
-    }
-}
-
-pub fn process_helper_enum(
-    e: syn::ItemEnum,
-    interface: &mut Interface,
-    processed_types: &mut HashSet<String>,
-    defined_types: &HashSet<String>,
-) {
-    let enum_wit_name = e.ident.to_string().to_kebab_case();
-    if !processed_types.insert(enum_wit_name.clone()) {
-        panic!("Encountered duplicate type: {}", enum_wit_name);
-    }
-
-    let (main_def, helper_defs) = translate_enum_to_wit(e, enum_wit_name, defined_types);
-    for def in helper_defs {
-        if !processed_types.insert(def.name().to_string()) {
-            panic!("Encountered duplicate type: {}", def.name());
-        }
-        interface.type_def(def);
-    }
-    interface.type_def(main_def);
-}
-
 pub struct RustFilesFinder {
     stack: Vec<PathBuf>,
 }
 
 impl RustFilesFinder {
     pub fn new(root: impl AsRef<Path>) -> Self {
+        assert!(
+            root.as_ref().exists(),
+            "Missing packet input {}",
+            root.as_ref().display()
+        );
         Self {
             stack: vec![root.as_ref().to_path_buf()],
         }
@@ -413,11 +379,13 @@ impl Iterator for RustFilesFinder {
     fn next(&mut self) -> Option<Self::Item> {
         while let Some(path) = self.stack.pop() {
             if path.is_dir() {
-                if let Ok(entries) = fs::read_dir(path) {
-                    let mut paths = entries.flatten().map(|e| e.path()).collect::<Vec<_>>();
-                    paths.sort();
-                    self.stack.extend(paths.into_iter().rev());
-                }
+                let entries =
+                    fs::read_dir(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                let mut paths = entries
+                    .map(|e| e.expect("Failed to read packet directory entry").path())
+                    .collect::<Vec<_>>();
+                paths.sort();
+                self.stack.extend(paths.into_iter().rev());
             } else if path.is_file()
                 && path.extension().is_some_and(|ext| ext == "rs")
                 && path.file_name().is_some_and(|name| name != "mod.rs")
@@ -426,30 +394,5 @@ impl Iterator for RustFilesFinder {
             }
         }
         None
-    }
-}
-
-/// Extracts doc comment lines from a slice of syn attributes, if any.
-pub fn extract_doc_comments(attrs: &[syn::Attribute]) -> Option<String> {
-    let mut lines = Vec::new();
-    for attr in attrs {
-        if attr.path().is_ident("doc") {
-            if let syn::Meta::NameValue(meta) = &attr.meta {
-                if let syn::Expr::Lit(syn::ExprLit {
-                    lit: syn::Lit::Str(lit_str),
-                    ..
-                }) = &meta.value
-                {
-                    let val = lit_str.value();
-                    let line = val.strip_prefix(' ').unwrap_or(&val);
-                    lines.push(line.to_string());
-                }
-            }
-        }
-    }
-    if lines.is_empty() {
-        None
-    } else {
-        Some(lines.join("\n"))
     }
 }

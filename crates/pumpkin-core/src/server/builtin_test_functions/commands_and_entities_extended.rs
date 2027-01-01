@@ -152,24 +152,15 @@ pub(super) async fn test_command_block_auto_executes_on_placement(
     let target = BlockPos::new(2, 1, 1);
     let abs = test.absolute_pos(&target);
 
-    let props = CommandBlockLikeProperties::default(&Block::REPEATING_COMMAND_BLOCK);
-    let nbt = command_nbt(
-        "minecraft:command_block",
-        &format!(
-            "setblock {} {} {} minecraft:lapis_block",
-            abs.0.x, abs.0.y, abs.0.z
-        ),
-        false,
-    );
-    test.set_block_with_nbt(
+    let cmd = test.absolute_pos(&cmd_pos);
+    test.execute_command(
         &cmd_pos,
-        props.to_state_id(&Block::REPEATING_COMMAND_BLOCK),
-        &nbt,
+        &format!(
+            r#"setblock {} {} {} minecraft:repeating_command_block{{auto:1b,Command:"setblock {} {} {} minecraft:lapis_block"}}"#,
+            cmd.0.x, cmd.0.y, cmd.0.z, abs.0.x, abs.0.y, abs.0.z
+        ),
     )
     .await?;
-    // Power repeating command block -> executes and re-schedules itself
-    test.set_block_default(&BlockPos::new(1, 2, 1), &Block::REDSTONE_BLOCK)
-        .await?;
 
     test.start_sequence()
         .then_idle(3)

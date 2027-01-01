@@ -1,27 +1,24 @@
+// Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
 interface command {
-    use %world.{%world, entity};
-    use player.{player};
-    use block-entity.{command-block-entity};
-    use common.{position, block-pos, locale, game-mode};
+    use common.{block-pos};
+    use common.{game-mode};
+    use common.{locale};
+    use common.{position};
     use item-stack.{item-stack};
-    use server.{server, difficulty};
+    use server.{difficulty};
+    use server.{server};
+    use %world.{entity};
+    use block-entity.{command-block-entity};
+    use player.{player};
     use text.{text-component};
+    use %world.{%world};
 
     variant command-error {
         invalid-consumption(option<string>),
         invalid-requirement,
         permission-denied,
         command-failed(text-component),
-    }
-
-    resource command-node {
-        literal: static func(name: string) -> command-node;
-        argument: static func(name: string, %type: argument-type) -> command-node;
-        then: func(node: command-node);
-        execute-with-handler-id: func(handler-id: u32);
-        suggest-with-handler-id: func(handler-id: u32);
-        require-with-handler-id: func(handler-id: u32);
     }
 
     record suggestion-request {
@@ -119,28 +116,6 @@ interface command {
         four,
     }
 
-    resource command-sender {
-        get-command-sender-type: func() -> command-sender-type;
-        get-name: func() -> string;
-        send-message: func(text: text-component);
-        send-system-message: func(text: text-component);
-        send-error: func(text: text-component);
-        set-success-count: func(count: s32);
-        is-player: func() -> bool;
-        is-console: func() -> bool;
-        as-player: func() -> option<player>;
-        permission-level: func() -> permission-level;
-        has-permission-level: func(level: permission-level) -> bool;
-        /// Checks whether the sender has a permission on the server.
-        has-permission: async func(node: string) -> bool;
-        position: func() -> option<position>;
-        %world: func() -> option<%world>;
-        get-locale: func() -> locale;
-        should-receive-feedback: func() -> bool;
-        should-broadcast-console-to-ops: func() -> bool;
-        should-track-output: func() -> bool;
-    }
-
     enum string-type {
         single-word,
         quotable,
@@ -233,14 +208,45 @@ interface command {
         upper-bound(tuple<number, number>),
     }
 
-    resource consumed-args {
-        get-value: func(key: string) -> arg;
-    }
-
     resource command {
         /// First name is primary, rest are aliases
         constructor(names: list<string>, description: string);
         then: func(node: command-node);
         execute-with-handler-id: func(handler-id: u32);
+    }
+
+    resource command-node {
+        literal: static func(name: string) -> command-node;
+        argument: static func(name: string, %type: argument-type) -> command-node;
+        then: func(node: command-node);
+        execute-with-handler-id: func(handler-id: u32);
+        suggest-with-handler-id: func(handler-id: u32);
+        require-with-handler-id: func(handler-id: u32);
+    }
+
+    resource command-sender {
+        get-command-sender-type: func() -> command-sender-type;
+        get-name: func() -> string;
+        send-message: func(text: text-component);
+        send-system-message: func(text: text-component);
+        send-error: func(text: text-component);
+        set-success-count: func(count: s32);
+        is-player: func() -> bool;
+        is-console: func() -> bool;
+        as-player: func() -> option<player>;
+        permission-level: func() -> permission-level;
+        has-permission-level: func(level: permission-level) -> bool;
+        /// Checks whether the sender has a permission on the server.
+        has-permission: async func(node: string) -> bool;
+        position: func() -> option<position>;
+        %world: func() -> option<%world>;
+        get-locale: func() -> locale;
+        should-receive-feedback: func() -> bool;
+        should-broadcast-console-to-ops: func() -> bool;
+        should-track-output: func() -> bool;
+    }
+
+    resource consumed-args {
+        get-value: func(key: string) -> arg;
     }
 }

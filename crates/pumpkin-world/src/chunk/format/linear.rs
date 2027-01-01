@@ -528,12 +528,22 @@ impl RegionFile for LinearV2File {
     }
 
     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool> {
-        if self.chunks_data[index].take().is_none() {
+        let Some(chunk) = self.chunks_data[index].take() else {
             return Ok(false);
+        };
+        let timestamp = std::mem::take(&mut self.timestamps[index]);
+        let bucket_index = Self::chunk_bucket_index(index, self.grid_size);
+        let bucket = self.buckets[bucket_index].take();
+        let staged = std::mem::replace(&mut self.staged, true);
+
+        // A failed reset restores the entity receipt. A later flush must keep its terrain.
+        if let Err(err) = self.flush(true) {
+            self.chunks_data[index] = Some(chunk);
+            self.timestamps[index] = timestamp;
+            self.buckets[bucket_index] = bucket;
+            self.staged = staged;
+            return Err(err);
         }
-        self.timestamps[index] = 0;
-        self.buckets[Self::chunk_bucket_index(index, self.grid_size)] = None;
-        self.staged = true;
         Ok(true)
     }
 
@@ -678,6 +688,27 @@ mod tests {
 
         let reopened = LinearV2File::open(&path, Vector2::new(0, 0)).unwrap();
         assert_eq!(reopened.read_chunk(0).unwrap().unwrap(), fake_nbt(2));
+    }
+
+    #[test]
+    fn failed_delete_preserves_the_chunk_across_later_flushes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("r.0.0.linear");
+        let pos = Vector2::new(0, 0);
+        let mut file = LinearV2File::open(&path, pos).unwrap();
+        file.stage_chunk(0, fake_nbt(1));
+        file.flush(true).unwrap();
+        file.stage_chunk(1, fake_nbt(2));
+
+        std::fs::create_dir(path.with_extension("tmp")).unwrap();
+        assert!(file.delete_chunk(0).is_err());
+        assert_eq!(file.read_chunk(0).unwrap(), Some(fake_nbt(1)));
+        std::fs::remove_dir(path.with_extension("tmp")).unwrap();
+        file.flush(true).unwrap();
+
+        let reopened = LinearV2File::open(&path, pos).unwrap();
+        assert_eq!(reopened.read_chunk(0).unwrap(), Some(fake_nbt(1)));
+        assert_eq!(reopened.read_chunk(1).unwrap(), Some(fake_nbt(2)));
     }
 
     #[test]
