@@ -104,7 +104,7 @@ impl World {
         let fluid = include_fluid.then(|| Fluid::of_block_state(state_id));
 
         // Build the event only for listeners; this runs for every neighbor update.
-        if updater::physics_listeners()
+        if updater::physics_listeners(self)
             && let Some(server) = self.server.upgrade()
         {
             let event = server.plugin_manager.fire_blocking(
