@@ -51,8 +51,8 @@ impl ChangeQueues {
         positions
     }
 
-    pub(crate) fn remove_chunk(&self, chunk: &Vector2<i32>) {
-        self.0.remove(chunk);
+    pub(crate) fn remove_chunk(&self, chunk: Vector2<i32>) {
+        self.0.remove(&chunk);
     }
 }
 
@@ -304,7 +304,7 @@ mod tests {
         let Some(old) = queues.0.get(&chunk).map(|queue| Arc::downgrade(&queue)) else {
             return Err("missing queue");
         };
-        queues.remove_chunk(&chunk);
+        queues.remove_chunk(chunk);
         assert!(old.upgrade().is_none());
 
         changes.mark_unsaved();

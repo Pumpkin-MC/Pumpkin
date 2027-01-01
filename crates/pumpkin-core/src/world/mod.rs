@@ -5459,7 +5459,7 @@ impl World {
         self: &Arc<Self>,
         chunks: impl Iterator<Item = &'a Vector2<i32>> + Clone,
     ) {
-        self.flush_changed_block_entities(|queues| queues.drain(chunks.clone()));
+        self.flush_changed_block_entities(move |queues| queues.drain(chunks.clone()));
     }
 
     fn flush_changed_block_entities(
@@ -6114,7 +6114,7 @@ impl World {
             if !entities.is_empty() {
                 return false;
             }
-            self.changed_block_entities.remove_chunk(&chunk);
+            self.changed_block_entities.remove_chunk(chunk);
             true
         });
     }
