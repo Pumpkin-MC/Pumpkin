@@ -35,6 +35,7 @@ use crate::{
     world::map::MapManager,
 };
 use arc_swap::ArcSwap;
+use bytes::Bytes;
 use connection_cache::{CachedBranding, CachedStatus};
 use key_store::KeyStore;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
@@ -1175,16 +1176,19 @@ impl Server {
             .load_all(&world_path, &enabled_packs, &self.recipe_manager);
         self.broadcast_tags();
 
-        let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
+        let mut encoded_recipes: Option<Bytes> = None;
         for player in self.player_list() {
-            if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
-                let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
-                    true,
-                    &dynamic_recipes,
-                );
-                if let Ok(data) = java_client.serialize_packet(&add_packet) {
-                    java_client.try_enqueue_packet(data);
-                }
+            if let ClientPlatform::Java(java_client) = player.client.as_ref() {
+                let data = if let Some(data) = &encoded_recipes {
+                    data.clone()
+                } else {
+                    let Ok(data) = self.recipe_manager.encoded_recipe_book_add(true) else {
+                        break;
+                    };
+                    encoded_recipes = Some(data.clone());
+                    data
+                };
+                java_client.try_enqueue_packet(data);
             }
         }
     }

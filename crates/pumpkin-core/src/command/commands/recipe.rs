@@ -73,32 +73,47 @@ impl CommandExecutor for RecipeGiveExecutor {
             ERROR_RECIPE_NOT_FOUND.create_without_context(TextComponent::text(recipe_str.clone()))
         })?;
 
-        let all_recipes = server.recipe_manager.get_dynamic_recipes_internal();
-
         let is_all = recipe_str == "*";
-        let matching_recipes = if is_all {
-            all_recipes
+        let recipe_count = if is_all {
+            if let Ok((data, count)) = server
+                .recipe_manager
+                .encoded_recipe_book_add_with_count(false)
+            {
+                for player in &targets {
+                    if let crate::net::ClientPlatform::Java(client) = player.client.as_ref() {
+                        client.try_enqueue_packet(data.clone());
+                    }
+                }
+                count
+            } else {
+                server.recipe_manager.dynamic_recipe_count()
+            }
         } else {
-            all_recipes
+            let all_recipes = server.recipe_manager.get_dynamic_recipes_internal();
+            let matching_recipes = all_recipes
                 .iter()
                 .filter(|r| {
                     let id = get_recipe_id(r);
                     id == recipe_str || id.strip_prefix("minecraft:").unwrap_or(&id) == recipe_str
                 })
                 .cloned()
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+
+            if matching_recipes.is_empty() {
+                return Err(ERROR_RECIPE_NOT_FOUND
+                    .create_without_context(TextComponent::text(recipe_str.clone())));
+            }
+
+            let packet = CRecipeBookAdd::new(false, &matching_recipes);
+            if let Ok(data) = crate::net::java::JavaClient::encode_packet(&packet) {
+                for player in &targets {
+                    if let crate::net::ClientPlatform::Java(client) = player.client.as_ref() {
+                        client.try_enqueue_packet(data.clone());
+                    }
+                }
+            }
+            matching_recipes.len()
         };
-
-        if !is_all && matching_recipes.is_empty() {
-            return Err(ERROR_RECIPE_NOT_FOUND
-                .create_without_context(TextComponent::text(recipe_str.clone())));
-        }
-
-        let recipe_count = matching_recipes.len();
-        let packet = CRecipeBookAdd::new(false, &matching_recipes);
-        for player in &targets {
-            player.try_send_client_packet(&packet);
-        }
 
         let recipe_count_str = recipe_count.to_string();
         if targets.len() == 1 {
