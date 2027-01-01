@@ -121,6 +121,9 @@ impl World {
     }
 
     pub fn send_to_tracking_players<P: ClientPacket + Sync>(&self, entity: &Entity, packet: &P) {
+        if !self.entity_tracker.has_any_viewers() {
+            return;
+        }
         if let Some(tracked) = self.entity_tracker.get_tracked_entity(entity.entity_id) {
             tracked.send_to_tracking_players(packet, self);
         }
@@ -131,6 +134,9 @@ impl World {
         entity: &Entity,
         packet: &P,
     ) {
+        if !self.entity_tracker.has_any_viewers() {
+            return;
+        }
         if let Some(tracked) = self.entity_tracker.get_tracked_entity(entity.entity_id) {
             tracked.send_to_tracking_players_bedrock(packet, self);
         }
@@ -142,6 +148,9 @@ impl World {
         je_packet: &J,
         be_packet: &B,
     ) {
+        if !self.entity_tracker.has_any_viewers() {
+            return;
+        }
         if let Some(tracked) = self.entity_tracker.get_tracked_entity(entity.entity_id) {
             tracked.send_to_tracking_players_editioned(je_packet, be_packet, self);
         }
@@ -179,6 +188,9 @@ impl World {
         packet: &P,
         filter: F,
     ) {
+        if !self.entity_tracker.has_any_viewers() {
+            return;
+        }
         if let Some(tracked) = self.entity_tracker.get_tracked_entity(entity.entity_id) {
             tracked.send_to_tracking_players_filtered(packet, self, filter);
         }
@@ -195,6 +207,9 @@ impl World {
         be_packet: &B,
         filter: F,
     ) {
+        if !self.entity_tracker.has_any_viewers() {
+            return;
+        }
         if let Some(tracked) = self.entity_tracker.get_tracked_entity(entity.entity_id) {
             tracked.send_to_tracking_players_filtered_editioned(je_packet, be_packet, self, filter);
         }
@@ -202,6 +217,9 @@ impl World {
 
     #[must_use]
     pub fn is_tracked_by_any_player(&self, entity: &Entity) -> bool {
+        if !self.entity_tracker.has_any_viewers() {
+            return false;
+        }
         self.entity_tracker
             .is_tracked_by_any_player(entity.entity_id)
     }

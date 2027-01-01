@@ -26,7 +26,7 @@
 
 use std::cell::OnceCell;
 use std::sync::atomic::{
-    AtomicBool, AtomicU32,
+    AtomicBool, AtomicU32, AtomicUsize,
     Ordering::{self, Relaxed},
 };
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -321,6 +321,10 @@ pub struct TrackedEntity {
     deferred_player_moves: AtomicBool,
     missing_pairing_snapshots: AtomicBool,
     retired: AtomicBool,
+    /// Players currently in `seen_by`.
+    watcher_count: AtomicU32,
+    /// Shared tracker-wide count of active `(entity, viewer)` pairings.
+    total_viewers: Option<Arc<AtomicUsize>>,
     /// Bedrock players in `seen_by`.
     bedrock_watchers: AtomicU32,
     pub last_section_pos: AtomicCell<Vector3<i32>>,
@@ -341,6 +345,16 @@ impl TrackedEntity {
         range: u32,
         update_interval: u32,
         track_deltas: bool,
+    ) -> Self {
+        Self::new_with_counter(entity, range, update_interval, track_deltas, None)
+    }
+
+    fn new_with_counter(
+        entity: Arc<dyn EntityBase>,
+        range: u32,
+        update_interval: u32,
+        track_deltas: bool,
+        total_viewers: Option<Arc<AtomicUsize>>,
     ) -> Self {
         let base = entity.get_entity();
         let entity_id = base.entity_id;
@@ -369,6 +383,8 @@ impl TrackedEntity {
             deferred_player_moves: AtomicBool::new(false),
             missing_pairing_snapshots: AtomicBool::new(false),
             retired: AtomicBool::new(false),
+            watcher_count: AtomicU32::new(0),
+            total_viewers,
             bedrock_watchers: AtomicU32::new(0),
             last_section_pos: AtomicCell::new(last_section_pos),
             pos_dirty: AtomicBool::new(false),
@@ -394,11 +410,7 @@ impl TrackedEntity {
 
     #[must_use]
     pub fn has_viewers(&self) -> bool {
-        !self
-            .seen_by
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
+        self.watcher_count.load(Ordering::Acquire) > 0
     }
 
     #[must_use]
@@ -1912,6 +1924,13 @@ impl TrackedEntity {
             let mut viewers = self.seen_by.write().unwrap_or_else(PoisonError::into_inner);
             self.retired.store(true, Relaxed);
             self.bedrock_watchers.store(0, Relaxed);
+            let removed_count = viewers.len();
+            self.watcher_count.store(0, Ordering::Release);
+            if removed_count > 0
+                && let Some(total) = &self.total_viewers
+            {
+                total.fetch_sub(removed_count, Ordering::Release);
+            }
             std::mem::take(&mut *viewers)
         };
         let java_data = OnceCell::new();
@@ -1948,6 +1967,10 @@ impl TrackedEntity {
                 self.bedrock_watchers.fetch_sub(1, Relaxed);
             }
             let viewer = entry.remove();
+            self.watcher_count.fetch_sub(1, Ordering::Release);
+            if let Some(total) = &self.total_viewers {
+                total.fetch_sub(1, Ordering::Release);
+            }
             if forget {
                 viewer.forgotten.store(true, Ordering::Release);
             }
@@ -1978,6 +2001,10 @@ impl TrackedEntity {
             player: player.clone(),
         });
         entry.insert(viewer.clone());
+        self.watcher_count.fetch_add(1, Ordering::Release);
+        if let Some(total) = &self.total_viewers {
+            total.fetch_add(1, Ordering::Release);
+        }
         if let Some(client) = player.client.bedrock() {
             self.bedrock_watchers.fetch_add(1, Relaxed);
             if client.pending_actor_removals().contains(&self.entity_id) {
@@ -2132,6 +2159,9 @@ impl TrackedEntity {
     }
 
     pub fn send_to_tracking_players<P: ClientPacket + Sync>(&self, packet: &P, _world: &World) {
+        if !self.has_viewers() {
+            return;
+        }
         let seen_by = self
             .seen_by
             .read()
@@ -2248,6 +2278,9 @@ impl TrackedEntity {
         be_packet: &B,
         world: &World,
     ) {
+        if !self.has_viewers() {
+            return;
+        }
         if self.entity.get_entity().entity_type == &EntityType::WARDEN {
             self.send_to_tracking_players(je_packet, world);
             self.send_bedrock_if(be_packet, |_| true);
@@ -2255,7 +2288,10 @@ impl TrackedEntity {
         }
         // Snapshot recipients and release `seen_by` before packet serialization/dispatch so
         // synchronous `PacketSentEvent` handlers cannot deadlock on `seen_by.write()`.
-        let recipients: Vec<Arc<Player>> = {
+        let mut inline: [Option<Arc<Player>>; 4] = [None, None, None, None];
+        let mut inline_len = 0usize;
+        let mut heap: Vec<Arc<Player>> = Vec::new();
+        {
             let seen_by = self
                 .seen_by
                 .read()
@@ -2263,17 +2299,39 @@ impl TrackedEntity {
             if seen_by.is_empty() {
                 return;
             }
-            seen_by
-                .values()
-                .map(|viewer| viewer.player.clone())
-                .collect()
-        };
-        World::broadcast_java_players(je_packet, recipients.iter());
-        if self.has_bedrock_watchers() {
-            World::broadcast_bedrock_grouped(
-                be_packet,
-                recipients.iter().filter_map(|p| p.client.bedrock()),
+            if seen_by.len() <= inline.len() {
+                for viewer in seen_by.values() {
+                    inline[inline_len] = Some(viewer.player.clone());
+                    inline_len += 1;
+                }
+            } else {
+                heap = seen_by
+                    .values()
+                    .map(|viewer| viewer.player.clone())
+                    .collect();
+            }
+        }
+        if inline_len > 0 {
+            World::broadcast_java_players(
+                je_packet,
+                inline[..inline_len].iter().filter_map(Option::as_ref),
             );
+            if self.has_bedrock_watchers() {
+                World::broadcast_bedrock_grouped(
+                    be_packet,
+                    inline[..inline_len]
+                        .iter()
+                        .filter_map(|p| p.as_ref()?.client.bedrock()),
+                );
+            }
+        } else {
+            World::broadcast_java_players(je_packet, heap.iter());
+            if self.has_bedrock_watchers() {
+                World::broadcast_bedrock_grouped(
+                    be_packet,
+                    heap.iter().filter_map(|p| p.client.bedrock()),
+                );
+            }
         }
     }
 
@@ -2601,6 +2659,18 @@ pub(in crate::world) struct TrackingGroups {
 pub struct EntityTracker {
     groups: Mutex<Option<Arc<TrackingGroups>>>,
     entity_map: DashMap<i32, Arc<TrackedEntity>>,
+    total_viewers: Arc<AtomicUsize>,
+}
+
+impl Drop for TrackedEntity {
+    fn drop(&mut self) {
+        let remaining = *self.watcher_count.get_mut() as usize;
+        if remaining > 0
+            && let Some(total) = &self.total_viewers
+        {
+            total.fetch_sub(remaining, Ordering::Release);
+        }
+    }
 }
 
 impl Default for EntityTracker {
@@ -2615,7 +2685,14 @@ impl EntityTracker {
         Self {
             groups: Mutex::default(),
             entity_map: DashMap::new(),
+            total_viewers: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    #[inline]
+    #[must_use]
+    pub(crate) fn has_any_viewers(&self) -> bool {
+        self.total_viewers.load(Ordering::Acquire) > 0
     }
 
     #[must_use]
@@ -2669,11 +2746,12 @@ impl EntityTracker {
         let track_deltas = entity_type.track_deltas;
         let entity_id = entity.get_entity().entity_id;
 
-        let tracked = Arc::new(TrackedEntity::new(
+        let tracked = Arc::new(TrackedEntity::new_with_counter(
             entity.clone(),
             range,
             update_interval,
             track_deltas,
+            Some(self.total_viewers.clone()),
         ));
         self.entity_map.insert(entity_id, tracked.clone());
         self.invalidate_groups();
