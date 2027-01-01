@@ -134,10 +134,12 @@ impl ItemBehaviour for GlassBottleItem {
             let hit_pos = hit.block_pos;
             let state_id = world.get_block_state_id(&hit_pos);
             if is_water_fluid(state_id) {
-                world.play_sound(
+                // `playGlassBottleFillSound`: at the player, whose client already played it.
+                world.play_sound_expect(
+                    player,
                     Sound::ItemBottleFill,
                     SoundCategory::Neutral,
-                    &hit_pos.to_f64(),
+                    &player.position(),
                 );
                 world.game_event(
                     Some(player),

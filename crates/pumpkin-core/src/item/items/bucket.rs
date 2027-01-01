@@ -430,11 +430,32 @@ fn bucket_evaporates(item: &Item, world: &World, pos: &BlockPos) -> bool {
     bucket_content(item).has_tag(&tag::Fluid::MINECRAFT_WATER) && world.water_evaporates(pos)
 }
 
-fn play_bucket_evaporation(world: &Arc<World>, position: &Vector3<f64>) {
-    world.play_sound_raw(
-        Sound::BlockFireExtinguish as u16,
+/// `Level.playSound(user, pos, ...)`: the user's client already played the sound itself.
+fn play_bucket_sound(
+    world: &World,
+    user: Option<&Player>,
+    sound: Sound,
+    category: SoundCategory,
+    pos: &BlockPos,
+    volume: f32,
+    pitch: f32,
+) {
+    let position = pos.to_centered_f64();
+    match user {
+        Some(player) => {
+            world.play_sound_raw_expect(player, sound as u16, category, &position, volume, pitch);
+        }
+        None => world.play_sound_raw(sound as u16, category, &position, volume, pitch),
+    }
+}
+
+fn play_bucket_evaporation(world: &World, user: Option<&Player>, pos: &BlockPos) {
+    play_bucket_sound(
+        world,
+        user,
+        Sound::BlockFireExtinguish,
         SoundCategory::Blocks,
-        position,
+        pos,
         0.5,
         (rand::random::<f32>() - rand::random::<f32>()).mul_add(0.8, 2.6),
     );
@@ -503,10 +524,14 @@ fn try_place_powder_snow(
         Block::POWDER_SNOW.default_state.id,
         BlockFlags::NOTIFY_ALL,
     );
-    world.play_sound(
+    play_bucket_sound(
+        world,
+        player,
         Sound::ItemBucketEmptyPowderSnow,
         SoundCategory::Blocks,
-        &target_pos.to_f64(),
+        &target_pos,
+        1.0,
+        1.0,
     );
     if let Some(player) = player {
         world.emit_game_event_with_context(
@@ -580,7 +605,7 @@ fn try_place_liquid(
     }
 
     if bucket_evaporates(item, world, &place_pos) {
-        play_bucket_evaporation(world, &place_pos.to_f64());
+        play_bucket_evaporation(world, player, &place_pos);
         return Some(place_pos);
     }
 
@@ -649,10 +674,14 @@ fn finish_empty_filled_bucket(
     let item = bucket_stack.item;
     let evaporated = bucket_evaporates(item, world, &place_pos);
     if let Some((entity_type, _)) = get_mob_for_bucket(item) {
-        world.play_sound(
+        play_bucket_sound(
+            world,
+            player,
             get_empty_sound(item),
             SoundCategory::Neutral,
-            &place_pos.to_f64(),
+            &place_pos,
+            1.0,
+            1.0,
         );
         let spawn_coord = Vector3::new(
             f64::from(place_pos.0.x) + 0.5,
@@ -691,10 +720,14 @@ fn finish_empty_filled_bucket(
             place_pos.to_centered_f64(),
         );
     } else if item.id != Item::POWDER_SNOW_BUCKET.id && !evaporated {
-        world.play_sound(
+        play_bucket_sound(
+            world,
+            player,
             get_empty_sound(item),
             SoundCategory::Blocks,
-            &place_pos.to_f64(),
+            &place_pos,
+            1.0,
+            1.0,
         );
         world.game_event(
             player.map(|p| p as &dyn EntityBase),
@@ -782,10 +815,12 @@ impl ItemBehaviour for EmptyBucketItem {
             return;
         };
 
-        world.play_sound(
+        // `Player.playSound`: at the player, for everyone but the player.
+        world.play_sound_expect(
+            player,
             get_fill_sound(filled_item),
-            SoundCategory::Blocks,
-            &block_pos.to_f64(),
+            SoundCategory::Players,
+            &player.position(),
         );
         world.game_event(
             Some(player),

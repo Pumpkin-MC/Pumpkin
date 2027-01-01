@@ -101,7 +101,7 @@ impl ItemBehaviour for PlaceOnWaterBlockItem {
         {
             return;
         }
-        world.play_sound(sound, SoundCategory::Blocks, &above_pos.to_f64());
+        world.play_block_sound_expect(player, sound, SoundCategory::Blocks, above_pos);
         world.emit_game_event_with_context(
             GameEvent::BlockPlace.name(),
             above_pos.to_centered_f64(),
