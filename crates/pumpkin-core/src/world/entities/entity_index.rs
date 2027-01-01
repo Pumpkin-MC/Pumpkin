@@ -796,18 +796,12 @@ impl Index {
         slots
     }
 
-    fn entities_in_chunks(&self, chunks: &FxHashSet<Vector2<i32>>) -> Vec<Arc<dyn EntityBase>> {
-        let seq_before = self.move_seq.load(Ordering::Acquire);
-        let mut slots = Vec::new();
-        for chunk in chunks {
-            let col = [chunk.x, chunk.y];
-            let shard = self.column_shards[column_shard(col)]
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(members) = shard.get(&col) {
-                slots.extend(members.iter().copied());
-            }
-        }
+    fn finalize_column_slots(
+        &self,
+        seq_before: u64,
+        mut slots: Vec<usize>,
+        matches_chunk: impl Fn(Vector2<i32>) -> bool,
+    ) -> Vec<Arc<dyn EntityBase>> {
         if self.column_oversized_len.load(Ordering::Acquire) > 0 {
             slots.extend(
                 self.column_oversized
@@ -825,13 +819,102 @@ impl Index {
                 .filter(|&slot| self.entities[slot].is_some())
                 .collect();
         }
+        if slots.is_empty() {
+            return Vec::new();
+        }
         slots.sort_unstable();
         slots.dedup();
         slots
             .into_iter()
             .filter_map(|slot| self.entities[slot].as_ref().and_then(Weak::upgrade))
-            .filter(|entity| chunks.contains(&entity.get_entity().chunk_pos.load()))
+            .filter(|entity| matches_chunk(entity.get_entity().chunk_pos.load()))
             .collect()
+    }
+
+    fn entities_in_chunk(&self, chunk: Vector2<i32>) -> Vec<Arc<dyn EntityBase>> {
+        let seq_before = self.move_seq.load(Ordering::Acquire);
+        let col = [chunk.x, chunk.y];
+        let mut slots = Vec::new();
+        {
+            let shard = self.column_shards[column_shard(col)]
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(members) = shard.get(&col) {
+                slots.extend(members.iter().copied());
+            }
+        }
+        self.finalize_column_slots(seq_before, slots, |c| c == chunk)
+    }
+
+    fn entities_in_chunks(&self, chunks: &FxHashSet<Vector2<i32>>) -> Vec<Arc<dyn EntityBase>> {
+        let seq_before = self.move_seq.load(Ordering::Acquire);
+        let mut slots = Vec::new();
+        for chunk in chunks {
+            let col = [chunk.x, chunk.y];
+            let shard = self.column_shards[column_shard(col)]
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(members) = shard.get(&col) {
+                slots.extend(members.iter().copied());
+            }
+        }
+        self.finalize_column_slots(seq_before, slots, |c| chunks.contains(&c))
+    }
+
+    fn entities_in_watched_section(
+        &self,
+        watched: pumpkin_world::cylindrical_chunk_iterator::Cylindrical,
+    ) -> Vec<Arc<dyn EntityBase>> {
+        if watched.view_distance.get() <= 1 {
+            return Vec::new();
+        }
+        let radius = i32::from(watched.view_distance.get()) + 1;
+        let col_range = watched
+            .center
+            .x
+            .checked_sub(radius)
+            .zip(watched.center.x.checked_add(radius))
+            .zip(
+                watched
+                    .center
+                    .y
+                    .checked_sub(radius)
+                    .zip(watched.center.y.checked_add(radius)),
+            )
+            .map(|((min_x, max_x), (min_z, max_z))| ColumnRange {
+                min: [min_x, min_z],
+                max: [max_x, max_z],
+            });
+
+        let seq_before = self.move_seq.load(Ordering::Acquire);
+        let mut slots = Vec::new();
+        if let Some(range) = col_range
+            && range.count() <= self.column_count.load(Ordering::Relaxed) as u64
+        {
+            for col in range.columns() {
+                if !watched.is_within_distance(col[0], col[1]) {
+                    continue;
+                }
+                let shard = self.column_shards[column_shard(col)]
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(members) = shard.get(&col) {
+                    slots.extend(members.iter().copied());
+                }
+            }
+        } else {
+            for shard_lock in &self.column_shards {
+                let shard = shard_lock
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for (&col, members) in shard.iter() {
+                    if watched.is_within_distance(col[0], col[1]) {
+                        slots.extend(members.iter().copied());
+                    }
+                }
+            }
+        }
+        self.finalize_column_slots(seq_before, slots, |c| watched.is_within_distance(c.x, c.y))
     }
 }
 
@@ -1339,6 +1422,15 @@ impl EntityIndex {
         entities.into_iter()
     }
 
+    /// Non-player entities currently in `chunk`, in list order.
+    pub fn query_in_chunk(
+        &self,
+        registry: &EntityRegistry,
+        chunk: Vector2<i32>,
+    ) -> Vec<Arc<dyn EntityBase>> {
+        self.with_index(registry, |index| index.entities_in_chunk(chunk))
+    }
+
     /// Non-player entities currently in any of `chunks`, in list order.
     pub fn query_in_chunks(
         &self,
@@ -1349,6 +1441,18 @@ impl EntityIndex {
             return Vec::new();
         }
         self.with_index(registry, |index| index.entities_in_chunks(chunks))
+    }
+
+    /// Non-player entities whose chunk falls inside `watched`, in list order.
+    pub fn query_in_watched_section(
+        &self,
+        registry: &EntityRegistry,
+        watched: pumpkin_world::cylindrical_chunk_iterator::Cylindrical,
+    ) -> Vec<Arc<dyn EntityBase>> {
+        if watched.view_distance.get() <= 1 {
+            return Vec::new();
+        }
+        self.with_index(registry, |index| index.entities_in_watched_section(watched))
     }
 
     fn with_positions<T>(

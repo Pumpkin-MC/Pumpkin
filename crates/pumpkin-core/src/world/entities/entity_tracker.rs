@@ -2993,10 +2993,46 @@ impl EntityTracker {
 
     /// Must only be called after the player's own `CLogin` packet has been sent.
     pub fn pair_new_player_with_tracked_entities(&self, player_arc: &Arc<Player>, world: &World) {
-        let entity_id = player_arc.get_entity().entity_id;
-        for tracked in self.tracking_snapshot(|tracked| tracked.entity_id != entity_id) {
-            tracked.update_player(player_arc, world);
+        let watched = player_arc.watched_section.load();
+        if watched.view_distance.get() <= 1 {
+            return;
         }
+        let entity_id = player_arc.get_entity().entity_id;
+
+        for entity in world
+            .entity_index
+            .query_in_watched_section(&world.entities, watched)
+        {
+            let id = entity.get_entity().entity_id;
+            if id != entity_id
+                && let Some(tracked) = self.get_tracked_entity(id)
+            {
+                tracked.update_player(player_arc, world);
+            }
+        }
+
+        let players = world.players.load_full();
+        let radius = f64::from(watched.view_distance.get()) + 1.0;
+        let center_x = f64::from(watched.center.x);
+        let center_z = f64::from(watched.center.y);
+        world.entity_index.for_each_player_in_xz(
+            &players,
+            (center_x - radius) * 16.0 - 16.0,
+            (center_x + radius + 1.0) * 16.0 + 16.0,
+            (center_z - radius) * 16.0 - 16.0,
+            (center_z + radius + 1.0) * 16.0 + 16.0,
+            |other| {
+                let other_id = other.entity_id();
+                if other_id != entity_id {
+                    let other_chunk = other.get_entity().chunk_pos.load();
+                    if watched.is_within_distance(other_chunk.x, other_chunk.y)
+                        && let Some(tracked) = self.get_tracked_entity(other_id)
+                    {
+                        tracked.update_player(player_arc, world);
+                    }
+                }
+            },
+        );
     }
 
     /// Vanilla `PlayerList.respawn` -> viewers drop the dead entity, then spawn it fresh.
@@ -3024,51 +3060,81 @@ impl EntityTracker {
         world: &World,
         chunks: &[Vector2<i32>],
     ) {
-        if chunks.is_empty() {
-            return;
-        }
-        let chunk_set: FxHashSet<_> = chunks.iter().copied().collect();
         let entity_id = player.get_entity().entity_id;
+        match chunks {
+            [] => {}
+            &[chunk] => {
+                for entity in world.entity_index.query_in_chunk(&world.entities, chunk) {
+                    let id = entity.get_entity().entity_id;
+                    if id != entity_id
+                        && let Some(tracked) = self.get_tracked_entity(id)
+                    {
+                        tracked.update_player(player, world);
+                    }
+                }
 
-        // Non-player entities in those chunks via the chunk-column spatial index.
-        let entities = world
-            .entity_index
-            .query_in_chunks(&world.entities, &chunk_set);
-        for entity in entities {
-            let id = entity.get_entity().entity_id;
-            if id != entity_id
-                && let Some(tracked) = self.get_tracked_entity(id)
-            {
-                tracked.update_player(player, world);
+                let players = world.players.load_full();
+                world.entity_index.for_each_player_in_xz(
+                    &players,
+                    f64::from(chunk.x) * 16.0 - 16.0,
+                    (f64::from(chunk.x) + 1.0) * 16.0 + 16.0,
+                    f64::from(chunk.y) * 16.0 - 16.0,
+                    (f64::from(chunk.y) + 1.0) * 16.0 + 16.0,
+                    |other| {
+                        let other_id = other.entity_id();
+                        if other_id != entity_id
+                            && other.get_entity().chunk_pos.load() == chunk
+                            && let Some(tracked) = self.get_tracked_entity(other_id)
+                        {
+                            tracked.update_player(player, world);
+                        }
+                    },
+                );
+            }
+            _ => {
+                let chunk_set: FxHashSet<_> = chunks.iter().copied().collect();
+
+                // Non-player entities in those chunks via the chunk-column spatial index.
+                let entities = world
+                    .entity_index
+                    .query_in_chunks(&world.entities, &chunk_set);
+                for entity in entities {
+                    let id = entity.get_entity().entity_id;
+                    if id != entity_id
+                        && let Some(tracked) = self.get_tracked_entity(id)
+                    {
+                        tracked.update_player(player, world);
+                    }
+                }
+
+                // Players in those chunks via the coarse player spatial index.
+                let (mut min_cx, mut max_cx) = (i32::MAX, i32::MIN);
+                let (mut min_cz, mut max_cz) = (i32::MAX, i32::MIN);
+                for c in chunks {
+                    min_cx = min_cx.min(c.x);
+                    max_cx = max_cx.max(c.x);
+                    min_cz = min_cz.min(c.y);
+                    max_cz = max_cz.max(c.y);
+                }
+                let players = world.players.load_full();
+                world.entity_index.for_each_player_in_xz(
+                    &players,
+                    f64::from(min_cx) * 16.0 - 16.0,
+                    (f64::from(max_cx) + 1.0) * 16.0 + 16.0,
+                    f64::from(min_cz) * 16.0 - 16.0,
+                    (f64::from(max_cz) + 1.0) * 16.0 + 16.0,
+                    |other| {
+                        let other_id = other.entity_id();
+                        if other_id != entity_id
+                            && chunk_set.contains(&other.get_entity().chunk_pos.load())
+                            && let Some(tracked) = self.get_tracked_entity(other_id)
+                        {
+                            tracked.update_player(player, world);
+                        }
+                    },
+                );
             }
         }
-
-        // Players in those chunks via the coarse player spatial index.
-        let (mut min_cx, mut max_cx) = (i32::MAX, i32::MIN);
-        let (mut min_cz, mut max_cz) = (i32::MAX, i32::MIN);
-        for c in chunks {
-            min_cx = min_cx.min(c.x);
-            max_cx = max_cx.max(c.x);
-            min_cz = min_cz.min(c.y);
-            max_cz = max_cz.max(c.y);
-        }
-        let players = world.players.load_full();
-        world.entity_index.for_each_player_in_xz(
-            &players,
-            f64::from(min_cx) * 16.0 - 16.0,
-            (f64::from(max_cx) + 1.0) * 16.0 + 16.0,
-            f64::from(min_cz) * 16.0 - 16.0,
-            (f64::from(max_cz) + 1.0) * 16.0 + 16.0,
-            |other| {
-                let other_id = other.entity_id();
-                if other_id != entity_id
-                    && chunk_set.contains(&other.get_entity().chunk_pos.load())
-                    && let Some(tracked) = self.get_tracked_entity(other_id)
-                {
-                    tracked.update_player(player, world);
-                }
-            },
-        );
     }
 
     pub fn remove_entity(&self, entity: &dyn EntityBase, world: &World) {
@@ -4391,6 +4457,106 @@ mod tests {
                 equipment, keep_alive, spawn, equipment, status, removal
             ]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pair_new_player_and_single_chunk_update_filter_by_watched_section()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{Entity, ai::test_support, passive::cow::CowEntity};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let near_chunk = Vector2::new(0, 0);
+        let edge_chunk = Vector2::new(2, 0);
+        let far_chunk = Vector2::new(20, 0);
+
+        let (viewer, _peer_v) = java_sound_recipient(&server, &world, "Viewer")?;
+        let (near_player, _peer_n) = java_sound_recipient(&server, &world, "NearPlayer")?;
+        let (far_player, _peer_f) = java_sound_recipient(&server, &world, "FarPlayer")?;
+
+        viewer.get_entity().set_pos(Vector3::new(8.0, 64.0, 8.0));
+        near_player
+            .get_entity()
+            .set_pos(Vector3::new(10.0, 64.0, 8.0));
+        far_player
+            .get_entity()
+            .set_pos(Vector3::new(f64::from(far_chunk.x * 16 + 8), 64.0, 8.0));
+
+        let watched = Cylindrical::new(near_chunk, std::num::NonZeroU8::new(4).unwrap());
+        viewer.watched_section.store(watched);
+        viewer
+            .chunk_sender
+            .lock()
+            .unwrap()
+            .mark_sent_out_of_band(near_chunk);
+        viewer
+            .chunk_sender
+            .lock()
+            .unwrap()
+            .mark_sent_out_of_band(edge_chunk);
+
+        let near_cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(6.0, 64.0, 8.0),
+            &EntityType::COW,
+        ));
+        let far_cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(f64::from(far_chunk.x * 16 + 6), 64.0, 8.0),
+            &EntityType::COW,
+        ));
+        assert!(world.add_entity_silent(near_cow.clone()));
+        assert!(world.add_entity_silent(far_cow.clone()));
+        world
+            .entity_tracker
+            .add_entity(&(near_player.clone() as Arc<dyn EntityBase>), &world);
+        world
+            .entity_tracker
+            .add_entity(&(far_player.clone() as Arc<dyn EntityBase>), &world);
+
+        let near_tracked = world
+            .entity_tracker
+            .get_tracked_entity(near_cow.get_entity().entity_id)
+            .ok_or("missing near_cow tracker")?;
+        let far_tracked = world
+            .entity_tracker
+            .get_tracked_entity(far_cow.get_entity().entity_id)
+            .ok_or("missing far_cow tracker")?;
+        let near_player_tracked = world
+            .entity_tracker
+            .get_tracked_entity(near_player.entity_id())
+            .ok_or("missing near_player tracker")?;
+        let far_player_tracked = world
+            .entity_tracker
+            .get_tracked_entity(far_player.entity_id())
+            .ok_or("missing far_player tracker")?;
+
+        near_tracked.forget_player(&viewer);
+        near_player_tracked.forget_player(&viewer);
+        world
+            .entity_tracker
+            .pair_new_player_with_tracked_entities(&viewer, &world);
+        assert!(near_tracked.is_seen_by(&viewer.gameprofile.id));
+        assert!(near_player_tracked.is_seen_by(&viewer.gameprofile.id));
+        assert!(!far_tracked.is_seen_by(&viewer.gameprofile.id));
+        assert!(!far_player_tracked.is_seen_by(&viewer.gameprofile.id));
+
+        // Single-chunk update pairs a newly arrived mob and player in that chunk.
+        far_cow
+            .get_entity()
+            .set_pos(Vector3::new(f64::from(edge_chunk.x * 16 + 4), 64.0, 8.0));
+        far_player
+            .get_entity()
+            .set_pos(Vector3::new(f64::from(edge_chunk.x * 16 + 6), 64.0, 8.0));
+        world
+            .entity_tracker
+            .update_player_chunks(&viewer, &world, &[edge_chunk]);
+        assert!(far_tracked.is_seen_by(&viewer.gameprofile.id));
+        assert!(far_player_tracked.is_seen_by(&viewer.gameprofile.id));
+
+        server.shutdown().await;
         Ok(())
     }
 }
