@@ -165,6 +165,9 @@ pub fn has_occluding_face(state_id: BlockStateId) -> bool {
 #[inline]
 #[must_use]
 pub fn shape_occludes(from: BlockStateId, to: BlockStateId, dir: BlockDirection) -> bool {
+    if from == BlockStateId::AIR && to == BlockStateId::AIR {
+        return false;
+    }
     let entered = dir.opposite();
     let (from_faces, to_faces) = (faces_of(from), faces_of(to));
     if from_faces.full(dir) || to_faces.full(entered) {
