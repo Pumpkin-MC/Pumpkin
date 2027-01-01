@@ -12,7 +12,7 @@ use pumpkin_macros::pumpkin_block;
 use pumpkin_util::text::TextComponent;
 
 use crate::block::registry::BlockActionResult;
-use crate::block::{BlockBehaviour, GetScreenHandlerFactoryArgs, NormalUseArgs};
+use crate::block::{BlockBehaviour, GetScreenHandlerFactoryArgs, NormalUseArgs, PlacedArgs};
 
 struct BeaconScreenFactory(Arc<BeaconBlockEntity>);
 
@@ -41,6 +41,13 @@ impl ScreenHandlerFactory for BeaconScreenFactory {
 pub struct BeaconBlock;
 
 impl BlockBehaviour for BeaconBlock {
+    fn placed(&self, args: PlacedArgs<'_>) {
+        if args.world.get_block_entity(args.position).is_none() {
+            args.world
+                .add_block_entity(Arc::new(BeaconBlockEntity::new(*args.position)));
+        }
+    }
+
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
         if let Some(factory) = self.get_screen_handler_factory(GetScreenHandlerFactoryArgs {
             server: args.server,
