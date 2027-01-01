@@ -288,3 +288,27 @@ pub(super) async fn test_simulated_player_slot_change_stops_item_use(
     test.succeed();
     Ok(())
 }
+
+pub(super) async fn test_player_death_drops_experience(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 5, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let simulated_player = test
+        .spawn_simulated_player(
+            "DeathTester",
+            Vector3::new(2.5, 1.0, 2.5),
+            GameMode::Survival,
+        )
+        .await?;
+    let player = server_world(&test)?
+        .get_player_by_id(simulated_player.entity_id())
+        .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?;
+
+    player.set_experience_level(5, true);
+    player.kill();
+    test.assert_entity_present("minecraft:experience_orb")
+        .await?;
+    test.succeed();
+    Ok(())
+}

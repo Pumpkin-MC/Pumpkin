@@ -3466,9 +3466,10 @@ impl LivingEntity {
             // Award experience
             if perished
                 && !self.experience_consumed.load(Relaxed)
-                && params.killed_by_player.unwrap_or(false)
-                && world.level_info.load().game_rules.mob_drops
-                && dyn_self.should_drop_experience()
+                && (dyn_self.get_player().is_some()
+                    || params.killed_by_player.unwrap_or(false)
+                        && world.level_info.load().game_rules.mob_drops
+                        && dyn_self.should_drop_experience())
             {
                 let amount = dyn_self.get_experience_reward(killer);
                 if amount > 0 {

@@ -504,6 +504,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:placement_replaces_like_vanilla" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/placement_replaces_like_vanilla.json"
         )),
+        "pumpkin:player_death_drops_experience" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/player_death_drops_experience.json"
+        )),
         "pumpkin:polar_bear_cub_defense_and_target_lifecycle" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/polar_bear_cub_defense_and_target_lifecycle.json"
         )),
@@ -1208,6 +1211,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:piston_retracts_in_the_tick_its_repeater_turns_off",
         "pumpkin:placement_obstruction_and_game_modes",
         "pumpkin:placement_replaces_like_vanilla",
+        "pumpkin:player_death_drops_experience",
         "pumpkin:polar_bear_cub_defense_and_target_lifecycle",
         "pumpkin:polished_blackstone_button_20_tick_pulse",
         "pumpkin:potent_sulfur",
