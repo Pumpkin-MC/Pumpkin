@@ -326,6 +326,9 @@ const CHUNK_READ_CACHE_SLOTS: usize = 16;
 
 struct ChunkReadCache {
     level_ptr: usize,
+    /// The [`LoadedChunkChanges::revision`] the entries were read at. Regeneration replaces a
+    /// loaded chunk even while unloads are held.
+    revision: u64,
     entries: [Option<(Vector2<i32>, SyncChunk)>; CHUNK_READ_CACHE_SLOTS],
 }
 
@@ -365,6 +368,7 @@ impl UnloadHold<'_> {
     pub fn with_chunk_read_cache<R>(&self, f: impl FnOnce() -> R) -> R {
         let cache = ChunkReadCache {
             level_ptr: std::ptr::from_ref(self.0) as usize,
+            revision: self.0.loaded_chunk_changes.revision.load(Ordering::Acquire),
             entries: std::array::from_fn(|_| None),
         };
         let installed = CHUNK_READ_CACHE
@@ -2453,7 +2457,9 @@ impl Level {
         let hit = CHUNK_READ_CACHE.with(|cell| {
             let borrow = cell.try_borrow().ok()?;
             let cache = borrow.as_ref()?;
-            if cache.level_ptr != level_ptr {
+            if cache.level_ptr != level_ptr
+                || cache.revision != self.loaded_chunk_changes.revision.load(Ordering::Acquire)
+            {
                 return None;
             }
             let (pos, chunk) = cache.entries[slot_idx].as_ref()?;
@@ -2467,6 +2473,8 @@ impl Level {
             return hit;
         }
         let f = f?;
+        // Read before the lookup, so a chunk replaced in between drops the entry again.
+        let revision = self.loaded_chunk_changes.revision.load(Ordering::Acquire);
         let guard = self.loaded_chunks.get(coordinates)?;
         let chunk = guard.value();
         CHUNK_READ_CACHE.with(|cell| {
@@ -2474,6 +2482,10 @@ impl Level {
                 && let Some(cache) = borrow.as_mut()
                 && cache.level_ptr == level_ptr
             {
+                if cache.revision != revision {
+                    cache.entries = std::array::from_fn(|_| None);
+                    cache.revision = revision;
+                }
                 cache.entries[slot_idx] = Some((*coordinates, chunk.clone()));
             }
         });
@@ -2849,6 +2861,37 @@ mod tests {
         drop(outer);
         assert!(!level.unload_gate().defers(pos));
         level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_chunk_read_cache_notices_a_replaced_chunk()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )?;
+        let pos = Vector2::new(3, -2);
+        let [old, new] = [(); 2].map(|()| ChunkData::empty_sync(pos.x, pos.y));
+        level.insert_loaded_chunk(pos, old.clone());
+        let reads = |chunk: &SyncChunk| {
+            level.read_chunk_sync(&pos, |loaded| Arc::ptr_eq(loaded, chunk)) == Some(true)
+        };
+        level.hold_unloads().with_chunk_read_cache(|| {
+            assert!(reads(&old));
+            // Without the notification the cached chunk answers.
+            level.loaded_chunks.insert(pos, new.clone());
+            assert!(reads(&old));
+            level
+                .loaded_chunk_changes
+                .push(LoadedChunkChange::Loaded(pos));
+            assert!(reads(&new));
+            assert!(reads(&new));
+        });
+        level.shutdown().await;
+        Ok(())
     }
 
     fn run_ticks(level: &Level, active: &FxHashSet<Vector2<i32>>, speed: i64) -> TickData {
