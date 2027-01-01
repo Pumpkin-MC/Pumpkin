@@ -20,22 +20,6 @@ mod sky;
 #[cfg(test)]
 mod tests;
 
-/// `false` when the section is absent and the write cannot land.
-#[inline]
-fn set_light_in(
-    sections: &mut [LightContainer],
-    idx: usize,
-    lx: usize,
-    ly: usize,
-    lz: usize,
-    level: u8,
-) -> bool {
-    sections.get_mut(idx).is_some_and(|s| {
-        s.set(lx, ly, lz, level);
-        true
-    })
-}
-
 /// Stored sky light of one cell in the cache, for `GenerationCache::get_sky_light_level`.
 ///
 /// Vanilla `WorldGenRegion` reads the level's `SkyLightSectionStorage.getLightValue`: 15
@@ -348,15 +332,11 @@ impl<P: LightProvider> LightPropagator<P> {
                 let new_level = P::raised_level(stored, current_light, from_id, dir, || {
                     c.get_block_state_raw(cell.local_x as i32, cell.rel_y(), cell.local_z as i32)
                 })?;
-                set_light_in(
-                    P::proto_sections_mut(c),
-                    cell.section_idx,
-                    cell.local_x,
-                    cell.local_y,
-                    cell.local_z,
-                    new_level,
-                )
-                .then_some(new_level)
+                let sections = P::proto_sections_mut(c);
+                sections.get_mut(cell.section_idx).map(|s| {
+                    s.set(cell.local_x, cell.local_y, cell.local_z, new_level);
+                    new_level
+                })
             }
             Chunk::Level(lvl) => ChunkCursor::raise_light::<P>(
                 lvl,

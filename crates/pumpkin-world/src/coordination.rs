@@ -301,6 +301,17 @@ impl WorldCoordinator {
         self.callback_active.load(Ordering::Acquire)
     }
 
+    /// Whether `for_stage` would switch `pinned` to a different snapshot for the next phase.
+    pub fn snapshot_changed_for_stage(&self, pinned: &GeneratorSnapshot) -> bool {
+        let current = self.generator_snapshot.load();
+        let update = match &current.last_worker_update {
+            WorkerUpdate::None => return false,
+            WorkerUpdate::Current => &**current,
+            WorkerUpdate::Previous(snapshot) => &**snapshot,
+        };
+        update.revision > pinned.revision
+    }
+
     /// Unload seals the plugin before its final sweep. Take the publication
     /// lock even after shutdown, without reopening the queue for new installs.
     pub fn remove_overlays(&self, owner: &str) -> Result<(), String> {

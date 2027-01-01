@@ -1465,9 +1465,13 @@ impl GenerationSchedule {
 
     fn drop_satisfied_tasks(&mut self, holder: &mut ChunkHolder, stage: StagedChunkEnum) {
         // A neighboring generation cache may already have advanced this holder past the
-        // returning task's stage. Drop every scheduled task satisfied by the returned data,
-        // including that task's stale in-flight node.
-        for task in &mut holder.tasks[(StagedChunkEnum::None as usize + 1)..=(stage as usize)] {
+        // returning task's stage. Drop every scheduled task satisfied by the returned data
+        // from highest stage to lowest so internal edges do not enqueue stale intermediate
+        // tasks that are immediately dropped.
+        for task in holder.tasks[(StagedChunkEnum::None as usize + 1)..=(stage as usize)]
+            .iter_mut()
+            .rev()
+        {
             if !task.is_null() {
                 self.waiting_for_chunks.remove(task);
                 self.drop_node(*task);
@@ -1580,12 +1584,25 @@ impl GenerationSchedule {
                 // would keep the scheduler busy and never release dependent requests.
                 self.running_gen_count -= 1;
                 warn!("Custom noise failed without a fallback at {pos:?}");
+                let chunk = cache.chunks.pop();
+                let reached = chunk
+                    .as_ref()
+                    .map(|c| StagedChunkEnum::from(c.get_stage_id()));
                 self.park_stage(
                     pos,
                     StagedChunkEnum::Noise,
                     BlockedStage::FailedNoise(generator),
-                    cache.chunks.pop(),
+                    chunk,
                 );
+                if let Some(reached) = reached
+                    && let Some(mut holder) = self.chunk_map.remove(&pos)
+                {
+                    if reached > holder.current_stage {
+                        self.drop_satisfied_tasks(&mut holder, reached);
+                        holder.current_stage = reached;
+                    }
+                    self.chunk_map.insert(pos, holder);
+                }
                 self.wake_waiting_at(pos);
             }
             RecvChunk::Generation(data, generator) => {
@@ -2209,6 +2226,32 @@ impl GenerationSchedule {
                         self.running_gen_count += 1;
                         let pos = node.pos;
                         let stage = node.stage;
+                        // Fuse consecutive single-chunk (radius 0) stages into one worker
+                        // invocation so Biomes..=Noise and Surface..=Carvers avoid redundant
+                        // channel round-trips and scheduler wakeups.
+                        let end_stage = if write_radius == 0
+                            && !generator.generator.requires_guest_callback(stage)
+                        {
+                            let holder = self.chunk_map.get(&pos).expect("holder exists");
+                            let effective_target = holder.target_stage.max(holder.dependency_stage);
+                            let mut end = stage;
+                            while end < effective_target {
+                                let next = StagedChunkEnum::from(end as u8 + 1);
+                                if next.get_direct_radius() == 0
+                                    && next.get_read_radius() == 0
+                                    && next.get_write_radius() == 0
+                                    && !holder.tasks[next as usize].is_null()
+                                    && !generator.generator.requires_guest_callback(next)
+                                {
+                                    end = next;
+                                } else {
+                                    break;
+                                }
+                            }
+                            end
+                        } else {
+                            stage
+                        };
                         let send_chunk = self.send_chunk.clone();
                         let level = level.clone();
 
@@ -2226,6 +2269,7 @@ impl GenerationSchedule {
                                                 pos,
                                                 cache,
                                                 stage,
+                                                end_stage,
                                                 &worker_level,
                                                 generator,
                                             )

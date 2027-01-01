@@ -11,7 +11,6 @@ use crate::chunk_system::generation_cache::Cache;
 use crate::generation::height_limit::HeightLimitView;
 use crate::generation::proto_chunk::GenerationCache;
 use crate::lighting::occlusion;
-use crate::lighting::provider::light_in;
 use crate::lighting::{opacity_of, sky_descended};
 use pumpkin_data::{BlockDirection, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
@@ -241,28 +240,50 @@ impl SkyLightPropagator {
                 // A roof at the ceiling puts the exclusive top above the column. That cell
                 // reads as 0 and would end the centre scan before the lit cells below it.
                 let column_top = bottom_y + (column.len() * 16) as i32 - 1;
-                for y in (bottom_y..=(max_neighbor_top - 1).min(column_top)).rev() {
-                    // Missing section = 0, not PROTO_MISSING.
-                    let light = light_in(
-                        column,
-                        ((y - bottom_y) >> 4) as usize,
-                        local_x,
-                        (y & 15) as usize,
-                        local_z,
-                        0,
-                    );
+                let scan_top = (max_neighbor_top - 1).min(column_top);
+                if scan_top < bottom_y {
+                    continue;
+                }
+                let top_sec = ((scan_top - bottom_y) >> 4) as usize;
+                let shift = 4 * (local_x & 1);
+                let col_byte_offset = (local_z << 3) + (local_x >> 1);
 
-                    if light == 0 {
-                        // Unlit columns only hold their monotonic vertical descent; lit rim
-                        // chunks may hold horizontal light below a dark layer.
-                        if y <= top_y && is_monotonic_descent {
-                            break;
+                'sections: for sec_idx in (0..=top_sec).rev() {
+                    let sec_bottom_y = bottom_y + (sec_idx * 16) as i32;
+                    let ly_hi = if sec_idx == top_sec {
+                        (scan_top & 15) as usize
+                    } else {
+                        15
+                    };
+                    match &column[sec_idx] {
+                        LightContainer::Empty(0) => {
+                            if is_monotonic_descent && sec_bottom_y <= top_y {
+                                break 'sections;
+                            }
                         }
-                        continue;
+                        LightContainer::Empty(level) => {
+                            let light = *level;
+                            for ly in (0..=ly_hi).rev() {
+                                let y = sec_bottom_y + ly as i32;
+                                let skip_dir = (y >= top_y).then_some(BlockDirection::Up);
+                                self.push(BlockPos(Vector3::new(x, y, z)), light, skip_dir);
+                            }
+                        }
+                        LightContainer::Full(data) => {
+                            for ly in (0..=ly_hi).rev() {
+                                let light = (data[(ly << 7) + col_byte_offset] >> shift) & 0x0F;
+                                let y = sec_bottom_y + ly as i32;
+                                if light == 0 {
+                                    if y <= top_y && is_monotonic_descent {
+                                        break 'sections;
+                                    }
+                                    continue;
+                                }
+                                let skip_dir = (y >= top_y).then_some(BlockDirection::Up);
+                                self.push(BlockPos(Vector3::new(x, y, z)), light, skip_dir);
+                            }
+                        }
                     }
-                    let pos = BlockPos(Vector3::new(x, y, z));
-                    let skip_dir = (y >= top_y).then_some(BlockDirection::Up);
-                    self.push(pos, light, skip_dir);
                 }
             }
         }

@@ -249,50 +249,81 @@ struct AquiferPoint {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline]
-fn aquifer_dists_avx2(
-    px: &[i32; 12],
-    py: &[i32; 12],
-    pz: &[i32; 12],
-    sx: i32,
-    sy: i32,
-    sz: i32,
-) -> [i32; 12] {
+fn aquifer_dxz2_avx2(px: &[i32; 12], pz: &[i32; 12], sx: i32, sz: i32) -> [i32; 12] {
+    use std::arch::x86_64::{
+        _mm_add_epi32, _mm_loadu_si128, _mm_mullo_epi32, _mm_set1_epi32, _mm_storeu_si128,
+        _mm_sub_epi32, _mm256_add_epi32, _mm256_loadu_si256, _mm256_mullo_epi32, _mm256_set1_epi32,
+        _mm256_storeu_si256, _mm256_sub_epi32,
+    };
+    let mut out = [0i32; 12];
+    let vsx = _mm256_set1_epi32(sx);
+    let vsz = _mm256_set1_epi32(sz);
+    // SAFETY: `px`, `pz`, and `out` are `[i32; 12]`, so lanes `0..8` (32 bytes)
+    // and lanes `8..12` (16 bytes) are strictly in-bounds for unaligned loads/stores.
+    unsafe {
+        let dx8 = _mm256_sub_epi32(_mm256_loadu_si256(px.as_ptr().cast()), vsx);
+        let dz8 = _mm256_sub_epi32(_mm256_loadu_si256(pz.as_ptr().cast()), vsz);
+        let d8 = _mm256_add_epi32(_mm256_mullo_epi32(dx8, dx8), _mm256_mullo_epi32(dz8, dz8));
+        _mm256_storeu_si256(out.as_mut_ptr().cast(), d8);
+
+        let dx4 = _mm_sub_epi32(
+            _mm_loadu_si128(px.as_ptr().add(8).cast()),
+            _mm_set1_epi32(sx),
+        );
+        let dz4 = _mm_sub_epi32(
+            _mm_loadu_si128(pz.as_ptr().add(8).cast()),
+            _mm_set1_epi32(sz),
+        );
+        let d4 = _mm_add_epi32(_mm_mullo_epi32(dx4, dx4), _mm_mullo_epi32(dz4, dz4));
+        _mm_storeu_si128(out.as_mut_ptr().add(8).cast(), d4);
+        out
+    }
+}
+
+#[inline]
+fn aquifer_dxz2(px: &[i32; 12], pz: &[i32; 12], sx: i32, sz: i32) -> [i32; 12] {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 availability verified by `is_x86_feature_detected!`.
+        return unsafe { aquifer_dxz2_avx2(px, pz, sx, sz) };
+    }
+    let mut out = [0i32; 12];
+    for i in 0..12 {
+        let dx = px[i] - sx;
+        let dz = pz[i] - sz;
+        out[i] = dx * dx + dz * dz;
+    }
+    out
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+fn aquifer_dists_y_avx2(dxz2: &[i32; 12], py: &[i32; 12], sy: i32) -> [i32; 12] {
     use std::arch::x86_64::{
         _mm_add_epi32, _mm_loadu_si128, _mm_mullo_epi32, _mm_set1_epi32, _mm_storeu_si128,
         _mm_sub_epi32, _mm256_add_epi32, _mm256_loadu_si256, _mm256_mullo_epi32, _mm256_set1_epi32,
         _mm256_storeu_si256, _mm256_sub_epi32,
     };
     let mut dists = [0i32; 12];
-    let vsx = _mm256_set1_epi32(sx);
     let vsy = _mm256_set1_epi32(sy);
-    let vsz = _mm256_set1_epi32(sz);
-    // SAFETY: `px`, `py`, `pz`, and `dists` are `[i32; 12]`, so lanes `0..8` (32 bytes)
+    // SAFETY: `dxz2`, `py`, and `dists` are `[i32; 12]`, so lanes `0..8` (32 bytes)
     // and lanes `8..12` (16 bytes) are strictly in-bounds for unaligned loads/stores.
     unsafe {
-        let dx8 = _mm256_sub_epi32(_mm256_loadu_si256(px.as_ptr().cast()), vsx);
         let dy8 = _mm256_sub_epi32(_mm256_loadu_si256(py.as_ptr().cast()), vsy);
-        let dz8 = _mm256_sub_epi32(_mm256_loadu_si256(pz.as_ptr().cast()), vsz);
         let d8 = _mm256_add_epi32(
-            _mm256_add_epi32(_mm256_mullo_epi32(dx8, dx8), _mm256_mullo_epi32(dy8, dy8)),
-            _mm256_mullo_epi32(dz8, dz8),
+            _mm256_loadu_si256(dxz2.as_ptr().cast()),
+            _mm256_mullo_epi32(dy8, dy8),
         );
         _mm256_storeu_si256(dists.as_mut_ptr().cast(), d8);
 
-        let dx4 = _mm_sub_epi32(
-            _mm_loadu_si128(px.as_ptr().add(8).cast()),
-            _mm_set1_epi32(sx),
-        );
         let dy4 = _mm_sub_epi32(
             _mm_loadu_si128(py.as_ptr().add(8).cast()),
             _mm_set1_epi32(sy),
         );
-        let dz4 = _mm_sub_epi32(
-            _mm_loadu_si128(pz.as_ptr().add(8).cast()),
-            _mm_set1_epi32(sz),
-        );
         let d4 = _mm_add_epi32(
-            _mm_add_epi32(_mm_mullo_epi32(dx4, dx4), _mm_mullo_epi32(dy4, dy4)),
-            _mm_mullo_epi32(dz4, dz4),
+            _mm_loadu_si128(dxz2.as_ptr().add(8).cast()),
+            _mm_mullo_epi32(dy4, dy4),
         );
         _mm_storeu_si128(dists.as_mut_ptr().add(8).cast(), d4);
         dists
@@ -300,25 +331,16 @@ fn aquifer_dists_avx2(
 }
 
 #[inline]
-fn aquifer_dists(
-    px: &[i32; 12],
-    py: &[i32; 12],
-    pz: &[i32; 12],
-    sx: i32,
-    sy: i32,
-    sz: i32,
-) -> [i32; 12] {
+fn aquifer_dists_y(dxz2: &[i32; 12], py: &[i32; 12], sy: i32) -> [i32; 12] {
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") {
         // SAFETY: AVX2 availability verified by `is_x86_feature_detected!`.
-        return unsafe { aquifer_dists_avx2(px, py, pz, sx, sy, sz) };
+        return unsafe { aquifer_dists_y_avx2(dxz2, py, sy) };
     }
     let mut dists = [0i32; 12];
     for i in 0..12 {
-        let dx = px[i] - sx;
         let dy = py[i] - sy;
-        let dz = pz[i] - sz;
-        dists[i] = dx * dx + dy * dy + dz * dz;
+        dists[i] = dxz2[i] + dy * dy;
     }
     dists
 }
@@ -329,9 +351,12 @@ struct CachedCellPoints {
     scaled_y: i32,
     scaled_z: i32,
     valid: bool,
+    col_x: i32,
+    col_z: i32,
     px: [i32; 12],
     py: [i32; 12],
     pz: [i32; 12],
+    dxz2: [i32; 12],
     indices: [u32; 12],
 }
 
@@ -342,9 +367,12 @@ impl Default for CachedCellPoints {
             scaled_y: i32::MIN,
             scaled_z: i32::MIN,
             valid: false,
+            col_x: i32::MIN,
+            col_z: i32::MIN,
             px: [0; 12],
             py: [0; 12],
             pz: [0; 12],
+            dxz2: [0; 12],
             indices: [0; 12],
         }
     }
@@ -514,6 +542,8 @@ impl WorldAquiferSampler {
         self.cached_cell.scaled_x = x;
         self.cached_cell.scaled_y = y;
         self.cached_cell.scaled_z = z;
+        self.cached_cell.col_x = i32::MIN;
+        self.cached_cell.col_z = i32::MIN;
         let Some(points) = self.random_positions_for_pos(x, y, z) else {
             self.cached_cell.valid = false;
             return false;
@@ -822,50 +852,46 @@ impl WorldAquiferSampler {
             return (Some(default_block.default_state), false);
         }
 
-        let dists = aquifer_dists(
-            &self.cached_cell.px,
-            &self.cached_cell.py,
-            &self.cached_cell.pz,
-            sample_x,
-            sample_y,
-            sample_z,
-        );
-
-        let mut nearest = [(0usize, i32::MAX); 4];
-
-        // Same insertion order as the original array literal; sort behaviour is preserved.
-        for (slot_idx, &h) in dists.iter().enumerate() {
-            if nearest[3].1 > h {
-                nearest[3] = (slot_idx, h);
-                if nearest[2].1 > h {
-                    nearest[3] = nearest[2];
-                    nearest[2] = (slot_idx, h);
-                    if nearest[1].1 > h {
-                        nearest[2] = nearest[1];
-                        nearest[1] = (slot_idx, h);
-                        if nearest[0].1 > h {
-                            nearest[1] = nearest[0];
-                            nearest[0] = (slot_idx, h);
-                        }
-                    }
-                }
-            }
+        if self.cached_cell.col_x != sample_x || self.cached_cell.col_z != sample_z {
+            self.cached_cell.col_x = sample_x;
+            self.cached_cell.col_z = sample_z;
+            self.cached_cell.dxz2 = aquifer_dxz2(
+                &self.cached_cell.px,
+                &self.cached_cell.pz,
+                sample_x,
+                sample_z,
+            );
         }
+        let dists = aquifer_dists_y(&self.cached_cell.dxz2, &self.cached_cell.py, sample_y);
 
-        let point_at = |slot: usize| AquiferPoint {
-            x: self.cached_cell.px[slot],
-            y: self.cached_cell.py[slot],
-            z: self.cached_cell.pz[slot],
-            index: self.cached_cell.indices[slot],
+        // Pack `(dist << 4) | slot_idx` so every key is unique and `<` breaks ties by
+        // smaller `slot_idx` (matching the original insertion sort) without branches.
+        let mut k0 = u64::MAX;
+        let mut k1 = u64::MAX;
+        for (slot_idx, &h) in dists.iter().enumerate() {
+            let key = (u64::from(h as u32) << 4) | (slot_idx as u64);
+            let next0 = k0.min(key);
+            let rem = k0.max(key);
+            k0 = next0;
+            k1 = k1.min(rem);
+        }
+        let slot0 = (k0 & 0xF) as usize;
+        let dist0 = (k0 >> 4) as i32;
+        let slot1 = (k1 & 0xF) as usize;
+        let dist1 = (k1 >> 4) as i32;
+
+        let point_at = |cell: &CachedCellPoints, slot: usize| AquiferPoint {
+            x: cell.px[slot],
+            y: cell.py[slot],
+            z: cell.pz[slot],
+            index: cell.indices[slot],
         };
-        let p0 = point_at(nearest[0].0);
-        let p1 = point_at(nearest[1].0);
-        let p2 = point_at(nearest[2].0);
-        let p3 = point_at(nearest[3].0);
+        let p0 = point_at(&self.cached_cell, slot0);
+        let p1 = point_at(&self.cached_cell, slot1);
 
         let fluid_level2 = self.get_water_level(p0, router, height_estimator);
         let block_state = fluid_level2.get_block(sample_y);
-        let sim12 = Self::max_distance(nearest[0].1, nearest[1].1);
+        let sim12 = Self::max_distance(dist0, dist1);
 
         if sim12 <= 0.0 {
             let should_schedule = if sim12 >= -0.12 {
@@ -903,8 +929,21 @@ impl WorldAquiferSampler {
             return (None, false);
         }
 
+        // Only locate the 3rd nearest point once the first two points are close enough
+        // to require barrier/flow checks.
+        let mut k2 = u64::MAX;
+        for (slot_idx, &h) in dists.iter().enumerate() {
+            let key = (u64::from(h as u32) << 4) | (slot_idx as u64);
+            if key > k1 {
+                k2 = k2.min(key);
+            }
+        }
+        let slot2 = (k2 & 0xF) as usize;
+        let dist2 = (k2 >> 4) as i32;
+        let p2 = point_at(&self.cached_cell, slot2);
+
         let fluid_level4 = self.get_water_level(p2, router, height_estimator);
-        let sim13 = Self::max_distance(nearest[0].1, nearest[2].1);
+        let sim13 = Self::max_distance(dist0, dist2);
         if sim13 > 0.0 {
             let barrier13 = sim12
                 * sim13
@@ -920,7 +959,7 @@ impl WorldAquiferSampler {
             }
         }
 
-        let sim23 = Self::max_distance(nearest[1].1, nearest[2].1);
+        let sim23 = Self::max_distance(dist1, dist2);
         if sim23 > 0.0 {
             let barrier23 = sim12
                 * sim23
@@ -947,12 +986,23 @@ impl WorldAquiferSampler {
 
         let should_schedule = if may_flow12 || may_flow23 || may_flow13 {
             true
+        } else if sim13 >= -0.12 {
+            let mut k3 = u64::MAX;
+            for (slot_idx, &h) in dists.iter().enumerate() {
+                let key = (u64::from(h as u32) << 4) | (slot_idx as u64);
+                if key > k2 {
+                    k3 = k3.min(key);
+                }
+            }
+            let slot3 = (k3 & 0xF) as usize;
+            let dist3 = (k3 >> 4) as i32;
+            Self::max_distance(dist0, dist3) >= -0.12 && {
+                let p3 = point_at(&self.cached_cell, slot3);
+                let fluid_level5 = self.get_water_level(p3, router, height_estimator);
+                fluid_level2.block != fluid_level5.block || fluid_level2.max_y != fluid_level5.max_y
+            }
         } else {
-            let fluid_level5 = self.get_water_level(p3, router, height_estimator);
-            sim13 >= -0.12
-                && Self::max_distance(nearest[0].1, nearest[3].1) >= -0.12
-                && (fluid_level2.block != fluid_level5.block
-                    || fluid_level2.max_y != fluid_level5.max_y)
+            false
         };
 
         (Some(block_state.default_state), should_schedule)
