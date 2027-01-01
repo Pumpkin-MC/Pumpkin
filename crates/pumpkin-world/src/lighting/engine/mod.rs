@@ -358,7 +358,7 @@ impl<P: LightProvider> LightPropagator<P> {
     }
 
     /// When `skip_unlit_except` is `Some(center_idx)`, propagation never writes into unlit
-    /// neighbour chunks. Those chunks will pull boundary light when their own pass runs.
+    /// proto neighbour chunks. Those chunks will pull boundary light when their own pass runs.
     pub(crate) fn propagate_inner(&mut self, cache: &mut Cache, skip_unlit_except: Option<usize>) {
         let cache_x = cache.x;
         let cache_z = cache.z;
@@ -423,7 +423,7 @@ impl<P: LightProvider> LightPropagator<P> {
 
                 if let Some(center_idx) = skip_unlit_except
                     && neighbor.chunk_idx != center_idx
-                    && !cache.chunks[neighbor.chunk_idx].is_lit()
+                    && cache.chunks[neighbor.chunk_idx].is_unlit_proto()
                 {
                     continue;
                 }

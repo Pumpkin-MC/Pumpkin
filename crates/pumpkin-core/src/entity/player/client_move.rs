@@ -61,7 +61,7 @@ impl Player {
         )
     }
 
-    fn packed_rot(degrees: f32) -> u8 {
+    pub(super) fn packed_rot(degrees: f32) -> u8 {
         (degrees * 256.0 / 360.0).rem_euclid(256.0) as u8
     }
 

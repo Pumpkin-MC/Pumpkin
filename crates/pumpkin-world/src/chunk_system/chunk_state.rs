@@ -204,6 +204,16 @@ impl Chunk {
         }
     }
 
+    /// Whether this chunk is an unlit proto chunk that has yet to run its own lighting pass.
+    ///
+    /// Loaded `Level` chunks with `light_populated == false` (preserved by `needs_relighting`)
+    /// will not run another worldgen lighting pass, so horizontal skylight from newly lit
+    /// neighbors must still propagate into them.
+    #[must_use]
+    pub const fn is_unlit_proto(&self) -> bool {
+        matches!(self, Self::Proto(chunk) if (chunk.stage as u8) < (StagedChunkEnum::Lighting as u8))
+    }
+
     pub fn get_proto_chunk_mut(&mut self) -> &mut ProtoChunk {
         match self {
             Self::Level(_) => panic!("chunk isn't a ProtoChunk"),

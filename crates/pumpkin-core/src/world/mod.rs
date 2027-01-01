@@ -87,7 +87,6 @@ pub use spawner::{
 };
 pub mod stopwatches;
 mod tick;
-pub(crate) use tick::{DespawnDistance, nearest_despawn_player_distance_sq};
 
 use crate::block::BlockEvent;
 use crate::{

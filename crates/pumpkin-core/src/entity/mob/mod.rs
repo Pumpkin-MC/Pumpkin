@@ -1579,11 +1579,7 @@ impl MobEntity {
 
         let world = entity.world.load();
         let pos = entity.pos.load();
-        let nearest = match crate::world::nearest_despawn_player_distance_sq(pos) {
-            crate::world::DespawnDistance::Snapshot(dist) => dist,
-            crate::world::DespawnDistance::Live => world.nearest_player_distance_sq(pos),
-        };
-        let Some(nearest_dist_sq) = nearest else {
+        let Some(nearest_dist_sq) = world.nearest_player_distance_sq(pos) else {
             return;
         };
 

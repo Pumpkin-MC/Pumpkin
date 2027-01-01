@@ -82,6 +82,68 @@ fn exclusive_column_top(cache: &Cache, x: i32, z: i32) -> i32 {
     }
 }
 
+fn raise_sky_above(
+    sky: &mut [LightContainer],
+    local_x: usize,
+    local_z: usize,
+    from_rel_y: usize,
+    until_section: usize,
+) -> bool {
+    let top_sec = from_rel_y >> 4;
+    if top_sec >= sky.len() {
+        return false;
+    }
+    let fill_end = until_section.min(sky.len());
+    let mut changed = false;
+    for (offset, section) in sky[top_sec..fill_end].iter_mut().enumerate() {
+        let y_start = if offset == 0 { from_rel_y & 15 } else { 0 };
+        if section.uniform_level() == Some(15) {
+            continue;
+        }
+        for ly in y_start..16 {
+            if section.get(local_x, ly, local_z) < 15 {
+                section.set(local_x, ly, local_z, 15);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn raise_descend_sky_column(
+    sky: &mut [LightContainer],
+    local_x: usize,
+    local_z: usize,
+    bottom_y: i32,
+    top_y: i32,
+    mut state_at: impl FnMut(i32) -> BlockStateId,
+) -> bool {
+    let mut light = 15u8;
+    let mut above = BlockStateId::AIR;
+    let mut changed = false;
+    for y in (bottom_y..=top_y).rev() {
+        let state_id = state_at(y);
+        light = if occlusion::shape_occludes(above, state_id, BlockDirection::Down) {
+            0
+        } else {
+            sky_descended(light, opacity_of(state_id))
+        };
+        above = state_id;
+        if light == 0 {
+            break;
+        }
+        let rel = (y - bottom_y) as usize;
+        if let Some(section) = sky.get_mut(rel >> 4) {
+            let ly = (y & 15) as usize;
+            if light > section.get(local_x, ly, local_z) {
+                section.set(local_x, ly, local_z, light);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 fn descend_sky_column(
     sky: &mut [LightContainer],
     local_x: usize,
@@ -221,7 +283,7 @@ impl SkyLightPropagator {
                 let local_x = (x & 15) as usize;
                 let local_z = (z & 15) as usize;
                 let is_monotonic_descent =
-                    chunk_idx == center_idx || !cache.chunks[chunk_idx].is_lit();
+                    chunk_idx == center_idx || cache.chunks[chunk_idx].is_unlit_proto();
 
                 let mut level_guard = match &cache.chunks[chunk_idx] {
                     Chunk::Proto(_) => None,
@@ -367,9 +429,12 @@ impl SkyLightPropagator {
                             .light_engine
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        // Only a rim chunk can be a level chunk.
+                        // Only a rim chunk can be a level chunk. A level chunk with
+                        // `light_populated == false` may still hold preserved horizontal
+                        // lighting (from `needs_relighting`), so only raise values here
+                        // rather than overwriting brighter stored light.
                         let fill_end = light_engine.sky_light.len();
-                        fill_sky_above(
+                        let mut changed = raise_sky_above(
                             &mut light_engine.sky_light,
                             local_x,
                             local_z,
@@ -377,7 +442,7 @@ impl SkyLightPropagator {
                             fill_end,
                         );
                         c.section.with_blocks(|sections| {
-                            descend_sky_column(
+                            changed |= raise_descend_sky_column(
                                 &mut light_engine.sky_light,
                                 local_x,
                                 local_z,
@@ -392,7 +457,7 @@ impl SkyLightPropagator {
                             );
                         });
                         drop(light_engine);
-                        if !c.is_dirty() {
+                        if changed && !c.is_dirty() {
                             c.mark_dirty(true);
                         }
                     }

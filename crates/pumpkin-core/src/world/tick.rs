@@ -352,7 +352,6 @@ struct EntityTicks {
     entity_count: usize,
     active_chunks: TickingChunks,
     islands: Option<entity_islands::Islands>,
-    despawn_players: Option<Arc<DespawnPlayerSnapshot>>,
     planned_high_visibility: bool,
     ordered_callbacks: bool,
     passive_writers: Vec<usize>,
@@ -417,89 +416,7 @@ impl Drop for EntityTickScope {
     }
 }
 
-/// Stable non-spectator player positions for `MobEntity::check_despawn` during parallel
-/// entity island execution when a vehicle island can reposition a player passenger.
-struct DespawnPlayerSnapshot {
-    positions: Vec<pumpkin_util::math::vector3::Vector3<f64>>,
-    sorted_by: Option<pumpkin_util::math::vector3::Axis>,
-}
-
-impl DespawnPlayerSnapshot {
-    fn from_players(players: &[Arc<crate::entity::player::Player>]) -> Self {
-        let mut positions: Vec<_> = players
-            .iter()
-            .filter(|player| !player.is_spectator())
-            .map(|player| player.get_entity().pos.load())
-            .collect();
-        let sorted_by = (positions.len() >= super::player_search::MIN_PLAYERS_TO_SORT)
-            .then(|| super::player_search::sort_by_position(&mut positions, |&p| p));
-        Self {
-            positions,
-            sorted_by,
-        }
-    }
-
-    fn nearest_distance_sq(&self, pos: pumpkin_util::math::vector3::Vector3<f64>) -> Option<f64> {
-        if let Some(axis) = self.sorted_by {
-            return super::player_search::nearest_distance_sq(
-                &self.positions,
-                pos.get_axis(axis),
-                0.0,
-                |p| p.get_axis(axis),
-                |p| Some(pos.squared_distance_to_vec(p)),
-            );
-        }
-        let mut best = f64::MAX;
-        for &p in &self.positions {
-            best = best.min(pos.squared_distance_to_vec(&p));
-        }
-        (best < f64::MAX).then_some(best)
-    }
-}
-
-thread_local! {
-    static DESPAWN_PLAYERS: std::cell::RefCell<Option<Arc<DespawnPlayerSnapshot>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-struct DespawnPlayersGuard {
-    previous: Option<Arc<DespawnPlayerSnapshot>>,
-}
-
-impl DespawnPlayersGuard {
-    fn enter(snapshot: Arc<DespawnPlayerSnapshot>) -> Self {
-        let previous = DESPAWN_PLAYERS.with_borrow_mut(|slot| slot.replace(snapshot));
-        Self { previous }
-    }
-}
-
-impl Drop for DespawnPlayersGuard {
-    fn drop(&mut self) {
-        DESPAWN_PLAYERS.with_borrow_mut(|slot| *slot = self.previous.take());
-    }
-}
-
-/// Result of querying the worker's frozen despawn player snapshot.
-pub enum DespawnDistance {
-    Snapshot(Option<f64>),
-    Live,
-}
-
-/// Returns `DespawnDistance::Snapshot` when a frozen entity-island player snapshot is active.
-pub fn nearest_despawn_player_distance_sq(
-    pos: pumpkin_util::math::vector3::Vector3<f64>,
-) -> DespawnDistance {
-    DESPAWN_PLAYERS.with_borrow(|slot| {
-        slot.as_ref().map_or(DespawnDistance::Live, |snap| {
-            DespawnDistance::Snapshot(snap.nearest_distance_sq(pos))
-        })
-    })
-}
-
 fn has_player_passenger(base: &crate::entity::Entity) -> bool {
-    if !base.has_passengers() {
-        return false;
-    }
     let passengers = base
         .passengers
         .lock()
@@ -1785,10 +1702,6 @@ impl World {
                         let _vis_cap = cap_visibility.then(
                             crate::entity::ai::target_predicate::ParallelVisibilityCapGuard::enter,
                         );
-                        let _despawn_snap = executing
-                            .despawn_players
-                            .as_ref()
-                            .map(|snap| DespawnPlayersGuard::enter(snap.clone()));
                         let _scope = EntityTickScope;
                         batch.iter().try_for_each(|&index| {
                             world.tick_entity_turn(&executing, index, &ticking_server, None)
@@ -1943,7 +1856,21 @@ impl World {
                         .get_mob()
                         .is_some_and(|mob| mob.requires_serial_tick(&server.plugin_manager))
                 });
-        let ordered = needs_ordered_entity_ticks || ordered_callbacks;
+        // A tickable vehicle carrying a player can cross a mob's hard despawn radius
+        // mid-tick; keep entity turns ordered (non-regional globally, regional within
+        // each region) so `MobEntity::check_despawn` observes vanilla's live player
+        // position. Short-circuit via each player's lock-free `has_vehicle()` flag.
+        let has_mounted_player = !needs_ordered_entity_ticks
+            && !ordered_callbacks
+            && self
+                .players
+                .load()
+                .iter()
+                .any(|p| p.get_entity().has_vehicle())
+            && tickable
+                .iter()
+                .any(|(i, _)| has_player_passenger(entities_to_tick[*i].get_entity()));
+        let ordered = needs_ordered_entity_ticks || ordered_callbacks || has_mounted_player;
         let planned_high_visibility =
             pumpkin_inventory::entity_equipment::has_high_mob_visibility_equipped();
         let islands = if !regional && !ordered {
@@ -1958,14 +1885,6 @@ impl World {
         } else {
             None
         };
-        let despawn_players = (islands.is_some()
-            && tickable
-                .iter()
-                .any(|(i, _)| has_player_passenger(entities_to_tick[*i].get_entity())))
-        .then(|| {
-            let all_players = self.players.load();
-            Arc::new(DespawnPlayerSnapshot::from_players(&all_players))
-        });
         let defer_removals = if regional {
             !ordered
         } else {
@@ -1977,7 +1896,6 @@ impl World {
             entity_count,
             active_chunks,
             islands,
-            despawn_players,
             planned_high_visibility,
             ordered_callbacks,
             allow_islands: regional && !ordered && passive_writers.is_empty(),
