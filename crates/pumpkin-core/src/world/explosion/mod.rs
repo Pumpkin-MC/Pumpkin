@@ -1,4 +1,5 @@
 use crate::block::blocks::beehive::BeehiveBlock;
+use crate::block::blocks::fire::{fire::FireBlock, soul_fire::SoulFireBlock};
 use std::sync::Arc;
 
 use pumpkin_data::{
@@ -9,7 +10,7 @@ use pumpkin_protocol::java::client::play::CAddEntityMotion;
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::world::BlockAccessor;
-use rand::seq::SliceRandom;
+use rand::{RngExt, seq::SliceRandom};
 use rustc_hash::FxHashSet;
 
 use crate::{
@@ -84,6 +85,7 @@ pub struct Explosion<'a> {
     block_interaction: BlockInteraction,
     damage_calculator: Option<Arc<dyn ExplosionDamageCalculator>>,
     preserve_rails: bool,
+    fire: bool,
     source: Option<&'a dyn EntityBase>,
     /// The entity credited with the explosion when it isn't the source itself.
     indirect_source: Option<Arc<dyn EntityBase>>,
@@ -104,6 +106,7 @@ impl<'a> Explosion<'a> {
             block_interaction,
             damage_calculator: None,
             preserve_rails: false,
+            fire: false,
             source: None,
             indirect_source: None,
             source_is_indirect: false,
@@ -121,6 +124,12 @@ impl<'a> Explosion<'a> {
         calculator: Arc<dyn ExplosionDamageCalculator>,
     ) -> Self {
         self.damage_calculator = Some(calculator);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_fire(mut self, fire: bool) -> Self {
+        self.fire = fire;
         self
     }
 
@@ -349,7 +358,8 @@ impl<'a> Explosion<'a> {
                             self.explosion_cell(world, blocks, calc, block_pos)
                         });
 
-                        if !matches!(cell.resistance, RayResistance::Empty) {
+                        // Vanilla lists air too. Only fire needs it, so other explosions skip it.
+                        if self.fire || !matches!(cell.resistance, RayResistance::Empty) {
                             if let RayResistance::Resists(resistance) = cell.resistance {
                                 h -= (resistance + 0.3) * 0.3;
                             }
@@ -718,6 +728,25 @@ impl<'a> Explosion<'a> {
         }
     }
 
+    /// Vanilla `ServerExplosion.createFire`, which runs after the blocks were destroyed.
+    fn create_fire(world: &Arc<World>, blocks: &[BlockPos]) {
+        for pos in blocks {
+            if rand::rng().random_range(0..3) != 0 || !world.get_block_state(pos).is_air() {
+                continue;
+            }
+            let (below, below_state) = world.get_block_and_state(&pos.down());
+            if !below_state.is_solid_render() {
+                continue;
+            }
+            let state = if SoulFireBlock::is_soul_base(below) {
+                Block::SOUL_FIRE.default_state.id
+            } else {
+                FireBlock.get_state_for_position(world, &Block::FIRE, pos)
+            };
+            world.set_block_state(pos, state, BlockFlags::NOTIFY_ALL);
+        }
+    }
+
     /// Runs the explosion, returning `None` if cancelled by a plugin explosion event.
     pub(crate) fn explode_inner(&self, world: &Arc<World>) -> Option<u32> {
         // Vanilla collects the positions before `hurtEntities`: a crystal set off by the damage
@@ -824,10 +853,12 @@ impl<'a> Explosion<'a> {
                 for (pos, stack) in drops {
                     world.drop_stack(&pos, stack);
                 }
-                // TODO: fire
                 blocks.len() as u32
             }
         };
+        if self.fire {
+            Self::create_fire(world, &blocks);
+        }
         Some(count)
     }
 }
