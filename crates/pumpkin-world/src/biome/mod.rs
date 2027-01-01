@@ -159,13 +159,8 @@ impl FlatBiomeTree {
     }
 
     #[inline]
-    fn get(
-        &self,
-        kind: FlatTreeKind,
-        p64: &[i64; 7],
-        cache: &mut Option<CachedFlatLeaf>,
-    ) -> &'static Biome {
-        let p: [i32; 7] = [
+    fn clamp_point(p64: &[i64; 7]) -> [i32; 7] {
+        [
             p64[0].clamp(-1_000_000_000, 1_000_000_000) as i32,
             p64[1].clamp(-1_000_000_000, 1_000_000_000) as i32,
             p64[2].clamp(-1_000_000_000, 1_000_000_000) as i32,
@@ -173,7 +168,17 @@ impl FlatBiomeTree {
             p64[4].clamp(-1_000_000_000, 1_000_000_000) as i32,
             p64[5].clamp(-1_000_000_000, 1_000_000_000) as i32,
             p64[6].clamp(-1_000_000_000, 1_000_000_000) as i32,
-        ];
+        ]
+    }
+
+    #[inline]
+    fn get(
+        &self,
+        kind: FlatTreeKind,
+        p64: &[i64; 7],
+        cache: &mut Option<CachedFlatLeaf>,
+    ) -> &'static Biome {
+        let p = Self::clamp_point(p64);
         if let Some(prev) = cache
             && prev.kind == kind
             && p == prev.point
@@ -217,6 +222,70 @@ impl FlatBiomeTree {
             biome,
         });
         biome
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn populate_chunk_biomes_avx2(
+        &self,
+        kind: FlatTreeKind,
+        buffers: &crate::generation::noise::router::multi_noise_sampler::FilledChunkBiomeBuffers<
+            '_,
+        >,
+        flat_biome_map: &mut [u8],
+        biome_height: usize,
+        sections: usize,
+        cache: &mut Option<CachedFlatLeaf>,
+    ) -> usize {
+        for sec in 0..sections {
+            let sec_y = sec << 2;
+            let y_end = (sec_y + 4).min(biome_height);
+            for x in 0..4usize {
+                let x_biome_base = biome_height * 4 * x;
+                for y in sec_y..y_end {
+                    let xy_biome_base = x_biome_base + y * 4;
+                    for z in 0..4usize {
+                        let p = Self::clamp_point(&buffers.point(x, y, z));
+                        if let Some(prev) = cache
+                            && prev.kind == kind
+                            && p == prev.point
+                        {
+                            flat_biome_map[xy_biome_base + z] = prev.biome.id;
+                            continue;
+                        }
+                        let pv = std::arch::x86_64::_mm256_setr_epi32(
+                            p[0], p[1], p[2], p[3], p[4], p[5], p[6], 0,
+                        );
+                        let (mut best_dist, mut best_idx) = if let Some(prev) = *cache
+                            && prev.kind == kind
+                        {
+                            let dist = self.nodes[prev.node_idx].squared_distance_avx2(pv);
+                            if dist == 0 {
+                                if let Some(c) = cache {
+                                    c.point = p;
+                                }
+                                flat_biome_map[xy_biome_base + z] = prev.biome.id;
+                                continue;
+                            }
+                            (dist, prev.node_idx)
+                        } else {
+                            (i64::MAX, 0)
+                        };
+                        self.search_avx2(0, self.root_len, pv, &mut best_dist, &mut best_idx);
+                        let leaf_idx = (!self.nodes[best_idx].child_or_leaf) as usize;
+                        let biome = self.leaves[leaf_idx];
+                        *cache = Some(CachedFlatLeaf {
+                            kind,
+                            node_idx: best_idx,
+                            point: p,
+                            biome,
+                        });
+                        flat_biome_map[xy_biome_base + z] = biome.id;
+                    }
+                }
+            }
+        }
+        sections
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -352,6 +421,63 @@ impl MultiNoiseBiomeSupplier {
 
     const fn new(source: &'static BiomeTree, flat_kind: FlatTreeKind) -> Self {
         Self { source, flat_kind }
+    }
+
+    /// Populates a chunk's `flat_biome_map` from a pre-filled 4x`biome_height`x4
+    /// `MultiNoiseSampler` volume in vanilla's section -> x -> y -> z traversal order
+    /// (preserving `last_result` tie-breaking on shared R-tree box faces) without
+    /// coordinate-to-index division or per-cell TLS borrows.
+    pub(crate) fn populate_chunk_biomes(
+        &self,
+        multi_noise_sampler: &MultiNoiseSampler<'_>,
+        flat_biome_map: &mut [u8],
+        biome_height: usize,
+    ) {
+        let Some(buffers) = multi_noise_sampler.filled_chunk_buffers(biome_height) else {
+            debug_assert!(
+                false,
+                "populate_chunk_biomes requires a pre-filled 4x{biome_height}x4 volume"
+            );
+            return;
+        };
+        let flat_biome_map = &mut flat_biome_map[..16 * biome_height];
+        let flat_tree = match self.flat_kind {
+            FlatTreeKind::Overworld => &*OVERWORLD_FLAT_TREE,
+            FlatTreeKind::Nether => &*NETHER_FLAT_TREE,
+        };
+        let sections = biome_height.div_ceil(4);
+        LAST_FLAT_LEAF.with_borrow_mut(|last_result| {
+            #[cfg(target_arch = "x86_64")]
+            if is_x86_feature_detected!("avx2") {
+                // SAFETY: AVX2 availability verified by `is_x86_feature_detected!`.
+                let _ = unsafe {
+                    flat_tree.populate_chunk_biomes_avx2(
+                        self.flat_kind,
+                        &buffers,
+                        flat_biome_map,
+                        biome_height,
+                        sections,
+                        last_result,
+                    )
+                };
+                return;
+            }
+            for sec in 0..sections {
+                let sec_y = sec << 2;
+                let y_end = (sec_y + 4).min(biome_height);
+                for x in 0..4usize {
+                    let x_biome_base = biome_height * 4 * x;
+                    for y in sec_y..y_end {
+                        let xy_biome_base = x_biome_base + y * 4;
+                        for z in 0..4usize {
+                            let point_list = buffers.point(x, y, z);
+                            let biome = flat_tree.get(self.flat_kind, &point_list, last_result);
+                            flat_biome_map[xy_biome_base + z] = biome.id;
+                        }
+                    }
+                }
+            }
+        });
     }
 }
 
