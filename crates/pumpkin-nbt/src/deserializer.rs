@@ -311,6 +311,21 @@ impl<'a> NbtDataSource<'a> for Cursor<Vec<u8>> {
 
 /// Format-specific primitive reader used by the NBT parser.
 pub trait NbtReadHelper<'a> {
+    /// Whether single empty-key compounds encode wrapped list entries.
+    fn uses_list_wrappers(&self) -> bool {
+        true
+    }
+
+    /// Reads a compound entry ID, accepting EOF for legacy readers.
+    fn get_compound_tag_id(&mut self) -> Result<u8> {
+        match self.get_u8() {
+            Err(Error::Incomplete(e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                Ok(crate::END_ID)
+            }
+            result => result,
+        }
+    }
+
     /// Underlying byte source.
     type Reader: NbtDataSource<'a>;
 
@@ -400,12 +415,105 @@ impl<D> NbtReadHelperJava<D> {
     }
 }
 
-/// Reads Bedrock network NBT primitives using little-endian and variable-length encoding.
-pub struct NbtReadHelperBedrock<D> {
+/// Reads fixed-width little-endian Bedrock NBT.
+pub struct NbtReadHelperBedrockLe<D> {
     reader: D,
 }
 
-impl<D> NbtReadHelperBedrock<D> {
+impl<D> NbtReadHelperBedrockLe<D> {
+    /// Creates a fixed-width little-endian reader.
+    pub const fn new(reader: D) -> Self {
+        Self { reader }
+    }
+}
+
+impl<'a, D: NbtDataSource<'a>> NbtReadHelperBedrockLe<D> {
+    fn get_string_len(&mut self) -> Result<u16> {
+        let mut buf = [0u8; 2];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(u16::from_le_bytes(buf))
+    }
+}
+
+impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperBedrockLe<D> {
+    fn uses_list_wrappers(&self) -> bool {
+        false
+    }
+
+    fn get_compound_tag_id(&mut self) -> Result<u8> {
+        self.get_u8()
+    }
+
+    type Reader = D;
+
+    fn reader(&mut self) -> &mut D {
+        &mut self.reader
+    }
+
+    fn skip_string(&mut self) -> Result<()> {
+        let len = i64::from(self.get_string_len()?);
+        self.skip_bytes(len)
+    }
+
+    fn get_u8(&mut self) -> Result<u8> {
+        self.reader.read_u8()
+    }
+
+    fn get_i8(&mut self) -> Result<i8> {
+        Ok(self.reader.read_u8()? as i8)
+    }
+
+    fn get_i16(&mut self) -> Result<i16> {
+        let mut buf = [0u8; 2];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(i16::from_le_bytes(buf))
+    }
+
+    fn get_i32(&mut self) -> Result<i32> {
+        let mut buf = [0u8; 4];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(i32::from_le_bytes(buf))
+    }
+
+    fn get_i64(&mut self) -> Result<i64> {
+        let mut buf = [0u8; 8];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(i64::from_le_bytes(buf))
+    }
+
+    fn get_f32(&mut self) -> Result<f32> {
+        let mut buf = [0u8; 4];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(f32::from_le_bytes(buf))
+    }
+
+    fn get_f64(&mut self) -> Result<f64> {
+        let mut buf = [0u8; 8];
+        self.reader.read_bytes(&mut buf)?;
+        Ok(f64::from_le_bytes(buf))
+    }
+
+    fn get_string(&mut self) -> Result<Cow<'a, str>> {
+        let len = usize::from(self.get_string_len()?);
+        // The shared read_string decodes Java modified UTF-8.
+        let mut bytes = vec![0; len];
+        self.reader.read_bytes(&mut bytes)?;
+        String::from_utf8(bytes)
+            .map(Cow::Owned)
+            .map_err(|_| Error::Utf8DecodingError)
+    }
+
+    fn get_byte_array(&mut self, len: usize) -> Result<Cow<'a, [i8]>> {
+        self.reader.read_byte_array(len)
+    }
+}
+
+/// Reads Bedrock network NBT primitives using little-endian and variable-length encoding.
+pub struct NbtReadHelperBedrockNetwork<D> {
+    reader: D,
+}
+
+impl<D> NbtReadHelperBedrockNetwork<D> {
     /// Creates a Bedrock network reader over `r`.
     pub const fn new(r: D) -> Self {
         Self { reader: r }
@@ -510,7 +618,7 @@ impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperJava<D> {
     }
 }
 
-impl<'a, D: NbtDataSource<'a>> NbtReadHelperBedrock<D> {
+impl<'a, D: NbtDataSource<'a>> NbtReadHelperBedrockNetwork<D> {
     fn get_u8(&mut self) -> Result<u8> {
         self.reader.read_u8()
     }
@@ -536,7 +644,7 @@ impl<'a, D: NbtDataSource<'a>> NbtReadHelperBedrock<D> {
     }
 }
 
-impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperBedrock<D> {
+impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperBedrockNetwork<D> {
     type Reader = D;
 
     fn reader(&mut self) -> &mut D {
@@ -596,9 +704,9 @@ impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperBedrock<D> {
 mod tests {
     use std::io::Cursor;
 
-    use crate::serializer::{NbtWriteHelper, NbtWriteHelperBedrock};
+    use crate::serializer::{NbtWriteHelper, NbtWriteHelperBedrockNetwork};
 
-    use super::{NbtReadHelper, NbtReadHelperBedrock, NbtReadHelperJava};
+    use super::{NbtReadHelper, NbtReadHelperBedrockNetwork, NbtReadHelperJava};
 
     #[test]
     fn java_numeric_arrays_decode_big_endian_values() {
@@ -618,7 +726,7 @@ mod tests {
         let ints = [i32::MIN, -1, 0, 1, i32::MAX];
         let longs = [i64::MIN, -1, 0, 1, i64::MAX];
         let mut bytes = Vec::new();
-        let mut writer = NbtWriteHelperBedrock::new(&mut bytes);
+        let mut writer = NbtWriteHelperBedrockNetwork::new(&mut bytes);
         for value in ints {
             writer.write_i32(value).unwrap();
         }
@@ -627,7 +735,7 @@ mod tests {
         }
         writer.write_u8(123).unwrap();
 
-        let mut reader = NbtReadHelperBedrock::new(Cursor::new(bytes.as_slice()));
+        let mut reader = NbtReadHelperBedrockNetwork::new(Cursor::new(bytes.as_slice()));
         assert_eq!(reader.get_i32_array(ints.len()).unwrap(), ints);
         assert_eq!(reader.get_i64_array(longs.len()).unwrap(), longs);
         assert_eq!(reader.get_u8().unwrap(), 123);

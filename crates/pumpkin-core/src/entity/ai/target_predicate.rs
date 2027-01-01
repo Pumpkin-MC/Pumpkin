@@ -1,3 +1,4 @@
+use pumpkin_data::data_component_impl::MobVisibilityImpl;
 use pumpkin_util::Difficulty;
 
 use crate::entity::EntityBase;
@@ -5,7 +6,46 @@ use crate::entity::living::LivingEntity;
 use crate::world::World;
 use std::sync::Arc;
 
-const MIN_DISTANCE: f64 = 2.0;
+pub const MIN_DISTANCE: f64 = 2.0;
+
+thread_local! {
+    static PARALLEL_VISIBILITY_CAP_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Caps mob visibility scaling to `1.0x` on the current worker thread while executing
+/// parallel entity islands planned before any `mob_visibility > 1.0` item was equipped.
+pub(crate) struct ParallelVisibilityCapGuard(std::marker::PhantomData<*const ()>);
+
+impl ParallelVisibilityCapGuard {
+    #[must_use]
+    pub(crate) fn enter() -> Self {
+        PARALLEL_VISIBILITY_CAP_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        Self(std::marker::PhantomData)
+    }
+}
+
+impl Drop for ParallelVisibilityCapGuard {
+    fn drop(&mut self) {
+        PARALLEL_VISIBILITY_CAP_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+fn caps_mob_visibility_to_base() -> bool {
+    PARALLEL_VISIBILITY_CAP_DEPTH.with(|depth| depth.get() > 0)
+}
+
+// Once any entity equips a visibility-amplifying item (> 1.0), fall back to MAX_VISIBILITY,
+// unless this worker is executing a parallel island planned before that equip.
+pub(crate) fn max_player_distance(range: f64) -> f64 {
+    let scale = if caps_mob_visibility_to_base()
+        || !pumpkin_inventory::entity_equipment::has_high_mob_visibility_equipped()
+    {
+        1.0
+    } else {
+        f64::from(MobVisibilityImpl::MAX_VISIBILITY)
+    };
+    (range * scale).max(MIN_DISTANCE)
+}
 
 pub type PredicateFn = dyn Fn(&LivingEntity, &World) -> bool + Send + Sync;
 
@@ -140,18 +180,27 @@ impl TargetPredicate {
         }
 
         if self.base_max_distance > 0.0 {
-            let modifier = if self.use_distance_scaling_factor {
-                target_living.visibility_percent(Some(tester.get_entity().entity_type))
-            } else {
-                1.0
-            };
-            let max_dist = (self.base_max_distance * modifier).max(MIN_DISTANCE);
             let dist_sq = tester
                 .get_entity()
                 .pos
                 .load()
                 .squared_distance_to_vec(&target.get_entity().pos.load());
 
+            let modifier = if self.use_distance_scaling_factor {
+                let limit = max_player_distance(self.base_max_distance);
+                if dist_sq > limit * limit {
+                    return false;
+                }
+                let vis = target_living.visibility_percent(Some(tester.get_entity().entity_type));
+                if caps_mob_visibility_to_base() {
+                    vis.min(1.0)
+                } else {
+                    vis
+                }
+            } else {
+                1.0
+            };
+            let max_dist = (self.base_max_distance * modifier).max(MIN_DISTANCE);
             if dist_sq > max_dist * max_dist {
                 return false;
             }

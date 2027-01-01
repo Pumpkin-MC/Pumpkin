@@ -18,12 +18,12 @@ impl World {
 
     pub(crate) fn get_entity_or_part(&self, id: i32) -> Option<Arc<dyn EntityBase>> {
         self.get_entity_by_id(id)
-            .or_else(|| self.entity_index.part_by_id(&self.entities.load_full(), id))
+            .or_else(|| self.entity_index.part_by_id(&self.entities, id))
     }
 
     /// Gets an entity by an entity id
     pub fn get_entity_by_id(&self, id: i32) -> Option<Arc<dyn EntityBase>> {
-        if let Some(entity) = self.entity_index.by_id(&self.entities.load_full(), id) {
+        if let Some(entity) = self.entity_index.by_id(&self.entities, id) {
             entity_islands::check_reached(id);
             return Some(entity);
         }
@@ -50,7 +50,7 @@ impl World {
     // Gets all entities at a Box
     pub fn get_all_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
         self.entity_index
-            .query(&self.entities.load(), *aabb)
+            .query(&self.entities, *aabb)
             .chain(
                 self.entity_index
                     .query_players(&self.players.load(), *aabb)
@@ -63,7 +63,7 @@ impl World {
     // Gets all non Player entities at a Box
     pub fn get_entities_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
         self.entity_index
-            .query(&self.entities.load(), *aabb)
+            .query(&self.entities, *aabb)
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
             .collect()
     }
@@ -75,7 +75,7 @@ impl World {
         matches: impl Fn(&'static EntityType) -> bool,
     ) -> Vec<Arc<dyn EntityBase>> {
         self.entity_index
-            .query_types(&self.entities.load(), *aabb, matches)
+            .query_types(&self.entities, *aabb, matches)
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
             .collect()
     }
@@ -120,7 +120,7 @@ impl World {
     /// An `Option<Arc<dyn EntityBase>>` containing the player if found, or `None` if not.
     pub fn get_entity_by_uuid(&self, id: uuid::Uuid) -> Option<Arc<dyn EntityBase>> {
         self.entity_index
-            .by_uuid(&self.entities.load_full(), id)
+            .by_uuid(&self.entities, id)
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
             .or_else(|| {
                 self.get_player_by_uuid(id)
@@ -152,13 +152,6 @@ impl World {
     }
 
     /// Gets the nearby players around a given world position.
-    /// It "creates" a sphere and checks if whether players are inside
-    /// and returns a `HashMap` where the UUID is the key and the `Player`
-    /// object is the value.
-    ///
-    /// # Arguments
-    /// * `pos`: The center of the sphere.
-    /// * `radius`: The radius of the sphere. The higher the radius, the more area will be checked (in every direction).
     pub fn get_nearby_players(&self, pos: Vector3<f64>, radius: f64) -> Vec<Arc<Player>> {
         let players = self.players.load();
         let nearby = self.entity_index.nearby_players(&players, pos, radius);
@@ -187,16 +180,36 @@ impl World {
         pos: Vector3<f64>,
         radius: f64,
     ) -> HashMap<uuid::Uuid, Arc<dyn EntityBase>> {
-        let radius_squared = radius.powi(2);
-
-        self.entities
-            .load()
-            .iter()
+        if radius < 0.0 || radius.is_nan() {
+            return HashMap::new();
+        }
+        let radius_squared = radius * radius;
+        if !radius.is_finite() {
+            return self
+                .entities
+                .load()
+                .iter()
+                .filter_map(|entity| {
+                    let entity_pos = entity.get_entity().pos.load();
+                    (entity_pos.squared_distance_to_vec(&pos) <= radius_squared).then(|| {
+                        entity_islands::check_reached(entity.get_entity().entity_id);
+                        (entity.get_entity().entity_uuid, entity.clone())
+                    })
+                })
+                .collect();
+        }
+        let pad = radius + 1.0;
+        let area = BoundingBox::new(
+            Vector3::new(pos.x - pad, pos.y - pad, pos.z - pad),
+            Vector3::new(pos.x + pad, pos.y + pad, pos.z + pad),
+        );
+        self.entity_index
+            .query_registered(&self.entities, area)
             .filter_map(|entity| {
                 let entity_pos = entity.get_entity().pos.load();
                 (entity_pos.squared_distance_to_vec(&pos) <= radius_squared).then(|| {
                     entity_islands::check_reached(entity.get_entity().entity_id);
-                    (entity.get_entity().entity_uuid, entity.clone())
+                    (entity.get_entity().entity_uuid, entity)
                 })
             })
             .collect()
@@ -210,16 +223,38 @@ impl World {
         radius: f64,
         predicate: impl Fn(&Arc<Player>) -> bool,
     ) -> Option<Arc<Player>> {
-        self.get_nearby_players(pos, radius)
-            .into_iter()
-            .filter(|player| predicate(player))
-            .min_by(|a, b| {
-                a.get_entity()
-                    .pos
-                    .load()
-                    .squared_distance_to_vec(&pos)
-                    .total_cmp(&b.get_entity().pos.load().squared_distance_to_vec(&pos))
-            })
+        if radius < 0.0 || radius.is_nan() {
+            return None;
+        }
+        let radius_squared = radius * radius;
+        let registry = self.players.load_full();
+        let mut best: Option<(f64, Arc<Player>)> = None;
+        let mut consider = |player: &Arc<Player>| {
+            let dist_sq = player.get_entity().pos.load().squared_distance_to_vec(&pos);
+            if dist_sq <= radius_squared {
+                entity_islands::check_reached(player.entity_id());
+                if best.as_ref().is_none_or(|(best_sq, _)| dist_sq < *best_sq) && predicate(player)
+                {
+                    best = Some((dist_sq, player.clone()));
+                }
+            }
+        };
+        if radius.is_finite() {
+            let pad = radius + 1.0;
+            self.entity_index.for_each_player_in_xz(
+                &registry,
+                pos.x - pad,
+                pos.x + pad,
+                pos.z - pad,
+                pos.z + pad,
+                &mut consider,
+            );
+        } else {
+            for player in registry.iter() {
+                consider(player);
+            }
+        }
+        best.map(|(_, player)| player)
     }
 
     /// Closest entity that satisfies `predicate`. See [`Self::get_nearest_player`] for why this is
@@ -231,19 +266,43 @@ impl World {
         entity_types: Option<&[&'static EntityType]>,
         predicate: impl Fn(&Arc<dyn EntityBase>) -> bool,
     ) -> Option<Arc<dyn EntityBase>> {
-        self.get_nearby_entities(pos, radius)
-            .into_values()
-            .filter(|entity| {
-                entity_types.is_none_or(|types| types.contains(&entity.get_entity().entity_type))
-                    && predicate(entity)
-            })
-            .min_by(|a, b| {
-                a.get_entity()
-                    .pos
-                    .load()
-                    .squared_distance_to_vec(&pos)
-                    .total_cmp(&b.get_entity().pos.load().squared_distance_to_vec(&pos))
-            })
+        if radius < 0.0 || radius.is_nan() {
+            return None;
+        }
+        let radius_squared = radius * radius;
+        let mut best: Option<(f64, Arc<dyn EntityBase>)> = None;
+        let mut consider = |entity: Arc<dyn EntityBase>| {
+            let dist_sq = entity.get_entity().pos.load().squared_distance_to_vec(&pos);
+            if dist_sq <= radius_squared {
+                entity_islands::check_reached(entity.get_entity().entity_id);
+                if entity_types.is_none_or(|types| types.contains(&entity.get_entity().entity_type))
+                    && best.as_ref().is_none_or(|(best_sq, _)| dist_sq < *best_sq)
+                    && predicate(&entity)
+                {
+                    best = Some((dist_sq, entity));
+                }
+            }
+        };
+        if radius.is_finite() {
+            let pad = radius + 1.0;
+            let area = BoundingBox::new(
+                Vector3::new(pos.x - pad, pos.y - pad, pos.z - pad),
+                Vector3::new(pos.x + pad, pos.y + pad, pos.z + pad),
+            );
+            for entity in self
+                .entity_index
+                .query_types_pure(&self.entities, area, |entity_type| {
+                    entity_types.is_none_or(|types| types.contains(&entity_type))
+                })
+            {
+                consider(entity);
+            }
+        } else {
+            for entity in self.entities.load().iter() {
+                consider(entity.clone());
+            }
+        }
+        best.map(|(_, entity)| entity)
     }
 
     pub fn get_closest_player(&self, pos: Vector3<f64>, radius: f64) -> Option<Arc<Player>> {
@@ -302,7 +361,7 @@ impl World {
                 }
             }
         }
-        for entity in self.entity_index.query(&self.entities.load(), bounding_box) {
+        for entity in self.entity_index.query(&self.entities, bounding_box) {
             if predicate(entity.as_ref()) {
                 entity_islands::check_reached(entity.get_entity().entity_id);
                 list.push(entity);

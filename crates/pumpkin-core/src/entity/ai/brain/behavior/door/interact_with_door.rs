@@ -107,7 +107,7 @@ const fn cooldown_decision(same_node: bool, remaining_cooldown: i32) -> (i32, bo
     }
 }
 
-fn is_mob_interactable_door(block: &'static pumpkin_data::Block) -> bool {
+pub(crate) fn is_mob_interactable_door(block: &'static pumpkin_data::Block) -> bool {
     block.has_tag(&tag::Block::MINECRAFT_MOB_INTERACTABLE_DOORS)
         && block.has_built_in_tag(&tag::Block::MINECRAFT_DOORS)
 }

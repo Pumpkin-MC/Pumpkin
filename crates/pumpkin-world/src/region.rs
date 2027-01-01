@@ -218,12 +218,60 @@ impl Transfers {
     }
 }
 
+const MOVED_MEMBER_WORDS: usize = 64;
+
 impl RegionMember {
     // A shared bit only causes an extra lookup. Clear bits after publication,
     // when no transfer can still need a bounds update.
-    const fn bit(self) -> u64 {
+    const fn slot(self) -> (usize, u64) {
         let (Self::Player(id) | Self::Entity(id)) = self;
-        1 << (id & 63)
+        let bits = id as u32;
+        (
+            ((bits >> 6) as usize) & (MOVED_MEMBER_WORDS - 1),
+            1u64 << (bits & 63),
+        )
+    }
+}
+
+/// 4096-bit lock-free filter for members with pending region transfers so
+/// unrelated moving entities do not contend on `RegionDirectory::changes`.
+struct MovedMembers {
+    any: AtomicBool,
+    words: [AtomicU64; MOVED_MEMBER_WORDS],
+}
+
+impl Default for MovedMembers {
+    fn default() -> Self {
+        Self {
+            any: AtomicBool::new(false),
+            words: std::array::from_fn(|_| AtomicU64::new(0)),
+        }
+    }
+}
+
+impl MovedMembers {
+    fn mark(&self, member: RegionMember) {
+        let (word, bit) = member.slot();
+        self.words[word].fetch_or(bit, Ordering::Release);
+        self.any.store(true, Ordering::Release);
+    }
+
+    fn contains(&self, member: RegionMember, order: Ordering) -> bool {
+        let (word, bit) = member.slot();
+        self.words[word].load(order) & bit != 0
+    }
+
+    fn is_non_empty(&self) -> bool {
+        self.any.load(Ordering::Acquire)
+    }
+
+    fn clear(&self) {
+        if self.any.load(Ordering::Relaxed) {
+            for word in &self.words {
+                word.store(0, Ordering::Release);
+            }
+            self.any.store(false, Ordering::Release);
+        }
     }
 }
 
@@ -407,7 +455,7 @@ struct TopologyUpdate {
 #[derive(Default)]
 pub struct RegionDirectory {
     revision: AtomicU64,
-    moved_members: AtomicU64,
+    moved_members: MovedMembers,
     // Set and cleared under the changes lock. Keep it set while a merge
     // waits for callbacks, even after maintain has drained the changes.
     needs_maintenance: AtomicBool,
@@ -879,7 +927,7 @@ impl RegionDirectory {
                 changes.moving.remove(member, previous);
             }
             changes.moving.unbounded.insert(member);
-            self.moved_members.fetch_or(member.bit(), Ordering::Release);
+            self.moved_members.mark(member);
             changes.dirty_members.insert(member);
             self.needs_maintenance.store(true, Ordering::Release);
         }
@@ -923,8 +971,8 @@ impl RegionDirectory {
             } else {
                 changes.moving.unbounded.insert(member);
             }
-            self.moved_members.fetch_or(member.bit(), Ordering::Release);
-        } else if self.moved_members.load(Ordering::Relaxed) & member.bit() != 0 {
+            self.moved_members.mark(member);
+        } else if self.moved_members.contains(member, Ordering::Relaxed) {
             // A second move can change the bounds without leaving the destination cell.
             changes.moving.check_bounds(member, cell, bounds.as_ref());
         }
@@ -933,7 +981,7 @@ impl RegionDirectory {
     /// A pose or size change can extend the body without changing its chunk.
     /// Widen the search before the spatial index publishes the new bounds.
     pub fn update_member_bounds(&self, member: RegionMember, bounds: &BoundingBox) {
-        if self.moved_members.load(Ordering::Acquire) & member.bit() == 0 {
+        if !self.moved_members.contains(member, Ordering::Acquire) {
             return;
         }
         let mut changes = self
@@ -1061,7 +1109,7 @@ impl RegionDirectory {
     }
 
     fn pending_transfers(&self) -> Option<std::sync::MutexGuard<'_, Changes>> {
-        (self.moved_members.load(Ordering::Acquire) != 0).then(|| {
+        self.moved_members.is_non_empty().then(|| {
             self.changes
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1381,7 +1429,7 @@ impl RegionDirectory {
     fn finish_maintenance(&self, changes: &mut Changes) {
         if changes.dirty_members.is_empty() {
             changes.moving.clear();
-            self.moved_members.store(0, Ordering::Release);
+            self.moved_members.clear();
             // Chunks can load while the previous update waits for a region.
             if changes.chunks.is_empty() && !changes.closed {
                 self.needs_maintenance.store(false, Ordering::Release);
@@ -1625,7 +1673,7 @@ impl RegionDirectory {
         changes.members.clear();
         changes.dirty_members.clear();
         changes.moving.clear();
-        self.moved_members.store(0, Ordering::Release);
+        self.moved_members.clear();
         let owners = {
             let mut directory = self
                 .directory

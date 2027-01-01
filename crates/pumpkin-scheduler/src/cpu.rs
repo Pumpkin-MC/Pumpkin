@@ -103,7 +103,10 @@ impl WorkerPools {
         let background_limit = if queues.running[0] == queues.single_threaded_simulations
             && queues.jobs[0].is_empty()
         {
-            self.compute.current_num_threads() - queues.single_threaded_simulations
+            self.compute
+                .current_num_threads()
+                .saturating_sub(queues.single_threaded_simulations)
+                .max(self.background_reserve)
         } else {
             self.background_reserve
         };
@@ -221,8 +224,11 @@ impl CpuExecutor {
     fn build(threads: usize) -> Result<Arc<WorkerPools>, rayon::ThreadPoolBuildError> {
         // Even on a single core, generation and compute must both make progress.
         let background_reserve = (threads / 3).max(MIN_BACKGROUND_WORKERS);
-        let simulation_threads = threads.saturating_sub(background_reserve).max(1);
-        let background_threads = simulation_threads + background_reserve;
+        // Let simulation use all available cores when background pools are idle.
+        // `WorkQueues` still reserves `background_reserve` slots so generation
+        // and compute always make progress alongside simulation.
+        let simulation_threads = threads.max(1);
+        let background_threads = threads.max(1 + background_reserve);
         // Rayon aborts on a detached panic unless the pool handles it.
         let log_worker_panic = |payload: Box<dyn std::any::Any + Send>| {
             let message = payload

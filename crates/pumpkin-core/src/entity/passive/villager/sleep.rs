@@ -43,6 +43,10 @@ impl VillagerEntity {
             .sleeping_pos
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bed_pos);
+        self.get_entity()
+            .world
+            .load()
+            .mark_trading_or_sleeping_villager_active();
         true
     }
 

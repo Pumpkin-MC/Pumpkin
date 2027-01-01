@@ -199,6 +199,22 @@ impl Clone for ObjectiveSignal {
     }
 }
 
+#[derive(Debug)]
+struct TeamSignal(Arc<AtomicBool>);
+
+impl Default for TeamSignal {
+    fn default() -> Self {
+        Self(Arc::new(AtomicBool::new(false)))
+    }
+}
+
+impl Clone for TeamSignal {
+    fn clone(&self) -> Self {
+        // Snapshots and private scoreboards do not change the server's signal.
+        Self(Arc::new(AtomicBool::new(self.0.load(Ordering::Acquire))))
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Scoreboard {
     track_displayed_objectives: bool,
@@ -211,6 +227,7 @@ pub struct Scoreboard {
     tracked_holders: FxHashSet<String>,
     teams: FxHashMap<String, Team>,
     team_by_member: FxHashMap<String, String>,
+    team_signal: TeamSignal,
     /// The saved file couldn't be read or moved aside yet, so it must not be overwritten.
     /// Snapshots share this.
     unread_file: Arc<AtomicBool>,
@@ -370,6 +387,13 @@ impl Scoreboard {
             ));
         }
         is_new
+    }
+
+    pub(crate) fn has_teams_flag(&self) -> Arc<AtomicBool> {
+        self.team_signal
+            .0
+            .store(!self.teams.is_empty(), Ordering::Release);
+        self.team_signal.0.clone()
     }
 
     #[must_use]
@@ -952,6 +976,7 @@ impl Scoreboard {
             }
         }
         self.teams.insert(team.name.clone(), team);
+        self.team_signal.0.store(true, Ordering::Release);
     }
 
     pub fn create_team(&mut self, target: &impl ScoreboardTarget, team: Team) {
@@ -1003,6 +1028,9 @@ impl Scoreboard {
             for player in &team.players {
                 self.team_by_member.remove(player);
             }
+            self.team_signal
+                .0
+                .store(!self.teams.is_empty(), Ordering::Release);
         }
     }
 

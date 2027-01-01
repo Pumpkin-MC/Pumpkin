@@ -1,8 +1,8 @@
 //! Reading, writing, and manipulating Minecraft's Named Binary Tag (NBT) data.
 //!
 //! The crate supports the standard Java Edition representation, unnamed network
-//! NBT, Bedrock network NBT, and gzip-compressed NBT. Data is handled directly
-//! via [`Nbt`], [`NbtCompound`], and [`tag::NbtTag`].
+//! NBT, fixed-width and network Bedrock NBT, and gzip-compressed NBT.
+//! Data is handled directly via [`Nbt`], [`NbtCompound`], and [`tag::NbtTag`].
 
 #![deny(clippy::unwrap_used)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -14,7 +14,9 @@ use std::{
 
 use bytes::Bytes;
 use deserializer::NbtReadHelper;
-use serializer::{NbtWriteHelper, NbtWriteHelperBedrock, NbtWriteHelperJava};
+use serializer::{
+    NbtWriteHelper, NbtWriteHelperBedrockLe, NbtWriteHelperBedrockNetwork, NbtWriteHelperJava,
+};
 use thiserror::Error;
 
 /// CESU-8 string conversion helpers.
@@ -23,6 +25,7 @@ pub mod cesu8;
 pub mod compound;
 /// Low-level NBT deserialization support.
 pub mod deserializer;
+mod init;
 /// Reading and writing gzip-compressed NBT.
 pub mod nbt_compress;
 /// Integration with Pumpkin's dynamic codec operations.
@@ -33,6 +36,7 @@ pub mod serializer;
 pub mod tag;
 
 pub use compound::NbtCompound;
+pub use init::{NbtCompoundInit, NbtInit, NbtTagInit};
 
 // This NBT crate is inspired from CrabNBT
 
@@ -176,10 +180,17 @@ impl Nbt {
         Ok(bytes.into())
     }
 
-    /// Serializes a named Bedrock network document.
-    pub fn try_write_bedrock(self) -> Result<Bytes, Error> {
+    /// Serializes a named fixed-width little-endian Bedrock document.
+    pub fn try_write_bedrock_le(self) -> Result<Bytes, Error> {
         let mut bytes = Vec::new();
-        self.write_named(&mut NbtWriteHelperBedrock::new(&mut bytes))?;
+        self.write_named(&mut NbtWriteHelperBedrockLe::new(&mut bytes))?;
+        Ok(bytes.into())
+    }
+
+    /// Serializes a named Bedrock network document.
+    pub fn try_write_bedrock_network(self) -> Result<Bytes, Error> {
+        let mut bytes = Vec::new();
+        self.write_named(&mut NbtWriteHelperBedrockNetwork::new(&mut bytes))?;
         Ok(bytes.into())
     }
 
@@ -201,10 +212,10 @@ impl Nbt {
         })
     }
 
-    /// Returns an empty compound on failure. Use [`Self::try_write_bedrock`] to handle errors.
+    /// Returns an empty compound on failure. Use [`Self::try_write_bedrock_network`] to handle errors.
     #[must_use]
-    pub fn write_bedrock(self) -> Bytes {
-        self.try_write_bedrock().unwrap_or_else(|error| {
+    pub fn write_bedrock_network(self) -> Bytes {
+        self.try_write_bedrock_network().unwrap_or_else(|error| {
             tracing::error!("Failed to serialize Bedrock NBT: {error}");
             Bytes::from_static(&[COMPOUND_ID, 0, END_ID])
         })
@@ -225,8 +236,8 @@ impl Nbt {
     }
 
     /// Writes this document in the Bedrock network representation.
-    pub fn write_to_writer_bedrock<W: Write>(self, mut writer: W) -> io::Result<()> {
-        writer.write_all(&self.try_write_bedrock().map_err(io::Error::other)?)
+    pub fn write_to_writer_bedrock_network<W: Write>(self, mut writer: W) -> io::Result<()> {
+        writer.write_all(&self.try_write_bedrock_network().map_err(io::Error::other)?)
     }
 
     /// Writes this document without the root compound's name.
@@ -271,8 +282,84 @@ mod tests {
 
     use crate::{
         Error, Nbt, NbtCompound,
-        deserializer::{NbtReadHelperBedrock, NbtReadHelperJava},
+        deserializer::{NbtReadHelperBedrockLe, NbtReadHelperBedrockNetwork, NbtReadHelperJava},
+        tag::NbtTag,
     };
+
+    #[test]
+    fn bedrock_le_recipe_output() {
+        // Recipe output from assets/bedrock/recipes.json.gz with Type changed to expose byte order.
+        let bytes = b"\x0a\0\0\x03\x04\0Type\x04\x03\x02\x01\0";
+        let mut reader = NbtReadHelperBedrockLe::new(Cursor::new(bytes.as_slice()));
+        let nbt = Nbt::read(&mut reader).unwrap();
+        assert_eq!(nbt.get_int("Type"), Some(0x0102_0304));
+        assert_eq!(nbt.try_write_bedrock_le().unwrap().as_ref(), bytes);
+    }
+
+    #[test]
+    fn bedrock_le_preserves_empty_keys_in_compound_lists() {
+        let bytes = b"\x0a\0\0\x09\x01\0x\x0a\x01\0\0\0\x03\0\0\x01\0\0\0\0\0";
+        let mut entry = NbtCompound::new();
+        entry.put_int("", 1);
+        let mut root = NbtCompound::new();
+        root.put_list("x", vec![NbtTag::Compound(entry)]);
+        let expected = Nbt::from(root);
+        let mut reader = NbtReadHelperBedrockLe::new(Cursor::new(bytes.as_slice()));
+        assert_eq!(Nbt::read(&mut reader).unwrap(), expected);
+        assert_eq!(expected.try_write_bedrock_le().unwrap().as_ref(), bytes);
+    }
+
+    #[test]
+    fn bedrock_le_rejects_mixed_lists() {
+        let mut root = NbtCompound::new();
+        root.put_list("x", vec![NbtTag::Int(1), NbtTag::Byte(2)]);
+        let nbt = Nbt::from(root);
+        assert!(matches!(
+            nbt.clone().try_write_bedrock_le(),
+            Err(Error::InvalidListTag(_))
+        ));
+        let java = nbt.clone().try_write().unwrap();
+        let network = nbt.clone().try_write_bedrock_network().unwrap();
+        assert_eq!(
+            Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(java.as_ref()))).unwrap(),
+            nbt
+        );
+        assert_eq!(
+            Nbt::read(&mut NbtReadHelperBedrockNetwork::new(Cursor::new(
+                network.as_ref()
+            )))
+            .unwrap(),
+            nbt
+        );
+    }
+
+    #[test]
+    fn bedrock_le_requires_compound_end() {
+        let bytes = b"\x0a\0\0";
+        let mut reader = NbtReadHelperBedrockLe::new(Cursor::new(bytes.as_slice()));
+        assert!(matches!(Nbt::read(&mut reader), Err(Error::Incomplete(_))));
+        let mut payload = NbtReadHelperBedrockLe::new(Cursor::new(b"\x0a\0\0\0".as_slice()));
+        assert!(matches!(
+            NbtCompound::skip_content(&mut payload),
+            Err(Error::Incomplete(_))
+        ));
+    }
+
+    #[test]
+    fn bedrock_le_utf8_byte_length() {
+        let name = "a\0🦀";
+        let bytes = Nbt::new(name.into(), NbtCompound::new())
+            .try_write_bedrock_le()
+            .unwrap();
+        assert_eq!(bytes.as_ref(), b"\x0a\x06\0a\0\xf0\x9f\xa6\x80\0");
+        let mut reader = NbtReadHelperBedrockLe::new(Cursor::new(bytes.as_ref()));
+        assert_eq!(Nbt::read(&mut reader).unwrap().name, name);
+        let oversized = Nbt::new("é".repeat(32768), NbtCompound::new());
+        assert!(matches!(
+            oversized.try_write_bedrock_le(),
+            Err(Error::LargeLength(65536))
+        ));
+    }
 
     #[test]
     fn modified_utf8_limit_and_bedrock_write() {
@@ -301,8 +388,9 @@ mod tests {
         let long_bedrock = "x".repeat(70_000);
         let mut bedrock_root = NbtCompound::new();
         bedrock_root.put_string("text", long_bedrock.clone());
-        let bedrock_bytes = Nbt::from(bedrock_root).try_write_bedrock().unwrap();
-        let mut bedrock_reader = NbtReadHelperBedrock::new(Cursor::new(bedrock_bytes.as_ref()));
+        let bedrock_bytes = Nbt::from(bedrock_root).try_write_bedrock_network().unwrap();
+        let mut bedrock_reader =
+            NbtReadHelperBedrockNetwork::new(Cursor::new(bedrock_bytes.as_ref()));
         assert_eq!(
             Nbt::read(&mut bedrock_reader).unwrap().get_string("text"),
             Some(long_bedrock.as_str())

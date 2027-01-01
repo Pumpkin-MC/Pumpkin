@@ -1784,7 +1784,11 @@ impl ProtoChunk {
         }
     }
 
-    pub fn spawn_mobs<T: GenerationCache>(cache: &mut T, block_registry: &dyn WorldPortalExt) {
+    pub fn spawn_mobs<T: GenerationCache>(
+        cache: &mut T,
+        block_registry: &dyn WorldPortalExt,
+        spawn_original_mobs: bool,
+    ) {
         let chunk = cache.get_center_chunk();
         if chunk.stage >= StagedChunkEnum::Spawn {
             return;
@@ -1804,7 +1808,11 @@ impl ProtoChunk {
         let x = chunk.x;
         let z = chunk.z;
 
-        let mut entities = block_registry.generate_mob_spawns(cache, biome, x, z);
+        let mut entities = if spawn_original_mobs {
+            block_registry.generate_mob_spawns(cache, biome, x, z)
+        } else {
+            Vec::new()
+        };
 
         let center = cache.get_center_chunk_mut();
         let piece_entities = center

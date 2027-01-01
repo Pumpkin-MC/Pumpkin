@@ -1,4 +1,4 @@
-use super::{Controls, Goal, to_goal_ticks};
+use super::{Controls, Goal, GoalReach, to_goal_ticks};
 
 use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::{ai::goal::ParentHandle, mob::Mob};
@@ -62,6 +62,18 @@ impl<M: MoveToTargetPos> MoveToTargetPosGoal<M> {
         let block_pos = mob.get_entity().block_pos.load();
         let mut block_pos_mut = BlockPos::new(0, 0, 0);
         let world = mob.get_entity().world.load_full();
+        let Some(move_to_target_pos) = self.move_to_target_pos.get() else {
+            return false;
+        };
+        if !move_to_target_pos.has_candidate_in_range(
+            &world,
+            block_pos,
+            self.range,
+            self.lowest_y,
+            self.max_y_difference,
+        ) {
+            return false;
+        }
 
         let mut k = self.lowest_y;
         while k <= self.max_y_difference {
@@ -73,12 +85,7 @@ impl<M: MoveToTargetPos> MoveToTargetPosGoal<M> {
                         block_pos_mut.0.x = block_pos.0.x + m;
                         block_pos_mut.0.y = block_pos.0.y + k - 1;
                         block_pos_mut.0.z = block_pos.0.z + n;
-                        let can_target =
-                            self.move_to_target_pos
-                                .get()
-                                .is_some_and(|move_to_target_pos| {
-                                    move_to_target_pos.is_target_pos(&world, block_pos_mut)
-                                });
+                        let can_target = move_to_target_pos.is_target_pos(&world, block_pos_mut);
 
                         if mob
                             .get_mob_entity()
@@ -134,6 +141,19 @@ impl<M: MoveToTargetPos> MoveToTargetPosGoal<M> {
 pub trait MoveToTargetPos: Send + Sync {
     fn is_target_pos(&self, world: &World, block_pos: BlockPos) -> bool;
 
+    /// Fast coarse pre-filter before scanning every block in range; returning `false`
+    /// guarantees `is_target_pos` is `false` for every block in the search volume.
+    fn has_candidate_in_range(
+        &self,
+        _world: &World,
+        _center: BlockPos,
+        _range: i32,
+        _lowest_y: i32,
+        _max_y_difference: i32,
+    ) -> bool {
+        true
+    }
+
     fn get_move_to_target(&self, target_pos: BlockPos) -> BlockPos {
         target_pos.up()
     }
@@ -155,6 +175,27 @@ pub trait MoveToTargetPos: Send + Sync {
 }
 
 impl<M: MoveToTargetPos> Goal for MoveToTargetPosGoal<M> {
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+        let block_reads = if running {
+            let pos = mob.get_entity().pos.load();
+            let target = self.target_pos.0.to_f64();
+            (target.x - pos.x)
+                .abs()
+                .max((target.y - pos.y).abs())
+                .max((target.z - pos.z).abs())
+                + 2.0
+        } else if self.cooldown <= 0 {
+            f64::from(self.range.max(self.max_y_difference)) + 2.0
+        } else {
+            0.0
+        };
+        Some(GoalReach {
+            speed: self.speed,
+            block_reads,
+            ..GoalReach::default()
+        })
+    }
+
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         if self.cooldown > 0 {
             self.cooldown -= 1;

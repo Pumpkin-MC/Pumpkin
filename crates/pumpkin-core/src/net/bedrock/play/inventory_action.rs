@@ -467,17 +467,13 @@ impl BedrockClient {
                                         .entity_equipment
                                         .lock()
                                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                    let equip_item = equipment_guard
-                                        .equipment
-                                        .entry(equippable.slot.clone())
-                                        .or_insert_with(|| ItemStack::EMPTY.clone());
-                                    if equip_item.is_empty() {
-                                        *equip_item = held.clone();
+                                    let current = equipment_guard.get(equippable.slot);
+                                    if current.is_empty() {
+                                        equipment_guard.put(equippable.slot, held.clone());
                                         held.decrement_unless_creative(player.gamemode.load(), 1);
                                     } else {
                                         let old_held = held.clone();
-                                        held = equip_item.clone();
-                                        *equip_item = old_held;
+                                        held = equipment_guard.put(equippable.slot, old_held);
                                     }
                                     drop(equipment_guard);
                                     player.inventory().set_stack_in_hand(hand, held.clone());

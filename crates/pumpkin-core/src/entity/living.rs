@@ -1991,6 +1991,9 @@ impl LivingEntity {
         let merged = self.merge_effect(effect);
 
         if merged.changed {
+            if effect_type == &StatusEffect::HERO_OF_THE_VILLAGE {
+                self.entity.world.load().mark_hero_of_village_active();
+            }
             // The client only blends in a newly added effect.
             self.refresh_effect(&merged.active, merged.added);
         }
@@ -2476,7 +2479,9 @@ impl LivingEntity {
             hand: 0,
         };
 
-        world.broadcast_editioned(&je_packet, &be_packet);
+        if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity_id) {
+            tracked.send_to_tracking_players_and_self_editioned(&je_packet, &be_packet, &world);
+        }
     }
 
     pub fn swing_off_hand(&self) {
@@ -2492,7 +2497,9 @@ impl LivingEntity {
             hand: 1,
         };
 
-        world.broadcast_editioned(&je_packet, &be_packet);
+        if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity_id) {
+            tracked.send_to_tracking_players_and_self_editioned(&je_packet, &be_packet, &world);
+        }
     }
 
     fn tick_movement(&self, caller: &dyn EntityBase) {
@@ -3625,9 +3632,7 @@ impl LivingEntity {
                 .entity_equipment
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .equipment
-                .remove(slot)
-                .unwrap_or_else(|| ItemStack::EMPTY.clone());
+                .put(slot, ItemStack::EMPTY.clone());
             if item.is_empty() {
                 continue;
             }
@@ -4023,8 +4028,7 @@ impl LivingEntity {
                 self.entity_equipment
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .equipment
-                    .insert(slot.clone(), updated_stack.clone());
+                    .put(&slot, updated_stack.clone());
                 self.sync_equipment_mutation(&slot, updated_stack);
                 self.set_health(1.0);
             }
@@ -4173,11 +4177,13 @@ impl LivingEntity {
                     .entity_equipment
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(stack) = equipment_guard.equipment.get_mut(&slot) {
+                let mut stack = equipment_guard.get(&slot);
+                if !stack.is_empty() {
                     let break_sound = stack
                         .get_data_component::<pumpkin_data::data_component_impl::BreakSoundImpl>()
                         .map(|bs| bs.sound.clone());
-                    if stack.damage_item(durability_damage) == DamageResult::Broken {
+                    let broken = stack.damage_item(durability_damage) == DamageResult::Broken;
+                    if broken {
                         if let Some(ref sound) = break_sound {
                             world.play_sound_event(sound, SoundCategory::Neutral, &player_pos);
                         }
@@ -4186,12 +4192,14 @@ impl LivingEntity {
                             crate::entity::equipment_break_status(&slot),
                             ActorEventID::None,
                         );
-                        *stack = ItemStack::EMPTY.clone();
-                        let broken_stack = stack.clone();
+                        let broken_stack = ItemStack::EMPTY.clone();
+                        equipment_guard.put(&slot, broken_stack.clone());
                         drop(equipment_guard);
 
                         self.sync_equipment_mutation(&slot, broken_stack);
                         self.clear_active_hand();
+                    } else {
+                        equipment_guard.put(&slot, stack);
                     }
                 }
             }
@@ -4705,11 +4713,15 @@ impl LivingEntity {
             active_effects.insert(effect.effect_type, effect);
         }
         drop(hidden_effects);
+        let has_hero = active_effects.contains_key(&StatusEffect::HERO_OF_THE_VILLAGE);
         self.entity
             .set_glowing_from_effect(active_effects.contains_key(&StatusEffect::GLOWING));
         self.entity
             .set_invisible(active_effects.contains_key(&StatusEffect::INVISIBILITY));
         drop(active_effects);
+        if has_hero {
+            self.entity.world.load().mark_hero_of_village_active();
+        }
         self.sync_effect_particles();
     }
 
@@ -6210,7 +6222,7 @@ impl LivingEntity {
                 }
             }
         }
-        percent.clamp(0.0, 10.0)
+        percent.clamp(0.0, f64::from(MobVisibilityImpl::MAX_VISIBILITY))
     }
 }
 

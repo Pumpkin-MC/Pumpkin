@@ -2,7 +2,7 @@ use pumpkin_data::data_component_impl::{EquipmentSlot, KineticWeaponImpl};
 use pumpkin_util::Hand;
 use pumpkin_util::math::vector3::Vector3;
 
-use super::{Controls, Goal, to_goal_ticks};
+use super::{Controls, Goal, GoalReach, to_goal_ticks};
 use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::ai::util::land_random_pos;
 use crate::entity::mob::Mob;
@@ -118,6 +118,13 @@ impl SpearUseGoal {
 }
 
 impl Goal for SpearUseGoal {
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+        if !running && Self::kinetic_weapon(mob).is_none() {
+            return Some(GoalReach::default());
+        }
+        None
+    }
+
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         Self::able_to_attack(mob) && !Self::is_using_item(mob)
     }

@@ -132,6 +132,8 @@ pub struct GoalReach {
     pub players: f64,
     /// Highest speed modifier it passes to navigation.
     pub speed: f64,
+    pub block_reads: f64,
+    pub can_knock_back: bool,
     pub changes_blocks: bool,
     /// Entities and players touched at any distance.
     pub links: Vec<i32>,
@@ -142,6 +144,8 @@ impl GoalReach {
         self.entities = self.entities.max(other.entities);
         self.players = self.players.max(other.players);
         self.speed = self.speed.max(other.speed);
+        self.block_reads = self.block_reads.max(other.block_reads);
+        self.can_knock_back |= other.can_knock_back;
         self.changes_blocks |= other.changes_blocks;
         if !other.links.is_empty() {
             if self.links.is_empty() {
