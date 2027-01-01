@@ -3089,15 +3089,16 @@ impl World {
             }
             // Each spawn changes the mob caps for later attempts, including those in other regions.
             spawning_chunks.shuffle(&mut rng());
-            let refresh_spawn_pos = self.server.upgrade().is_some_and(|server| {
+            let refresh_on_spawn = self.server.upgrade().is_some_and(|server| {
                 server
                     .plugin_manager
                     .has_handlers::<crate::plugin::entity::entity_mount::EntityMountEvent>()
             });
             let mut spawn_ctx = spawner::natural_spawner::SpawnPassContext::for_world(self, border);
+            spawn_ctx.refresh_on_spawn = refresh_on_spawn;
             for (pos, chunk) in &spawning_chunks {
-                if refresh_spawn_pos {
-                    spawn_ctx.refresh_spawn_pos(self);
+                if refresh_on_spawn {
+                    spawn_ctx.refresh(self);
                 }
                 spawner::natural_spawner::spawn_for_chunk_with_context(
                     self,

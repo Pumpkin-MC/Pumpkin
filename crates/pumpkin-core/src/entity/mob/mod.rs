@@ -1892,9 +1892,10 @@ impl MobEntity {
             let main_hand = equipment.get(&EquipmentSlot::MAIN_HAND);
             let head = equipment.get(&EquipmentSlot::HEAD);
             !equipment.get(&EquipmentSlot::FEET).is_empty()
-                || head
-                    .get_data_component::<pumpkin_data::data_component_impl::AttributeModifiersImpl>()
-                    .is_some()
+                || (!head.is_empty()
+                    && head
+                        .get_data_component::<pumpkin_data::data_component_impl::AttributeModifiersImpl>()
+                        .is_some_and(|mods| !mods.attribute_modifiers.is_empty()))
                 || main_hand
                     .get_data_component::<pumpkin_data::data_component_impl::EnchantmentsImpl>()
                     .is_some_and(|ench| !ench.enchantment.is_empty())

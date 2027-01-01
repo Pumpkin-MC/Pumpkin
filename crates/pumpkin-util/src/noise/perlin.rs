@@ -543,16 +543,16 @@ impl PerlinNoise {
         let size_y = volume.size_y;
         let mut y_runs = [(0i32, 0u16, 0u16); MAX_STACK_Y];
         let mut run_count = 0usize;
-        let mut iy = 0;
-        while iy < size_y {
-            let floor_y = y_floor[iy];
-            let mut run_end = iy + 1;
+        let mut index_y = 0;
+        while index_y < size_y {
+            let floor_y = y_floor[index_y];
+            let mut run_end = index_y + 1;
             while run_end < size_y && y_floor[run_end] == floor_y {
                 run_end += 1;
             }
-            y_runs[run_count] = (floor_y, iy as u16, run_end as u16);
+            y_runs[run_count] = (floor_y, index_y as u16, run_end as u16);
             run_count += 1;
-            iy = run_end;
+            index_y = run_end;
         }
         let y_runs = &y_runs[..run_count];
 

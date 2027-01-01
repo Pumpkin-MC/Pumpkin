@@ -631,6 +631,7 @@ pub struct SpawnPassContext {
     pub border: crate::world::border::Worldborder,
     pub spawn_pos: Option<Vector3<f64>>,
     pub nearby_players_scratch: Vec<i32>,
+    pub refresh_on_spawn: bool,
 }
 
 impl SpawnPassContext {
@@ -648,10 +649,16 @@ impl SpawnPassContext {
             border,
             spawn_pos,
             nearby_players_scratch: Vec::with_capacity(8),
+            refresh_on_spawn: false,
         }
     }
 
-    pub fn refresh_spawn_pos(&mut self, world: &World) {
+    pub fn refresh(&mut self, world: &World) {
+        self.border = world
+            .worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let level_info = world.level_info.load();
         self.spawn_pos =
             (level_info.spawn_dimension == world.dimension.minecraft_name).then(|| {
@@ -740,8 +747,12 @@ pub fn spawn_for_chunk_with_context(
             )
         {
             // A spawn (e.g. a baby zombie creating a chicken jockey) can fill another
-            // category's local cap before the remaining categories run.
+            // category's local cap or trigger a mount callback that updates world state
+            // before the remaining categories run.
             mask_valid = false;
+            if ctx.refresh_on_spawn {
+                ctx.refresh(world);
+            }
         }
     }
 }
