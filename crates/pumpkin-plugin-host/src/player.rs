@@ -1900,6 +1900,8 @@ impl Player {
     }
 
     /// Teleports the player to another world at a specific position.
+    /// If a plugin still has to generate the destination chunk, this may return before the
+    /// player arrives. The queued teleport can still fail or be replaced by a newer one.
     pub async fn teleport_world(
         &self,
         world_ref: World,

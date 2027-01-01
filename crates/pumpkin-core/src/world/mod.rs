@@ -5118,20 +5118,36 @@ impl World {
         }
     }
 
+    fn needs_chunk_to_enter(&self, player: &Player, chunk: Vector2<i32>) -> bool {
+        matches!(player.client.as_ref(), ClientPlatform::Java(_))
+            || (self
+                .server
+                .upgrade()
+                .is_some_and(|server| server.advanced_config.world.region_tick_scheduler)
+                && self.regions().region_at(chunk).is_none())
+    }
+
     // A kick can be cancelled, so check the destination before detaching from the old world.
     pub(crate) async fn can_enter_chunk(&self, player: &Player, position: Vector3<f64>) -> bool {
         let chunk = BlockPos::floored_v(position).chunk_position();
-        let needs_region = self
-            .server
-            .upgrade()
-            .is_some_and(|server| server.advanced_config.world.region_tick_scheduler)
-            && self.regions().region_at(chunk).is_none();
-        (!matches!(player.client.as_ref(), ClientPlatform::Java(_)) && !needs_region)
+        !self.needs_chunk_to_enter(player, chunk)
             || self
                 .level
                 .try_get_or_fetch_chunk(chunk, |_| ())
                 .await
                 .is_some()
+    }
+
+    /// Like [`Self::can_enter_chunk`], but gives up on a chunk that needs a plugin generator,
+    /// which cannot run before the current plugin call returns.
+    pub(crate) async fn can_enter_chunk_in_plugin_call(
+        &self,
+        player: &Player,
+        position: Vector3<f64>,
+    ) -> bool {
+        let chunk = BlockPos::floored_v(position).chunk_position();
+        !self.needs_chunk_to_enter(player, chunk)
+            || self.level.try_get_plugin_chunk(chunk).await.is_some()
     }
 
     /// Sends the centre chunk ahead of the teleport and records it as held.

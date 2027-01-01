@@ -391,6 +391,83 @@ async fn interrupted_join_transfer_releases_both_worlds_during_a_save()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plugin_teleport_returns_before_a_plugin_generates_the_destination()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_world::{
+        chunk_system::StagedChunkEnum,
+        generation::{
+            generator::{CustomChunkGenerator, WorldGenerator},
+            proto_chunk::ProtoChunk,
+        },
+    };
+    use std::time::Duration;
+
+    struct GatedGenerator(Dimension, crossbeam::channel::Receiver<()>);
+
+    impl CustomChunkGenerator for GatedGenerator {
+        fn dimension(&self) -> &Dimension {
+            &self.0
+        }
+
+        fn seed(&self) -> u64 {
+            0
+        }
+
+        fn requires_guest_callback(&self, stage: StagedChunkEnum) -> bool {
+            stage == StagedChunkEnum::Noise
+        }
+
+        fn step_to_noise(&self, chunk: &mut ProtoChunk) {
+            let _ = self.1.recv();
+            chunk.stage = StagedChunkEnum::Noise;
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let destination = server.create_world("generated".into(), Dimension::OVERWORLD);
+    // Generation goes on when the sender is dropped, like a plugin call that returns.
+    let (plugin_call, admission) = crossbeam::channel::bounded::<()>(0);
+    let generator = Arc::new(WorldGenerator::Custom(Arc::new(GatedGenerator(
+        Dimension::OVERWORLD,
+        admission,
+    ))));
+    destination
+        .level
+        .update_world_gen(None, move |_| Ok((generator, ())))
+        .await?;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &source, "Traveler")?;
+
+    let queued = tokio::time::timeout(
+        Duration::from_secs(10),
+        player.teleport_world_with_cause(
+            destination.clone(),
+            Vector3::new(8.5, 64.0, 8.5),
+            None,
+            None,
+            super::TeleportCause::Plugin,
+        ),
+    )
+    .await?;
+    assert!(queued);
+    assert!(Arc::ptr_eq(&player.world(), &source));
+
+    drop(plugin_call);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !Arc::ptr_eq(&player.world(), &destination) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn java_login_skips_a_departed_player_from_its_snapshot()
 -> Result<(), Box<dyn std::error::Error>> {
     use super::World;
