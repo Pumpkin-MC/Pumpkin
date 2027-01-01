@@ -491,7 +491,7 @@ impl Mob for SnifferEntity {
     }
 
     fn mob_interact(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {
-        self.animal_interact(player, item_stack)
+        self.animal_feed(player, item_stack).unwrap_or(false)
     }
 }
 

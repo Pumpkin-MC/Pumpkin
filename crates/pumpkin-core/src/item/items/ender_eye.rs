@@ -119,6 +119,7 @@ impl ItemBehaviour for EnderEyeItem {
         eye.signal_to(target_vec);
 
         world.spawn_entity(eye);
+        player.trigger_ender_eye(target);
 
         let sound_pitch = 0.33f32 + rand::random::<f32>() * (0.5 - 0.33);
         world.play_sound_fine(
@@ -129,9 +130,6 @@ impl ItemBehaviour for EnderEyeItem {
             sound_pitch,
         );
 
-        player.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::LaunchedEyeOfEnder,
-        );
         let mut stack = player.inventory.get_stack_in_hand(hand);
         stack.decrement_unless_creative(player.gamemode.load(), 1);
         player.inventory.set_stack_in_hand(hand, stack);

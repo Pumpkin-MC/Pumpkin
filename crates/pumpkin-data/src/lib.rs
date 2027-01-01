@@ -88,6 +88,11 @@ pub mod advancement;
 pub mod advancement_data;
 
 #[cfg(feature = "advancement")]
+pub mod advancement_condition;
+#[cfg(feature = "advancement")]
+pub mod advancement_definition;
+
+#[cfg(feature = "advancement")]
 pub use advancement::*;
 
 #[cfg(feature = "recipes")]

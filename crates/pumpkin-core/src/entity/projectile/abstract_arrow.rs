@@ -15,7 +15,6 @@ use pumpkin_world::clip::{ClipBlock, ClipContext, ClipFluid};
 
 use super::owner::ProjectileOwner;
 use super::{HitOutcome, ProjectileHit, compute_margin, hit_target_or_deflect_self};
-use crate::entity::player::advancement::predicate::KilledArrowVictim;
 use crate::entity::{Entity, EntityBase, MoverType};
 use crate::server::Server;
 
@@ -38,8 +37,6 @@ pub struct ArrowFlight {
     pub last_state: AtomicCell<Option<BlockStateId>>,
     /// Entities a piercing arrow already went through.
     pub pierced: Mutex<Vec<i32>>,
-    /// Snapshots of pierced entities that died from a hit on this arrow's flight.
-    pub pierced_and_killed: Mutex<Vec<KilledArrowVictim>>,
 }
 
 impl Default for ArrowFlight {
@@ -58,7 +55,6 @@ impl ArrowFlight {
             shake_time: AtomicU8::new(0),
             last_state: AtomicCell::new(None),
             pierced: Mutex::new(Vec::new()),
-            pierced_and_killed: Mutex::new(Vec::new()),
         }
     }
 
@@ -77,10 +73,6 @@ impl ArrowFlight {
 
     pub fn reset_pierced(&self) {
         self.pierced
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        self.pierced_and_killed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();

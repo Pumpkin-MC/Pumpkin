@@ -714,12 +714,6 @@ impl CrossbowItem {
                     Self::shot_rotation,
                 );
 
-                player.trigger_advancement(
-                    crate::entity::player::advancement::trigger::AdvancementTrigger::ShotCrossbow {
-                        item_id: held.item.registry_key.to_string(),
-                    },
-                );
-
                 let durability_use: i32 = projectiles.iter().map(Self::durability_use).sum();
 
                 held.patch
@@ -731,6 +725,7 @@ impl CrossbowItem {
                     EquipmentSlot::MAIN_HAND
                 };
                 player.damage_item_in_slot(&slot, durability_use);
+                player.trigger_stack_event("minecraft:shot_crossbow", &held);
                 player.increment_stat(StatisticCategory::Used, i32::from(held.item.id), 1);
             }
         }

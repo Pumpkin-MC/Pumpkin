@@ -273,28 +273,12 @@ impl CommandExecutor for DatapackEnableExecutor {
         }
         check_flags(server, &resolved_name, true)?;
 
-        let target = resolved_name.clone();
-        let pos = self.0;
-        server.level_info.rcu(|level_info| {
-            let mut new_info = (**level_info).clone();
-            new_info.data_packs.disabled.retain(|p| p != &target);
-            new_info.data_packs.enabled.retain(|p| p != &target);
-            match pos {
-                EnablePosition::First => {
-                    new_info.data_packs.enabled.insert(0, target.clone());
-                }
-                EnablePosition::Last => {
-                    new_info.data_packs.enabled.push(target.clone());
-                }
-            }
-            new_info
-        });
-
-        if let Err(err) = server.save_world_info() {
-            error!("Failed to save world info: {err}");
-        }
-
-        server.reload_datapacks(server);
+        let position = match self.0 {
+            EnablePosition::First => crate::data::datapack::DatapackEnablePosition::First,
+            EnablePosition::Last => crate::data::datapack::DatapackEnablePosition::Last,
+        };
+        crate::data::datapack::DatapackManager::enable_pack(server, &resolved_name, position)
+            .map_err(super::reload::reload_error)?;
 
         context.source.send_feedback(
             TextComponent::translate_cross(
@@ -348,39 +332,16 @@ impl CommandExecutor for DatapackEnableExistingExecutor {
         }
         check_flags(server, &existing_pack, false)?;
 
-        let target = target_pack.clone();
-        let existing = existing_pack;
-        let before_or_after = self.0;
-        server.level_info.rcu(|level_info| {
-            let mut new_info = (**level_info).clone();
-            new_info.data_packs.disabled.retain(|p| p != &target);
-            new_info.data_packs.enabled.retain(|p| p != &target);
-
-            if let Some(idx) = new_info
-                .data_packs
-                .enabled
-                .iter()
-                .position(|p| p == &existing)
-            {
-                let insert_pos = match before_or_after {
-                    BeforeOrAfter::Before => idx,
-                    BeforeOrAfter::After => idx + 1,
-                };
-                new_info
-                    .data_packs
-                    .enabled
-                    .insert(insert_pos, target.clone());
-            } else {
-                new_info.data_packs.enabled.push(target.clone());
+        let position = match self.0 {
+            BeforeOrAfter::Before => {
+                crate::data::datapack::DatapackEnablePosition::Before(existing_pack)
             }
-            new_info
-        });
-
-        if let Err(err) = server.save_world_info() {
-            error!("Failed to save world info: {err}");
-        }
-
-        server.reload_datapacks(server);
+            BeforeOrAfter::After => {
+                crate::data::datapack::DatapackEnablePosition::After(existing_pack)
+            }
+        };
+        crate::data::datapack::DatapackManager::enable_pack(server, &target_pack, position)
+            .map_err(super::reload::reload_error)?;
 
         context.source.send_feedback(
             TextComponent::translate_cross(
@@ -423,21 +384,8 @@ impl CommandExecutor for DatapackDisableExecutor {
         }
         check_flags(server, &target_pack, false)?;
 
-        let target = target_pack.clone();
-        server.level_info.rcu(|level_info| {
-            let mut new_info = (**level_info).clone();
-            new_info.data_packs.enabled.retain(|p| p != &target);
-            if !new_info.data_packs.disabled.contains(&target) {
-                new_info.data_packs.disabled.push(target.clone());
-            }
-            new_info
-        });
-
-        if let Err(err) = server.save_world_info() {
-            error!("Failed to save world info: {err}");
-        }
-
-        server.reload_datapacks(server);
+        crate::data::datapack::DatapackManager::disable_pack(server, &target_pack)
+            .map_err(super::reload::reload_error)?;
 
         context.source.send_feedback(
             TextComponent::translate_cross(

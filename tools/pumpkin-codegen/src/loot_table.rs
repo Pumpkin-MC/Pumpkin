@@ -108,6 +108,10 @@ impl Generator {
 
     pub(crate) fn condition(&mut self, condition: &DynamicLootCondition) -> TokenStream {
         match condition {
+            DynamicLootCondition::Context(value) => {
+                let value = self.predicate(value);
+                quote! { LootCondition::Context(#value) }
+            }
             DynamicLootCondition::None => quote! { LootCondition::None },
             DynamicLootCondition::Never => quote! { LootCondition::Never },
             DynamicLootCondition::SilkTouch => quote! { LootCondition::SilkTouch },
@@ -175,6 +179,13 @@ impl Generator {
                     LootEntityTarget::This => quote! { LootEntityTarget::This },
                     LootEntityTarget::Attacker => quote! { LootEntityTarget::Attacker },
                     LootEntityTarget::DirectAttacker => quote! { LootEntityTarget::DirectAttacker },
+                    LootEntityTarget::AttackingPlayer => {
+                        quote! { LootEntityTarget::AttackingPlayer }
+                    }
+                    LootEntityTarget::TargetEntity => quote! { LootEntityTarget::TargetEntity },
+                    LootEntityTarget::InteractingEntity => {
+                        quote! { LootEntityTarget::InteractingEntity }
+                    }
                 };
                 let predicate = self.predicate(predicate);
                 quote! { LootCondition::EntityProperties { target: #target, predicate: #predicate } }
@@ -245,6 +256,16 @@ impl Generator {
                         let min = optional_number_tokens(min); let max = optional_number_tokens(max);
                         quote! {LootFunctionKind::LimitCount {min: #min, max: #max}}
                     }
+                    LootFunctionKind::Discard => quote! {LootFunctionKind::Discard},
+                    LootFunctionKind::CopyComponents { ref include, ref exclude } => {
+                        let include = include.as_ref().map_or_else(|| quote! { None }, |include| {
+                            let values = include.iter().map(|id| quote! { std::borrow::Cow::Borrowed(#id) });
+                            quote! { Some(std::borrow::Cow::Borrowed(&[#(#values),*])) }
+                        });
+                        let exclude: Vec<_> = exclude.iter().map(|id| quote! { std::borrow::Cow::Borrowed(#id) }).collect();
+                        quote! { LootFunctionKind::CopyComponents { include: #include, exclude: std::borrow::Cow::Borrowed(&[#(#exclude),*]) } }
+                    }
+                    LootFunctionKind::SetComponents(ref components) => quote! { LootFunctionKind::SetComponents(std::borrow::Cow::Borrowed(#components)) },
                     LootFunctionKind::ExplosionDecay => quote! {LootFunctionKind::ExplosionDecay},
                     LootFunctionKind::ApplyBonus(formula) => {
                         let formula = bonus_tokens(formula);
@@ -266,11 +287,11 @@ impl Generator {
                         search_radius,
                         skip_existing_chunks,
                     } => {
-                        let destination = destination.as_ref();
+                        let destination = destination.iter().map(|id| quote! { std::borrow::Cow::Borrowed(#id) });
                         let decoration = decoration.as_ref();
                         quote! {
                             LootFunctionKind::ExplorationMap {
-                                destination: std::borrow::Cow::Borrowed(#destination),
+                                destination: std::borrow::Cow::Borrowed(&[#(#destination),*]),
                                 decoration: std::borrow::Cow::Borrowed(#decoration),
                                 zoom: #zoom,
                                 search_radius: #search_radius,
@@ -294,8 +315,8 @@ impl Generator {
                         quote! { LootFunctionKind::SetOminousBottleAmplifier(#amplifier) }
                     }
                     LootFunctionKind::SetInstrument(ref options) => {
-                        let options = options.as_ref();
-                        quote! { LootFunctionKind::SetInstrument(std::borrow::Cow::Borrowed(#options)) }
+                        let options = options.iter().map(|id| quote! { std::borrow::Cow::Borrowed(#id) });
+                        quote! { LootFunctionKind::SetInstrument(std::borrow::Cow::Borrowed(&[#(#options),*])) }
                     }
                     LootFunctionKind::SetName {
                         ref name,
@@ -390,6 +411,10 @@ impl Generator {
                 DynamicLootEntryKind::Dynamic(name) => quote! { LootEntryKind::Dynamic(#name) },
                 DynamicLootEntryKind::Empty => quote! { LootEntryKind::Empty },
                 DynamicLootEntryKind::Tag { name, expand } => quote! { LootEntryKind::Tag { name: #name, expand: #expand } },
+                DynamicLootEntryKind::Items { names, expand } => {
+                    let names = names.iter().map(std::borrow::Cow::as_ref);
+                    quote! { LootEntryKind::Items { names: &[#(std::borrow::Cow::Borrowed(#names)),*], expand: #expand } }
+                }
                 DynamicLootEntryKind::Table(key) => quote! { LootEntryKind::Table(#key) },
                 DynamicLootEntryKind::InlineTable(table) => { let table = self.table(table); quote! { LootEntryKind::InlineTable(&#table) } }
                 DynamicLootEntryKind::Group(children) => {let children = self.entries(children); quote! {LootEntryKind::Group(#children)}}

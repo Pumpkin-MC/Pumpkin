@@ -480,11 +480,18 @@ impl PiglinAi {
                 stack.item_count.min(1)
             }
         };
-        let Some(taken) = piglin
-            .mob_entity
-            .living_entity
-            .pick_up_from(item, planned, |ground| ground.split(planned))
-        else {
+        let Some(taken) = piglin.mob_entity.living_entity.pick_up_from(
+            item,
+            planned,
+            |ground| ground.split(planned),
+            |taken, original| {
+                piglin
+                    .mob_entity
+                    .living_entity
+                    .on_item_pickup(item, original);
+                taken
+            },
+        ) else {
             return;
         };
 

@@ -8,9 +8,17 @@ struct AttributeDef {
     name: String,
     #[serde(rename = "type")]
     attr_type: String,
+    value_range: AttributeRangeDef,
     syncable: bool,
     positional: bool,
     spatially_interpolated: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum AttributeRangeDef {
+    Any(()),
+    Float { min: Option<f32>, max: Option<f32> },
 }
 
 #[derive(serde::Deserialize)]
@@ -267,6 +275,7 @@ pub fn build() -> TokenStream {
     let mut from_id_match = TokenStream::new();
     let mut from_name_match = TokenStream::new();
     let mut to_type_match = TokenStream::new();
+    let mut to_range_match = TokenStream::new();
     let mut syncable_match = TokenStream::new();
     let mut positional_match = TokenStream::new();
     let mut spatially_interpolated_match = TokenStream::new();
@@ -281,6 +290,14 @@ pub fn build() -> TokenStream {
         let name_str = def.name;
         let resource_str = format!("minecraft:{name_str}");
         let type_ident = format_ident!("{}", def.attr_type.to_pascal_case());
+        let range = match def.value_range {
+            AttributeRangeDef::Any(()) => quote! { None },
+            AttributeRangeDef::Float { min, max } => {
+                let min = min.map_or_else(|| quote! { f32::NEG_INFINITY }, |min| quote! { #min });
+                let max = max.map_or_else(|| quote! { f32::INFINITY }, |max| quote! { #max });
+                quote! { Some((#min, #max)) }
+            }
+        };
         let syncable = def.syncable;
         let positional = def.positional;
         let spatially_interpolated = def.spatially_interpolated;
@@ -311,6 +328,10 @@ pub fn build() -> TokenStream {
 
         to_type_match.extend(quote! {
             Self::#ident => EnvironmentAttributeType::#type_ident,
+        });
+
+        to_range_match.extend(quote! {
+            Self::#ident => #range,
         });
 
         syncable_match.extend(quote! {
@@ -378,6 +399,11 @@ pub fn build() -> TokenStream {
                 match self {
                     #to_type_match
                 }
+            }
+
+            #[must_use]
+            pub const fn value_range(&self) -> Option<(f32, f32)> {
+                match self { #to_range_match }
             }
 
             #[must_use]

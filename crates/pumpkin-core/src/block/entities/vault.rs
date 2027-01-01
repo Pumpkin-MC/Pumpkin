@@ -206,7 +206,7 @@ impl VaultBlockEntity {
             this_entity: Some(player.as_ref()),
             tool: Some(stack.clone()),
             luck: player.living_entity.get_attribute_value(&Attributes::LUCK) as f32,
-            world_time: world.get_time_of_day() as u64,
+            world_time: Some(world.get_time_of_day() as u64),
             ..Default::default()
         };
         let items = generate_loot_with_optional_seed(world, table_key, &table, 0, &params, false);
@@ -413,7 +413,7 @@ impl VaultBlockEntity {
             let params = LootContextParameters {
                 world: Some(world),
                 position: Some(self.position.to_centered_f64()),
-                world_time: world.get_time_of_day() as u64,
+                world_time: Some(world.get_time_of_day() as u64),
                 ..Default::default()
             };
             let mut random = world.random.lock().unwrap_or_else(PoisonError::into_inner);

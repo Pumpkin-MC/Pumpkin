@@ -85,6 +85,7 @@ pub struct Explosion<'a> {
     damage_calculator: Option<Arc<dyn ExplosionDamageCalculator>>,
     preserve_rails: bool,
     source: Option<&'a dyn EntityBase>,
+    retained_source: Option<Arc<dyn EntityBase>>,
     /// The entity credited with the explosion when it isn't the source itself.
     indirect_source: Option<Arc<dyn EntityBase>>,
     source_is_indirect: bool,
@@ -105,6 +106,7 @@ impl<'a> Explosion<'a> {
             damage_calculator: None,
             preserve_rails: false,
             source: None,
+            retained_source: None,
             indirect_source: None,
             source_is_indirect: false,
             damage_type: None,
@@ -135,12 +137,23 @@ impl<'a> Explosion<'a> {
     #[must_use]
     pub fn with_source(mut self, source: &'a dyn EntityBase) -> Self {
         self.source = Some(source);
+        self.retained_source = source
+            .get_entity()
+            .world
+            .load()
+            .get_entity_by_id(source.get_entity().entity_id);
         self.source_is_indirect = source.get_living_entity().is_some();
         self.indirect_source = if self.source_is_indirect {
             None
         } else {
             Self::source_owner(source)
         };
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_retained_source(mut self, source: Option<Arc<dyn EntityBase>>) -> Self {
+        self.retained_source = source;
         self
     }
 
@@ -571,6 +584,7 @@ impl<'a> Explosion<'a> {
                     .map(|cause| cause.get_entity().entity_uuid),
             );
         } else if let Some(player) = entity_base.get_player() {
+            player.track_explosion_impact(self.retained_source.clone());
             // Vanilla `ServerPlayer.onExplosionHit`: wind-charge explosions skip fall damage.
             player
                 .living_entity
@@ -749,7 +763,7 @@ impl<'a> Explosion<'a> {
                 let decay_drops = self.block_interaction == BlockInteraction::DestroyWithDecay;
                 let base_params = LootContextParameters {
                     explosion_radius: decay_drops.then_some(self.power),
-                    world_time: world.level_info.load().day_time as u64,
+                    world_time: Some(world.get_time_of_day() as u64),
                     is_raining: Some(world.is_raining()),
                     is_thundering: Some(world.is_thundering()),
                     // Vanilla `THIS_ENTITY` is the explosion's direct source.

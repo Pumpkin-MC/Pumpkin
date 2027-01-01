@@ -24,7 +24,6 @@ use crate::{
             copper_golem::CopperGolemEntity, iron_golem::IronGolemEntity,
             snow_golem::SnowGolemEntity,
         },
-        player::advancement::trigger::AdvancementTrigger,
     },
     world::World,
 };
@@ -122,23 +121,20 @@ impl SummonPattern {
     pub(super) fn spawn(
         &self,
         world: &Arc<World>,
-        entity: Arc<dyn EntityBase>,
+        entity: &Arc<dyn EntityBase>,
         range: f64,
         cell_matches: impl Fn(u8, BlockStateId) -> bool,
     ) -> Option<Vec<(BlockPos, BlockStateId)>> {
         let bounds = entity.get_entity().bounding_box.load().expand_all(range);
         let kind = entity.get_entity().entity_type;
         let trigger_summoned = || {
-            let entity_type = format!("minecraft:{}", kind.resource_name);
             for player in world.get_players_at_box(&bounds) {
-                player.trigger_advancement(AdvancementTrigger::SummonedEntity {
-                    entity_type: entity_type.clone(),
-                });
+                player.trigger_summoned_entity(entity.as_ref());
             }
         };
         let mut cleared = None;
         // Consuming after the spawn event also catches listeners that changed the structure.
-        if !world.spawn_entity_with(entity, || {
+        if !world.spawn_entity_with(entity.clone(), || {
             let Some(cells) = self.consume(world, &cell_matches) else {
                 return false;
             };
@@ -273,7 +269,7 @@ fn spawn_golem_in_world(
         f64::from(spawn_pos.0.z) + 0.5,
     ));
     let entity_type = entity.entity_type;
-    pattern.spawn(world, golem.clone(), 5.0, |cell, state| {
+    pattern.spawn(world, golem, 5.0, |cell, state| {
         cell_matches(cell, state, entity_type)
     })
 }

@@ -19,7 +19,7 @@ impl BlockBehaviour for EndPortalBlock {
 
     fn on_entity_collision(&self, args: OnEntityCollisionArgs<'_>) {
         if let Some(player) = args.entity.get_player() {
-            player.on_inside_end_portal(args.block);
+            player.on_inside_end_portal(args.state.id);
         }
         let target_world = if args.world.dimension == Dimension::THE_END {
             args.server.find_respawn_dimension()

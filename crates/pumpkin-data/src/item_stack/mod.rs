@@ -502,12 +502,31 @@ impl ItemStack {
     /// Without this enforcement, the fix is incomplete vs vanilla break behavior.
     #[must_use]
     pub fn damage_item(&mut self, amount: i32) -> DamageResult {
+        self.damage_item_with(amount, true, |_, _| {})
+    }
+
+    /// Calls `on_change` with the original stack and resulting damage before changing it.
+    #[must_use]
+    pub fn damage_item_with(
+        &mut self,
+        amount: i32,
+        allow_break: bool,
+        on_change: impl FnOnce(&Self, i32),
+    ) -> DamageResult {
         let Some((applied, max_damage)) = self.compute_durability_damage_applied(amount) else {
             return DamageResult::Untouched;
         };
 
-        let new_damage = self.get_damage().saturating_add(applied);
-        if new_damage >= max_damage {
+        let previous_damage = self.get_damage();
+        let mut new_damage = previous_damage.saturating_add(applied);
+        if !allow_break {
+            new_damage = new_damage.min((max_damage - 1).max(0));
+            if new_damage == previous_damage {
+                return DamageResult::Untouched;
+            }
+        }
+        on_change(self, new_damage);
+        if allow_break && new_damage >= max_damage {
             // Vanilla behavior: breaking consumes one item from the stack and resets
             // durability to 0. A single damage call never breaks more than one item,
             // regardless of the damage amount. This matches vanilla item stack behavior.
@@ -528,19 +547,7 @@ impl ItemStack {
     /// clamping at `max_damage - 1` so the item never breaks from this call.
     #[must_use]
     pub fn damage_item_without_breaking(&mut self, amount: i32) -> DamageResult {
-        let Some((applied, max_damage)) = self.compute_durability_damage_applied(amount) else {
-            return DamageResult::Untouched;
-        };
-
-        let old_damage = self.get_damage();
-        let new_damage = old_damage
-            .saturating_add(applied)
-            .min((max_damage - 1).max(0));
-        if new_damage == old_damage {
-            return DamageResult::Untouched;
-        }
-        self.set_damage(new_damage);
-        DamageResult::Damaged
+        self.damage_item_with(amount, false, |_, _| {})
     }
 
     #[must_use]

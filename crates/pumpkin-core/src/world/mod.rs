@@ -4074,7 +4074,14 @@ impl World {
                 java_client.send_packet_now(data).await;
             }
             let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
-            let add_packet = CRecipeBookAdd::new(true, &dynamic_recipes);
+            let known = player.known_recipes();
+            let highlights = player.recipe_book_highlights();
+            let add_packet = CRecipeBookAdd::for_keys_with_highlights(
+                true,
+                &dynamic_recipes,
+                &known,
+                &highlights,
+            );
             if let Ok(data) = java_client.serialize_packet(&add_packet) {
                 java_client.send_packet_now(data).await;
             }
@@ -6582,8 +6589,11 @@ impl World {
             .or_else(|| cause.map(|player| player.inventory().held_item()));
         let drops = !flags.contains(BlockFlags::SKIP_DROPS);
         let release = infested && drops && !cause.is_some_and(|player| player.is_creative());
-        let params =
-            self.break_loot_params(position, state, tool.clone(), breaker, cause.is_some());
+        let block_entity = self.get_block_entity(position);
+        let params = loot::LootContextParameters {
+            block_entity: block_entity.as_deref(),
+            ..self.break_loot_params(position, state, tool.clone(), breaker, cause.is_some())
+        };
         let player = cause.filter(|player| !player.is_creative());
         let evacuating_player = player.filter(|_| {
             tool.as_ref()

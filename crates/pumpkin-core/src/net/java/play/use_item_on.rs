@@ -2,7 +2,6 @@
 use super::*;
 use crate::block::BlockPlaceContext;
 use crate::item::registry::{should_defer_use_on_stat, should_try_block_placement};
-use pumpkin_data::block_properties::BlockProperties;
 use pumpkin_inventory::Inventory;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::java::client::play::CSetPlayerInventory;
@@ -154,7 +153,7 @@ impl JavaClient {
 
         // Code based on the java class ServerPlayerInteractionManager
         if !(sneaking && (!held_item_empty || !off_hand_item_empty)) {
-            let result = Self::call_use_item_on(
+            let (result, used_item) = Self::call_use_item_on(
                 player,
                 &position,
                 &cursor_pos,
@@ -168,10 +167,16 @@ impl JavaClient {
             if result.consumes_action() {
                 // a block event may have moved the player; advancement reads the result
                 if Arc::ptr_eq(&player.world(), &world) {
-                    let block = world.get_block(&position);
-                    trigger_item_used_on_block_advancement(
-                        player, &world, &position, block, &before,
-                    );
+                    if used_item {
+                        player.trigger_block_location(
+                            "minecraft:item_used_on_block",
+                            position,
+                            &before,
+                        );
+                    } else {
+                        player.trigger_block_use("minecraft:default_block_use", position, None);
+                    }
+                    player.trigger_block_use("minecraft:any_block_use", position, Some(&before));
                 }
                 sync_used_hand_item(player, hand, slot_index, &before, &item);
 
@@ -229,12 +234,12 @@ impl JavaClient {
         }
 
         // placement events may also have moved the player
-        if Arc::ptr_eq(&player.world(), &world)
-            && (item_result.consumes_action() || !item.are_equal(&before))
-        {
-            // fresh block: advancement reads the result
-            let block = world.get_block(&position);
-            trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
+        let consumed = item_result.consumes_action() || should_try_decrement;
+        if Arc::ptr_eq(&player.world(), &world) && consumed {
+            if should_try_decrement {
+                player.trigger_block_location("minecraft:item_used_on_block", position, &before);
+            }
+            player.trigger_block_use("minecraft:any_block_use", position, Some(&before));
         }
 
         if matches!(item_result, BlockActionResult::SuccessServer) {
@@ -257,7 +262,7 @@ impl JavaClient {
         world: &Arc<World>,
         block: &Block,
         server: &Arc<Server>,
-    ) -> BlockActionResult {
+    ) -> (BlockActionResult, bool) {
         let result = server.block_registry.use_with_item(
             block,
             player,
@@ -273,7 +278,7 @@ impl JavaClient {
         );
 
         if result.consumes_action() {
-            return result;
+            return (result, true);
         }
 
         if matches!(result, BlockActionResult::PassToDefaultBlockAction)
@@ -281,7 +286,7 @@ impl JavaClient {
         {
             // use_with_item may have moved the player; skip default action in the old world
             if !Arc::ptr_eq(&player.world(), world) {
-                return BlockActionResult::Pass;
+                return (BlockActionResult::Pass, false);
             }
             let result = server.block_registry.on_use(
                 block,
@@ -296,11 +301,11 @@ impl JavaClient {
             );
 
             if result.consumes_action() {
-                return result;
+                return (result, false);
             }
         }
 
-        BlockActionResult::Pass
+        (BlockActionResult::Pass, false)
     }
 
     fn run_is_block_place(
@@ -369,36 +374,6 @@ fn resend_hand_slot(player: &Player, hand: Hand) {
         (slot_index as i32).into(),
         &ItemStackSerializer::from(inventory.get_stack(slot_index)),
     ));
-}
-
-fn trigger_item_used_on_block_advancement(
-    player: &Player,
-    world: &World,
-    position: &BlockPos,
-    block: &Block,
-    used_item: &ItemStack,
-) {
-    let state = pumpkin_data::block_properties::CopperBulbLikeProperties::handles_block_id(
-        block.id,
-    )
-    .then(|| {
-        let props = pumpkin_data::block_properties::CopperBulbLikeProperties::from_state_id(
-            world.get_block_state(position).id,
-        );
-        ("lit".to_string(), props.r#lit.to_string())
-    });
-    let is_smokey = crate::block::blocks::campfire::CampfireBlock::is_smokey_pos(world, position);
-    let biome = Some(world.get_biome(position).registry_id.to_string());
-
-    player.trigger_advancement(
-        crate::entity::player::advancement::trigger::AdvancementTrigger::ItemUsedOnBlock {
-            block_id: format!("minecraft:{}", block.name),
-            item_id: used_item.item.registry_key.to_string(),
-            state,
-            smokey: Some(is_smokey),
-            biome,
-        },
-    );
 }
 
 fn sync_used_hand_item(
@@ -628,10 +603,8 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .progress
                 .map
-                .get(pumpkin_data::advancement::Advancement::ADVENTURE_SALVAGE_SHERD)
-                .is_some_and(|progress| progress
-                    .get_completed_criteria()
-                    .any(|key| &*key == "desert_pyramid"))
+                .get(&pumpkin_data::advancement::Advancement::ADVENTURE_SALVAGE_SHERD.id)
+                .is_some_and(|progress| progress.is_criterion_done("desert_pyramid"))
         );
         let entity = world.get_block_entity(&pos).ok_or("missing brushable")?;
         let update = entity.chunk_data_nbt().ok_or("missing update")?;

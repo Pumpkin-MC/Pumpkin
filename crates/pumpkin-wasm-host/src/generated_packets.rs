@@ -537,13 +537,6 @@ pub fn serialize_java_packet(packet: &ClientboundPacket) -> Option<Bytes> {
             };
             pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
-        ClientboundPacket::CRecipeBookAdd(data) => {
-            let p = pumpkin_protocol::java::client::play::CRecipeBookAdd {
-                replace: data.replace.try_into().ok()?,
-                dynamic_recipes: &[],
-            };
-            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
-        }
         ClientboundPacket::CRecipeBookRemove(data) => {
             let vec_recipes: Vec<VarInt> = data.recipes.iter().map(|v| VarInt(*v)).collect();
             let p = pumpkin_protocol::java::client::play::CRecipeBookRemove {
@@ -843,6 +836,10 @@ pub fn serialize_java_packet(packet: &ClientboundPacket) -> Option<Bytes> {
             let p = pumpkin_protocol::java::client::status::CStatusResponse {
                 json_response: data.json_response.clone(),
             };
+            pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
+        }
+        ClientboundPacket::CRecipeBookAdd(data) => {
+            let p = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(data.replace, &[]);
             pumpkin_core::net::java::JavaClient::encode_packet(&p).ok()
         }
         _ => None,

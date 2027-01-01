@@ -64,7 +64,7 @@ pub enum OwnedArg {
     Effect(&'static pumpkin_data::effect::StatusEffect),
     Enchantment(&'static pumpkin_data::Enchantment),
     EntityAnchor(EntityAnchor),
-    Advancement(&'static pumpkin_data::Advancement),
+    Advancement(std::sync::Arc<pumpkin_data::advancement_definition::AdvancementDefinition>),
 }
 
 #[must_use]

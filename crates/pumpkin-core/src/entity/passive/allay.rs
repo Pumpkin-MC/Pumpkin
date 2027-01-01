@@ -33,7 +33,7 @@ use crate::entity::{
     item::ItemEntity,
     living::prevents_equipment_drop,
     mob::{Mob, MobEntity},
-    player::{Player, advancement::trigger::AdvancementTrigger},
+    player::Player,
 };
 
 use crate::world::game_event::GameEventListener;
@@ -234,13 +234,11 @@ impl AllayEntity {
             f64::from(0.2f32),
         );
         if let Some(player) = liked_player {
-            player.trigger_advancement(AdvancementTrigger::AllayDropItemOnBlock {
-                block_id: format!(
-                    "minecraft:{}",
-                    world.get_block(&BlockPos::floored_v(target).down()).name
-                ),
-                item_id: format!("minecraft:{}", stack.item.registry_key),
-            });
+            player.trigger_block_location(
+                "minecraft:allay_drop_item_on_block",
+                BlockPos::floored_v(target).down(),
+                &stack,
+            );
         }
         let mut rng = self.get_random();
         if world.get_world_age() % 7 == 0 && rng.random::<f64>() < 0.9 {
@@ -510,9 +508,13 @@ impl Mob for AllayEntity {
                 stored.get_max_stack_size() - stored.item_count
             })
         };
-        self.mob_entity
-            .living_entity
-            .pick_up_from(item, count, |ground| self.add_item(ground));
+        let living = &self.mob_entity.living_entity;
+        living.pick_up_from(
+            item,
+            count,
+            |ground| self.add_item(ground),
+            |(), original| living.on_item_pickup(item, original),
+        );
     }
 
     fn post_tick(&self) {

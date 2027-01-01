@@ -955,7 +955,7 @@ fn time_check_and_predicate_reference_evaluation() {
     let table_time = parse_loot_table(time_json).unwrap();
 
     let day_params = LootContextParameters {
-        world_time: 12000,
+        world_time: Some(12000),
         ..Default::default()
     };
     assert_eq!(
@@ -964,10 +964,26 @@ fn time_check_and_predicate_reference_evaluation() {
     );
 
     let night_params = LootContextParameters {
-        world_time: 20000,
+        world_time: Some(20000),
         ..Default::default()
     };
     assert!(generate_dynamic_loot_with_context(&table_time, 0, &night_params).is_empty());
+
+    let midnight_json = r#"{"pools":[{"entries":[{"type":"minecraft:item","name":"minecraft:diamond","conditions":[{"condition":"minecraft:time_check","value":0}]}]}]}"#;
+    let table_midnight = parse_loot_table(midnight_json).unwrap();
+    let midnight_params = LootContextParameters {
+        world_time: Some(0),
+        ..Default::default()
+    };
+    assert_eq!(
+        generate_dynamic_loot_with_context(&table_midnight, 0, &midnight_params).len(),
+        1
+    );
+    assert!(
+        generate_dynamic_loot_with_context(&table_midnight, 0, &LootContextParameters::default())
+            .is_empty(),
+        "missing world time must not be treated as midnight"
+    );
 
     let shears = ItemStack::new(1, &Item::SHEARS);
     let params_shears = LootContextParameters {
@@ -1005,6 +1021,26 @@ fn loot_fill_skips_occupied_slots() {
         .filter(|stack| stack.item.id == Item::STONE.id)
         .count();
     assert_eq!(placed, 1);
+}
+
+#[test]
+fn unavailable_chest_loot_keeps_pending_work() {
+    let pending = std::sync::Mutex::new(Some("test:temporarily_hidden".to_owned()));
+    let items = std::sync::RwLock::new([ItemStack::EMPTY.clone()]);
+    assert!(unpack_loot_into_slots(&pending, 0, &items, |_, _| None).is_none());
+    assert_eq!(
+        pending.lock().unwrap().as_deref(),
+        Some("test:temporarily_hidden")
+    );
+    assert!(
+        unpack_loot_into_slots(&pending, 0, &items, |_, _| vec![ItemStack::new(
+            1,
+            &Item::DIAMOND
+        )])
+        .is_some()
+    );
+    assert!(pending.lock().unwrap().is_none());
+    assert_eq!(items.read().unwrap()[0].item.id, Item::DIAMOND.id);
 }
 
 #[test]
@@ -1187,4 +1223,66 @@ fn loot_modifiers_apply_potion_damage_name_bottle_instrument_and_enchantments() 
             .iter()
             .any(|(k, v)| k.as_ref() == "honey_level" && v.as_ref() == "0")
     );
+}
+
+#[test]
+fn unsupported_loot_modifiers_are_rejected() {
+    assert!(
+        parse_loot_table(
+            r#"{"pools":[{"entries":[{"type":"minecraft:item","name":"minecraft:diamond","modifier":{"type":"minecraft:unsupported_modifier"}}]}]}"#
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn loot_resolvers_keep_owned_conditions_and_snapshots_keep_references() {
+    use pumpkin_util::loot_table::parser::{
+        parse_loot_table_with_predicates, parse_loot_table_with_references,
+    };
+    for condition in [
+        r#""test:enabled""#,
+        r#"{"type":"reference","name":"test:enabled"}"#,
+    ] {
+        let json = format!(
+            r#"{{"pools":[{{"rolls":1,"condition":{condition},"entries":[{{"type":"item","name":"diamond"}}]}}]}}"#
+        );
+        let table = parse_loot_table_with_predicates(&json, &|_| {
+            Some(serde_json::json!({"type":"random_chance","chance":1}))
+        })
+        .unwrap();
+        assert_eq!(generate_dynamic_loot(&table, 0).len(), 1);
+        let table = parse_loot_table_with_references(&json).unwrap();
+        let predicates = std::collections::HashMap::from([(
+            "test:enabled".to_owned(),
+            pumpkin_data::advancement_condition::ContextPredicate::Constant(true),
+        )]);
+        assert_eq!(
+            generate_dynamic_loot_with_context(
+                &table,
+                0,
+                &LootContextParameters {
+                    predicates: Some(&predicates),
+                    ..Default::default()
+                }
+            )
+            .len(),
+            1
+        );
+    }
+}
+
+#[test]
+fn loot_component_and_discard_modifiers_are_applied() {
+    use pumpkin_data::data_component_impl::CustomModelDataImpl;
+    let json = r#"{"pools":[{"rolls":1,"entries":[{"type":"item","name":"diamond","modifier":{"type":"set_components","components":{"minecraft:custom_model_data":{"floats":[1.5],"colors":[1]}}}}]}]}"#;
+    let table = parse_loot_table(json).unwrap();
+    let drops = generate_dynamic_loot(&table, 0);
+    let custom = drops[0]
+        .get_data_component::<CustomModelDataImpl>()
+        .unwrap();
+    assert_eq!(custom.floats, [1.5]);
+    assert_eq!(custom.colors, [1]);
+    let table = parse_loot_table(r#"{"pools":[{"rolls":1,"entries":[{"type":"item","name":"diamond","modifier":{"type":"discard"}}]}]}"#).unwrap();
+    assert!(generate_dynamic_loot(&table, 0).is_empty());
 }

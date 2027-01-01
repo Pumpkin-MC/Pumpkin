@@ -664,6 +664,12 @@ impl BlockRegistry {
                 entity,
             });
         }
+        if !state.is_air()
+            && let Some(player) = entity.get_player()
+            && Arc::ptr_eq(&player.world(), world)
+        {
+            player.trigger_block_contact("minecraft:enter_block", state.id);
+        }
     }
 
     pub fn on_entity_step(
@@ -706,6 +712,16 @@ impl BlockRegistry {
                 projectile,
                 hit_pos,
             });
+        }
+    }
+
+    pub(crate) fn on_projectile_hit_face(
+        &self,
+        args: OnProjectileHitArgs<'_>,
+        face: BlockDirection,
+    ) {
+        if let Some(behaviour) = self.get_pumpkin_block(args.block.id) {
+            behaviour.on_projectile_hit_face(args, face);
         }
     }
 

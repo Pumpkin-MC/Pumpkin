@@ -5,6 +5,7 @@ pub use serde_json::Value as LootPredicateValue;
 /// Conditions required for an entry or pool to be eligible for loot generation.
 #[derive(Clone, Copy, Debug, Default)]
 pub enum LootCondition {
+    Context(&'static std::sync::LazyLock<serde_json::Value>),
     #[default]
     None,
     Never,
@@ -79,6 +80,9 @@ pub enum LootEntityTarget {
     This,
     Attacker,
     DirectAttacker,
+    AttackingPlayer,
+    TargetEntity,
+    InteractingEntity,
 }
 
 /// Bonus count formulas when tools have fortune or looting enchantments.
@@ -104,6 +108,12 @@ pub struct LootStewEffect {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LootFunctionKind {
+    Discard,
+    CopyComponents {
+        include: Option<Cow<'static, [Cow<'static, str>]>>,
+        exclude: Cow<'static, [Cow<'static, str>]>,
+    },
+    SetComponents(Cow<'static, str>),
     SetCount {
         count: LootNumberProvider,
         add: bool,
@@ -121,7 +131,7 @@ pub enum LootFunctionKind {
     FurnaceSmelt,
     SetStewEffect(Cow<'static, [LootStewEffect]>),
     ExplorationMap {
-        destination: Cow<'static, str>,
+        destination: Cow<'static, [Cow<'static, str>]>,
         decoration: Cow<'static, str>,
         zoom: i8,
         search_radius: i32,
@@ -134,7 +144,7 @@ pub enum LootFunctionKind {
         add: bool,
     },
     SetOminousBottleAmplifier(LootNumberProvider),
-    SetInstrument(Cow<'static, str>),
+    SetInstrument(Cow<'static, [Cow<'static, str>]>),
     SetName {
         name: Cow<'static, str>,
         is_translate: bool,
@@ -170,7 +180,14 @@ pub enum LootEntryKind {
     Item(&'static str),
     Dynamic(&'static str),
     Empty,
-    Tag { name: &'static str, expand: bool },
+    Tag {
+        name: &'static str,
+        expand: bool,
+    },
+    Items {
+        names: &'static [Cow<'static, str>],
+        expand: bool,
+    },
     Alternatives(&'static [LootEntry]),
     Group(&'static [LootEntry]),
     Sequence(&'static [LootEntry]),
@@ -209,6 +226,7 @@ pub type ChestLootTable = LootTable;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum DynamicLootCondition {
+    Context(serde_json::Value),
     #[default]
     None,
     Never,
@@ -281,6 +299,7 @@ pub enum DynamicLootCondition {
 impl From<LootCondition> for DynamicLootCondition {
     fn from(condition: LootCondition) -> Self {
         match condition {
+            LootCondition::Context(value) => Self::Context((**value).clone()),
             LootCondition::None => Self::None,
             LootCondition::Never => Self::Never,
             LootCondition::SilkTouch => Self::SilkTouch,
@@ -396,7 +415,14 @@ pub enum DynamicLootEntryKind {
     Item(String),
     Dynamic(String),
     Empty,
-    Tag { name: String, expand: bool },
+    Tag {
+        name: String,
+        expand: bool,
+    },
+    Items {
+        names: Vec<Cow<'static, str>>,
+        expand: bool,
+    },
     Alternatives(Vec<DynamicLootEntry>),
     Group(Vec<DynamicLootEntry>),
     Sequence(Vec<DynamicLootEntry>),
@@ -423,6 +449,10 @@ impl From<LootEntry> for DynamicLootEntry {
                 LootEntryKind::Empty => DynamicLootEntryKind::Empty,
                 LootEntryKind::Tag { name, expand } => DynamicLootEntryKind::Tag {
                     name: name.into(),
+                    expand,
+                },
+                LootEntryKind::Items { names, expand } => DynamicLootEntryKind::Items {
+                    names: names.to_vec(),
                     expand,
                 },
                 LootEntryKind::Alternatives(entries) => {

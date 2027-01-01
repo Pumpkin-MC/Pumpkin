@@ -321,11 +321,22 @@ fn on_hit(projectile: &dyn EntityBase, hit: ProjectileHit, server: &Server) {
             }
             (*hit_pos, None)
         }
-        ProjectileHit::Block { pos, hit_pos, .. } => {
+        ProjectileHit::Block {
+            pos, face, hit_pos, ..
+        } => {
             let (block, state) = world.get_block_and_state(pos);
-            world
-                .block_registry
-                .on_projectile_hit(block, &world, projectile, pos, state, hit_pos, server);
+            world.block_registry.on_projectile_hit_face(
+                crate::block::OnProjectileHitArgs {
+                    block,
+                    world: &world,
+                    projectile,
+                    position: pos,
+                    state,
+                    hit_pos,
+                    server,
+                },
+                *face,
+            );
             (pos.to_centered_f64(), Some(*pos))
         }
     };
@@ -674,7 +685,7 @@ fn entities_in(world: &World, search_box: &BoundingBox) -> Vec<Arc<dyn EntityBas
 }
 
 /// The entity in `search_box` the segment enters first, its box grown by the supplied margin.
-fn nearest_entity_hit(
+pub(crate) fn nearest_entity_hit(
     projectile: &Entity,
     world: &World,
     search_box: &BoundingBox,

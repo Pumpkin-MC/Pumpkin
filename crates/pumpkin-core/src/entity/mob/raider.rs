@@ -360,9 +360,15 @@ pub fn try_pick_up_raid_banner(raider: &dyn Raider, item: &ItemEntity) -> bool {
         return false;
     }
 
-    let Some(taken) = living.pick_up_from(item, stack.item_count, |ground| {
-        std::mem::replace(ground, ItemStack::EMPTY.clone())
-    }) else {
+    let Some(taken) = living.pick_up_from(
+        item,
+        stack.item_count,
+        |ground| std::mem::replace(ground, ItemStack::EMPTY.clone()),
+        |taken, original| {
+            living.on_item_pickup(item, original);
+            taken
+        },
+    ) else {
         return true;
     };
 

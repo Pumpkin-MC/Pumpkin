@@ -148,7 +148,7 @@ pub async fn run(options: GameTestOptions) -> Result<(), String> {
             updated.data_packs.enabled.extend(packs.iter().cloned());
             Arc::new(updated)
         });
-        server.reload_datapacks(&server);
+        server.reload_datapacks(&server)?;
     }
 
     let result = run_tests(&server, &options).await;

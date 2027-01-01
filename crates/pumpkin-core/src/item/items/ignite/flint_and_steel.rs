@@ -80,9 +80,7 @@ impl ItemBehaviour for FlintAndSteelItem {
         if pos != location {
             play_sound(pos);
         }
-        if player.gamemode.load() != pumpkin_util::GameMode::Creative {
-            let _ = item.damage_item(1);
-        }
+        let _ = player.damage_item_stack(item, 1);
         BlockActionResult::Success
     }
 

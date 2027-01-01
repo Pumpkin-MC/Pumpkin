@@ -249,11 +249,16 @@ impl Mob for DolphinEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .item_count;
         // The count the pickup event approved. an item merged in meanwhile stays on the ground.
-        let Some(taken) = living.pick_up_from(item, count, |ground| ground.split(count)) else {
-            return;
-        };
-        self.mob_entity
-            .set_item_slot_and_drop_when_killed(&EquipmentSlot::MAIN_HAND, taken);
+        living.pick_up_from(
+            item,
+            count,
+            |ground| ground.split(count),
+            |taken, original| {
+                living.on_item_pickup(item, original);
+                self.mob_entity
+                    .set_item_slot_and_drop_when_killed(&EquipmentSlot::MAIN_HAND, taken);
+            },
+        );
     }
 
     fn on_attack(&self, _target: &dyn EntityBase) {

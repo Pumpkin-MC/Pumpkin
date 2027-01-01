@@ -76,6 +76,7 @@ impl CommandExecutor for StartExecutor {
         };
         if triggered {
             player.increment_custom_stat(pumpkin_data::statistic::CustomStatistic::RaidTrigger, 1);
+            player.trigger_voluntary_exile();
         }
         if is_already_started {
             context

@@ -9,7 +9,6 @@ use rand::RngExt;
 
 use crate::block::{BlockBehaviour, OnEntityCollisionArgs, OnLandedUponArgs, PathComputationType};
 use crate::entity::EntityBase;
-use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::vehicle::boat::BoatEntity;
 use crate::entity::vehicle::minecart::is_minecart;
 
@@ -71,13 +70,11 @@ impl HoneyBlock {
     }
 
     /// Vanilla `maybeDoSlideAchievement`.
-    fn maybe_do_slide_achievement(entity: &dyn EntityBase) {
+    fn maybe_do_slide_achievement(entity: &dyn EntityBase, state: pumpkin_data::BlockStateId) {
         if let Some(player) = entity.get_player()
             && player.world().get_world_age() % SLIDE_ADVANCEMENT_CHECK_INTERVAL == 0
         {
-            player.trigger_advancement(AdvancementTrigger::SlideDownBlock {
-                block_id: "minecraft:honey_block".to_string(),
-            });
+            player.trigger_block_contact("minecraft:slide_down_block", state);
         }
     }
 
@@ -156,7 +153,7 @@ impl BlockBehaviour for HoneyBlock {
 
     fn on_entity_collision(&self, args: OnEntityCollisionArgs<'_>) {
         if Self::is_sliding_down(args.position, args.entity) {
-            Self::maybe_do_slide_achievement(args.entity);
+            Self::maybe_do_slide_achievement(args.entity, args.state.id);
             Self::do_slide_movement(args.entity);
             Self::maybe_do_slide_effects(args.entity);
         }

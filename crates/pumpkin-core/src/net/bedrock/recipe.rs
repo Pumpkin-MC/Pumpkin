@@ -537,6 +537,7 @@ mod tests {
                 result: OwnedRecipeResult {
                     item_id: output.to_owned(),
                     count: 1,
+                    operation: None,
                 },
             })
         };
@@ -566,6 +567,7 @@ mod tests {
                 result: OwnedRecipeResult {
                     item_id: "minecraft:bricks".to_owned(),
                     count,
+                    operation: None,
                 },
             })
         };
@@ -573,6 +575,7 @@ mod tests {
         manager.set_recipes(vec![recipe(1), recipe(4)]);
         let sent = stonecutter_recipes(&crafting_data(&manager));
         let available = [1, 4].map(|count| StonecutterRecipeChoice {
+            recipe_id: format!("test:bricks_{count}"),
             result_id: "minecraft:bricks".to_owned(),
             count,
             components: &[],

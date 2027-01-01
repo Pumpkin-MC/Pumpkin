@@ -198,6 +198,9 @@ pub async fn io_read_work(
 
             let result = match data {
                 Loaded(chunk) => {
+                    if chunk.status == ChunkStatus::Full {
+                        level.prepare_saved_structure_pieces(&chunk).await;
+                    }
                     let pos = ChunkPos::new(chunk.x, chunk.z);
                     let level = level.clone();
                     let generator =

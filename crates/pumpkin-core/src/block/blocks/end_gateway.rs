@@ -9,13 +9,13 @@ pub struct EndGatewayBlock;
 impl BlockBehaviour for EndGatewayBlock {
     fn on_entity_collision(&self, args: OnEntityCollisionArgs<'_>) {
         if let Some(player) = args.entity.get_player() {
-            player.on_inside_end_portal(args.block);
+            player.on_inside_end_portal(args.state.id);
         } else if args.entity.get_entity().entity_type
             == &pumpkin_data::entity::EntityType::ENDER_PEARL
             && let Some(owner) = args.entity.get_owner_entity()
             && let Some(player) = owner.get_player()
         {
-            player.on_inside_end_portal(args.block);
+            player.on_inside_end_portal(args.state.id);
         }
         let Some(block_entity) = args.world.get_block_entity(args.position) else {
             return;

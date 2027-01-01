@@ -207,7 +207,7 @@ impl World {
                             let distance = listener
                                 .listener_position()
                                 .squared_distance_to_vec(&position);
-                            by_distance.push((distance, entity));
+                            by_distance.push((distance, entity.clone()));
                         } else {
                             listener.handle_game_event(self, event, context, position);
                         }
@@ -243,7 +243,7 @@ impl World {
                 listener.handle_game_event(self, event, context, position);
             });
         }
-        by_distance.sort_by(|a, b| a.0.total_cmp(&b.0));
+        by_distance.sort_by(|(left, _), (right, _)| left.total_cmp(right));
         for (_, entity) in by_distance {
             if let Some(listener) = entity.game_event_listener() {
                 listener.handle_game_event(self, event, context, position);

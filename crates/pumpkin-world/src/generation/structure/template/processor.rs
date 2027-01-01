@@ -676,12 +676,16 @@ enum RawProcessor {
     Rule { rules: Vec<RawRule> },
     #[serde(rename = "minecraft:block_rot", alias = "block_rot")]
     BlockRot {
+        #[serde(deserialize_with = "pumpkin_util::json::deserialize_float")]
         integrity: f32,
         #[serde(default)]
         rottable_blocks: Option<RawRottableBlocks>,
     },
     #[serde(rename = "minecraft:block_age", alias = "block_age")]
-    BlockAge { mossiness: f32 },
+    BlockAge {
+        #[serde(deserialize_with = "pumpkin_util::json::deserialize_float")]
+        mossiness: f32,
+    },
     #[serde(rename = "minecraft:block_ignore", alias = "block_ignore")]
     BlockIgnore { blocks: Vec<RawBlockStateOrName> },
     #[serde(rename = "minecraft:gravity", alias = "gravity")]
@@ -793,7 +797,11 @@ enum RawRuleTest {
         block_state: Option<RawOutputState>,
     },
     #[serde(rename = "minecraft:random_block_match", alias = "random_block_match")]
-    RandomBlockMatch { block: String, probability: f32 },
+    RandomBlockMatch {
+        block: String,
+        #[serde(deserialize_with = "pumpkin_util::json::deserialize_float")]
+        probability: f32,
+    },
     #[serde(
         rename = "minecraft:random_blockstate_match",
         alias = "random_blockstate_match"
@@ -803,6 +811,7 @@ enum RawRuleTest {
         block: Option<String>,
         #[serde(default)]
         block_state: Option<RawOutputState>,
+        #[serde(deserialize_with = "pumpkin_util::json::deserialize_float")]
         probability: f32,
     },
     #[serde(rename = "minecraft:tag_match", alias = "tag_match")]
@@ -821,8 +830,10 @@ enum RawPosRuleTest {
         #[serde(default)]
         max_dist: i32,
         #[serde(default)]
+        #[serde(deserialize_with = "pumpkin_util::json::deserialize_float")]
         min_chance: f32,
         #[serde(default)]
+        #[serde(deserialize_with = "pumpkin_util::json::deserialize_float")]
         max_chance: f32,
     },
     #[serde(
@@ -837,8 +848,10 @@ enum RawPosRuleTest {
         #[serde(default)]
         max_dist: i32,
         #[serde(default)]
+        #[serde(deserialize_with = "pumpkin_util::json::deserialize_float")]
         min_chance: f32,
         #[serde(default)]
+        #[serde(deserialize_with = "pumpkin_util::json::deserialize_float")]
         max_chance: f32,
     },
 }

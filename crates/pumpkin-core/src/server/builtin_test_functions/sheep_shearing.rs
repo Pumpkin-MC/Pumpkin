@@ -114,7 +114,9 @@ pub(super) async fn test_shearing_tool_loot_and_item_events(
     )
     .ok_or_else(|| GameTestError::World("Invalid shearing loot fixture".to_string()))?;
     let previous = match server.datapack_manager.get_loot_table(SHEARING_LOOT_TABLE) {
-        Some(LootTableHandle::Dynamic(table)) => Some(table),
+        Some(LootTableHandle::Dynamic(table) | LootTableHandle::Snapshot { table, .. }) => {
+            Some(table)
+        }
         _ => None,
     };
     server

@@ -242,13 +242,7 @@ impl BlockEntity for BeehiveBlockEntity {
             world.update_neighbour_for_output_signal(&self.position, Block::from_state_id(state));
             BeehiveBlock::anger_nearby_bees(world, &self.position);
         }
-        player.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::BeeNestDestroyed {
-                block_id: format!("minecraft:{}", Block::from_state_id(state).name),
-                tool: tool.clone(),
-                num_bees_inside: self.occupant_count() as i32,
-            },
-        );
+        player.trigger_destroyed_bee_nest(state, tool, self.occupant_count());
     }
 }
 
