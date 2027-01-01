@@ -363,7 +363,7 @@ impl EntityBase for AreaEffectCloudEntity {
                 .unwrap_or(1.0),
         );
         let mut stack = ItemStack::new(
-            0,
+            1,
             if dragon.is_some() {
                 &Item::DRAGON_BREATH
             } else {
@@ -637,5 +637,72 @@ impl EntityBase for AreaEffectCloudEntity {
 
     fn cast_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AreaEffectCloudEntity, EntityBase};
+    use crate::entity::{Entity, ai::test_support};
+    use pumpkin_data::{
+        data_component_impl::{DataComponentImpl, PotionContentsImpl, StatusEffectInstance},
+        effect::StatusEffect,
+        entity::EntityType,
+    };
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_util::math::vector3::Vector3;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn nbt_round_trip_preserves_potion_contents_and_effects() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let entity = AreaEffectCloudEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::AREA_EFFECT_CLOUD,
+        ));
+        let cloud = entity
+            .cast_any()
+            .downcast_ref::<AreaEffectCloudEntity>()
+            .ok_or("area effect cloud entity has wrong type")?;
+
+        let mut nbt = NbtCompound::new();
+        nbt.put(
+            "potion_contents",
+            PotionContentsImpl {
+                potion_id: None,
+                custom_color: Some(0x123456),
+                custom_effects: vec![StatusEffectInstance {
+                    effect_id: "minecraft:speed".into(),
+                    duration: 120,
+                    amplifier: 2,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                }],
+                custom_name: None,
+            }
+            .write_data(),
+        );
+
+        cloud.read_custom_nbt(&nbt);
+
+        assert_eq!(
+            *cloud
+                .effects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            vec![(&StatusEffect::SPEED, 120, 2, false, true, true)]
+        );
+        let mut saved = NbtCompound::new();
+        cloud.write_custom_nbt(&mut saved);
+        let contents = saved
+            .get_compound("potion_contents")
+            .ok_or("missing potion_contents")?;
+        assert_eq!(contents.get_int("custom_color"), Some(0x123456));
+        world.level.shutdown().await;
+        Ok(())
     }
 }
