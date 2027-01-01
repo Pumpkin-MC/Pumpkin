@@ -2013,6 +2013,8 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         sender.reset();
+        // Under the lock, or a spawn could end the next hold on the limit of this one.
+        self.bedrock_teleport_held_since.store(None);
         // A Bedrock spawn of the old world may have marked the player loaded meanwhile
         self.set_client_loaded(false);
         self.watched_section.set_index(&new_world.entity_index);

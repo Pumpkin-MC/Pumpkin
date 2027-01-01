@@ -715,6 +715,36 @@ async fn bedrock_teleport_to_the_same_dimension_follows_its_arrival_chunks()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_world_change_does_not_spawn_on_the_limit_of_an_older_hold()
+-> Result<(), Box<dyn std::error::Error>> {
+    use pumpkin_data::dimension::Dimension;
+    use std::sync::atomic::Ordering;
+
+    let server = TestServer::new();
+    let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (arena, other) = {
+        let _runtime = server.runtime.enter();
+        (
+            server.try_create_world_with_seed("arena".into(), Dimension::OVERWORLD, None)?,
+            server.try_create_world_with_seed("other".into(), Dimension::OVERWORLD, None)?,
+        )
+    };
+    let (_client, player) = bedrock_traveller(&server, &source).await?;
+    player
+        .teleport_world(arena.clone(), BlockPos::new(2, 64, 2).to_f64(), None, None)
+        .await;
+    assert!(player.bedrock_teleport_held_since.load().is_some());
+    let long_ago = player.tick_counter.load(Ordering::Relaxed) - 1000;
+    player.bedrock_teleport_held_since.store(Some(long_ago));
+
+    // A tick can land here, before the next transfer starts its own hold.
+    player.change_world_chunks(&arena.level, &other);
+    player.tick(&server);
+    assert!(!player.bedrock_spawned.load(Ordering::Relaxed));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_held_teleport_ignores_the_confirmation_of_an_older_one()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::entity::EntityBase;
