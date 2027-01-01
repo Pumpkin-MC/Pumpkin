@@ -22,7 +22,10 @@ use pumpkin_util::{
 use crate::block::entities::BlockEntity;
 use crate::server::server_test_manager::server_world;
 
-async fn rotated(test: &GameTestContext, state_id: BlockStateId) -> GameTestResult<BlockStateId> {
+pub(super) async fn rotated(
+    test: &GameTestContext,
+    state_id: BlockStateId,
+) -> GameTestResult<BlockStateId> {
     test.world()
         .rotate_block_state(state_id, test.placement().rotation())
         .await

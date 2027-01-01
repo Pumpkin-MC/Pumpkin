@@ -948,8 +948,17 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:trial_spawner_loads_slime_data" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/trial_spawner_loads_slime_data.json"
         )),
+        "pumpkin:tripwire_broken_string_trips_hooks" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/tripwire_broken_string_trips_hooks.json"
+        )),
         "pumpkin:tripwire_entity_collision" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/tripwire_entity_collision.json"
+        )),
+        "pumpkin:tripwire_hook_removal_detaches_partner" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/tripwire_hook_removal_detaches_partner.json"
+        )),
+        "pumpkin:tripwire_shears_cut_does_not_trip_hooks" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/tripwire_shears_cut_does_not_trip_hooks.json"
         )),
         "pumpkin:vault_player_detection" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/vault_player_detection.json"
@@ -1356,7 +1365,10 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:trapdoor_placement_follows_the_click",
         "pumpkin:trapdoor_wooden_variants_redstone",
         "pumpkin:trial_spawner_loads_slime_data",
+        "pumpkin:tripwire_broken_string_trips_hooks",
         "pumpkin:tripwire_entity_collision",
+        "pumpkin:tripwire_hook_removal_detaches_partner",
+        "pumpkin:tripwire_shears_cut_does_not_trip_hooks",
         "pumpkin:vault_player_detection",
         "pumpkin:vault_unlock_and_eject",
         "pumpkin:villager_stays_when_player_is_far",
