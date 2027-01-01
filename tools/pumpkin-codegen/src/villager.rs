@@ -246,7 +246,11 @@ pub fn build() -> TokenStream {
                         let levels = modifier.get("levels")?;
                         let min = levels.get("min")?.as_f64()? as i32;
                         let max = levels.get("max")?.as_f64()? as i32;
-                        quote! { VillagerTradeModifier::EnchantWithLevels { min: #min, max: #max } }
+                        let include_additional_cost_component = modifier
+                            .get("include_additional_cost_component")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        quote! { VillagerTradeModifier::EnchantWithLevels { min: #min, max: #max, include_additional_cost_component: #include_additional_cost_component } }
                     }
                     "minecraft:exploration_map" => {
                         let destination = modifier.get("destination")?.as_str()?;
@@ -494,7 +498,11 @@ pub fn build() -> TokenStream {
         pub enum VillagerTradeModifier {
             None,
             EnchantRandomly,
-            EnchantWithLevels { min: i32, max: i32 },
+            EnchantWithLevels {
+                min: i32,
+                max: i32,
+                include_additional_cost_component: bool,
+            },
             ExplorationMap { destination: &'static str },
             RandomDyes,
             RandomPotion,
