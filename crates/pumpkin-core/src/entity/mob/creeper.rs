@@ -290,6 +290,15 @@ impl Mob for CreeperEntity {
         self.set_charged(true);
     }
 
+    fn has_audited_tick(&self) -> bool {
+        // Conservatively fall back whenever the creeper is priming, ignited, or has a short fuse
+        // that fall damage could push close to detonation or emit `GameEvent::PrimeFuse`.
+        !self.ignited.load(Ordering::Relaxed)
+            && self.fuse_speed.load(Ordering::Relaxed) <= 0
+            && self.current_fuse_time.load(Ordering::Relaxed) == 0
+            && self.fuse_time.load(Ordering::Relaxed) > 5
+    }
+
     fn has_global_tick_reach(&self) -> bool {
         // Explosions can trigger distant block updates, other explosions and death effects.
         self.current_fuse_time

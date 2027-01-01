@@ -2916,10 +2916,18 @@ impl World {
             special_spawns,
         } = ticks;
         let shared = matches!(precipitation, Precipitation::Shared);
-        let has_weather_callbacks = self.server.upgrade().is_some_and(|server| {
-            server.plugin_manager.has_loaded_plugins()
-                || !server.plugin_manager.handlers.load().is_empty()
-        });
+        let server_ref = self.server.upgrade();
+        let mut phase_guard = server_ref
+            .as_ref()
+            .map(|server| server.plugin_manager.read_handler_registry());
+        let has_weather_callbacks = server_ref
+            .as_ref()
+            .is_some_and(|server| tick::plugins_observe_world_tick(&server.plugin_manager));
+        if has_weather_callbacks {
+            // Drop the registration barrier so weather/spawning event handlers can register
+            // new handlers without deadlocking.
+            phase_guard = None;
+        }
         let read_weather = || {
             let weather = self
                 .weather
@@ -2942,6 +2950,7 @@ impl World {
                 }
             }
             Precipitation::Shared => {
+                let mut random = rng();
                 for &chunk in loaded.iter() {
                     let (chunk_raining, chunk_thundering) = if has_weather_callbacks {
                         read_weather()
@@ -2953,6 +2962,7 @@ impl World {
                         random_tick_speed,
                         chunk_raining,
                         chunk_thundering,
+                        &mut random,
                     );
                 }
             }
@@ -3004,8 +3014,26 @@ impl World {
             }
             // Each spawn changes the mob caps for later attempts, including those in other regions.
             spawning_chunks.shuffle(&mut rng());
+            let refresh_on_spawn = self.server.upgrade().is_some_and(|server| {
+                server
+                    .plugin_manager
+                    .has_handlers::<crate::plugin::entity::entity_mount::EntityMountEvent>()
+            });
+            let mut spawn_ctx = spawner::natural_spawner::SpawnPassContext::for_world(self, border);
+            spawn_ctx.refresh_on_spawn = refresh_on_spawn;
             for (pos, chunk) in &spawning_chunks {
-                spawn_for_chunk(self, *pos, chunk, &spawn_state, &spawn_list, is_thundering);
+                if refresh_on_spawn {
+                    spawn_ctx.refresh(self);
+                }
+                spawner::natural_spawner::spawn_for_chunk_with_context(
+                    self,
+                    *pos,
+                    chunk,
+                    &spawn_state,
+                    &spawn_list,
+                    is_thundering,
+                    &mut spawn_ctx,
+                );
             }
             spawning_chunks.clear();
             *self
@@ -3013,6 +3041,7 @@ impl World {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = spawning_chunks;
         }
+        drop(phase_guard);
 
         if let Some(spawners) = special_spawns {
             self.tick_special_spawners(spawners);

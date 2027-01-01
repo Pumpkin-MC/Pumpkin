@@ -1,6 +1,6 @@
 //! Block light seeding for the worldgen pass.
 
-use super::{BlockLightPropagator, PropagationEntry};
+use super::BlockLightPropagator;
 use crate::ProtoChunk;
 use crate::chunk::ChunkData;
 use crate::chunk::format::LightContainer;
@@ -44,11 +44,7 @@ impl BlockLightPropagator {
         }
         let level = emission.max(stored);
         if level > 1 {
-            self.queue.push_back(PropagationEntry {
-                pos: BlockPos(Vector3::new(col.x, y, col.z)),
-                level,
-                skip_direction: None,
-            });
+            self.push(BlockPos(Vector3::new(col.x, y, col.z)), level, None);
         }
     }
 

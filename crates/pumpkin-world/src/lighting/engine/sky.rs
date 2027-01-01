@@ -1,7 +1,7 @@
 //! Sky light for the worldgen pass: open sky above the surface, the descent below it, and
 //! the shadowed cells the flood starts from.
 
-use super::{PropagationEntry, SkyLightPropagator};
+use super::SkyLightPropagator;
 use crate::ProtoChunk;
 use crate::chunk::ChunkHeightmapType;
 use crate::chunk::format::LightContainer;
@@ -11,7 +11,6 @@ use crate::chunk_system::generation_cache::Cache;
 use crate::generation::height_limit::HeightLimitView;
 use crate::generation::proto_chunk::GenerationCache;
 use crate::lighting::occlusion;
-use crate::lighting::provider::light_in;
 use crate::lighting::{opacity_of, sky_descended};
 use pumpkin_data::{BlockDirection, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
@@ -83,6 +82,68 @@ fn exclusive_column_top(cache: &Cache, x: i32, z: i32) -> i32 {
     }
 }
 
+fn raise_sky_above(
+    sky: &mut [LightContainer],
+    local_x: usize,
+    local_z: usize,
+    from_rel_y: usize,
+    until_section: usize,
+) -> bool {
+    let top_sec = from_rel_y >> 4;
+    if top_sec >= sky.len() {
+        return false;
+    }
+    let fill_end = until_section.min(sky.len());
+    let mut changed = false;
+    for (offset, section) in sky[top_sec..fill_end].iter_mut().enumerate() {
+        let y_start = if offset == 0 { from_rel_y & 15 } else { 0 };
+        if section.uniform_level() == Some(15) {
+            continue;
+        }
+        for ly in y_start..16 {
+            if section.get(local_x, ly, local_z) < 15 {
+                section.set(local_x, ly, local_z, 15);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn raise_descend_sky_column(
+    sky: &mut [LightContainer],
+    local_x: usize,
+    local_z: usize,
+    bottom_y: i32,
+    top_y: i32,
+    mut state_at: impl FnMut(i32) -> BlockStateId,
+) -> bool {
+    let mut light = 15u8;
+    let mut above = BlockStateId::AIR;
+    let mut changed = false;
+    for y in (bottom_y..=top_y).rev() {
+        let state_id = state_at(y);
+        light = if occlusion::shape_occludes(above, state_id, BlockDirection::Down) {
+            0
+        } else {
+            sky_descended(light, opacity_of(state_id))
+        };
+        above = state_id;
+        if light == 0 {
+            break;
+        }
+        let rel = (y - bottom_y) as usize;
+        if let Some(section) = sky.get_mut(rel >> 4) {
+            let ly = (y & 15) as usize;
+            if light > section.get(local_x, ly, local_z) {
+                section.set(local_x, ly, local_z, light);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 fn descend_sky_column(
     sky: &mut [LightContainer],
     local_x: usize,
@@ -144,6 +205,12 @@ impl SkyLightPropagator {
         let sky_fill = SkyFill::from_surface(center_tops(), bottom_y, center.light.sky_light.len());
         sky_fill.mark(&mut center.light.sky_light);
 
+        let rim_fill = SkyFill::from_surface(
+            surface_heights.iter().copied(),
+            bottom_y,
+            center.light.sky_light.len(),
+        );
+
         Self::fill_and_descend(
             cache,
             (start_x, start_z),
@@ -151,6 +218,7 @@ impl SkyLightPropagator {
             &surface_heights,
             center_idx,
             sky_fill,
+            rim_fill,
         );
 
         self.seed_shadowed_columns(
@@ -161,7 +229,7 @@ impl SkyLightPropagator {
             center_idx,
         );
 
-        self.propagate(cache);
+        self.propagate_inner(cache, Some(center_idx));
     }
 
     /// Queues every lit cell a taller neighbouring column shadows.
@@ -200,11 +268,10 @@ impl SkyLightPropagator {
                     top_y
                 };
 
-                let max_check_y = top_y
-                    .max(north_top)
-                    .max(south_top)
-                    .max(west_top)
-                    .max(east_top);
+                let max_neighbor_top = north_top.max(south_top).max(west_top).max(east_top);
+                if max_neighbor_top <= bottom_y {
+                    continue;
+                }
 
                 // One chunk + one light guard for the column.
                 let rel_x = (x >> 4) - cache.x;
@@ -215,6 +282,8 @@ impl SkyLightPropagator {
                 let chunk_idx = (rel_x * cache.size + rel_z) as usize;
                 let local_x = (x & 15) as usize;
                 let local_z = (z & 15) as usize;
+                let is_monotonic_descent =
+                    chunk_idx == center_idx || cache.chunks[chunk_idx].is_unlit_proto();
 
                 let mut level_guard = match &cache.chunks[chunk_idx] {
                     Chunk::Proto(_) => None,
@@ -233,38 +302,49 @@ impl SkyLightPropagator {
                 // A roof at the ceiling puts the exclusive top above the column. That cell
                 // reads as 0 and would end the centre scan before the lit cells below it.
                 let column_top = bottom_y + (column.len() * 16) as i32 - 1;
-                for y in (bottom_y..=max_check_y.min(column_top)).rev() {
-                    // Missing section = 0, not PROTO_MISSING.
-                    let light = light_in(
-                        column,
-                        ((y - bottom_y) >> 4) as usize,
-                        local_x,
-                        (y & 15) as usize,
-                        local_z,
-                        0,
-                    );
+                let scan_top = (max_neighbor_top - 1).min(column_top);
+                if scan_top < bottom_y {
+                    continue;
+                }
+                let top_sec = ((scan_top - bottom_y) >> 4) as usize;
+                let shift = 4 * (local_x & 1);
+                let col_byte_offset = (local_z << 3) + (local_x >> 1);
 
-                    if light == 0 {
-                        // Centre descent is monotonic; rim light from disk is not.
-                        if y <= top_y && chunk_idx == center_idx {
-                            break;
+                'sections: for sec_idx in (0..=top_sec).rev() {
+                    let sec_bottom_y = bottom_y + (sec_idx * 16) as i32;
+                    let ly_hi = if sec_idx == top_sec {
+                        (scan_top & 15) as usize
+                    } else {
+                        15
+                    };
+                    match &column[sec_idx] {
+                        LightContainer::Empty(0) => {
+                            if is_monotonic_descent && sec_bottom_y <= top_y {
+                                break 'sections;
+                            }
                         }
-                        continue;
-                    }
-                    let pos = BlockPos(Vector3::new(x, y, z));
-
-                    // Seed only if a taller neighbour shadows this Y.
-                    let below_neighbor =
-                        y < north_top || y < south_top || y < west_top || y < east_top;
-
-                    if below_neighbor {
-                        let skip_dir = (y >= top_y).then_some(BlockDirection::Up);
-
-                        self.queue.push_back(PropagationEntry {
-                            pos,
-                            level: light,
-                            skip_direction: skip_dir,
-                        });
+                        LightContainer::Empty(level) => {
+                            let light = *level;
+                            for ly in (0..=ly_hi).rev() {
+                                let y = sec_bottom_y + ly as i32;
+                                let skip_dir = (y >= top_y).then_some(BlockDirection::Up);
+                                self.push(BlockPos(Vector3::new(x, y, z)), light, skip_dir);
+                            }
+                        }
+                        LightContainer::Full(data) => {
+                            for ly in (0..=ly_hi).rev() {
+                                let light = (data[(ly << 7) + col_byte_offset] >> shift) & 0x0F;
+                                let y = sec_bottom_y + ly as i32;
+                                if light == 0 {
+                                    if y <= top_y && is_monotonic_descent {
+                                        break 'sections;
+                                    }
+                                    continue;
+                                }
+                                let skip_dir = (y >= top_y).then_some(BlockDirection::Up);
+                                self.push(BlockPos(Vector3::new(x, y, z)), light, skip_dir);
+                            }
+                        }
                     }
                 }
             }
@@ -279,6 +359,7 @@ impl SkyLightPropagator {
         surface_heights: &[i32; 18 * 18],
         center_idx: usize,
         sky_fill: SkyFill,
+        rim_fill: SkyFill,
     ) {
         for z in start_z..start_z + 18 {
             let chunk_z = z >> 4;
@@ -317,7 +398,7 @@ impl SkyLightPropagator {
                         let fill_end = if is_center {
                             sky_fill.fill_end()
                         } else {
-                            c.light.sky_light.len()
+                            rim_fill.fill_end().min(c.light.sky_light.len())
                         };
                         fill_sky_above(
                             &mut c.light.sky_light,
@@ -348,9 +429,12 @@ impl SkyLightPropagator {
                             .light_engine
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        // Only a rim chunk can be a level chunk.
+                        // Only a rim chunk can be a level chunk. A level chunk with
+                        // `light_populated == false` may still hold preserved horizontal
+                        // lighting (from `needs_relighting`), so only raise values here
+                        // rather than overwriting brighter stored light.
                         let fill_end = light_engine.sky_light.len();
-                        fill_sky_above(
+                        let mut changed = raise_sky_above(
                             &mut light_engine.sky_light,
                             local_x,
                             local_z,
@@ -358,7 +442,7 @@ impl SkyLightPropagator {
                             fill_end,
                         );
                         c.section.with_blocks(|sections| {
-                            descend_sky_column(
+                            changed |= raise_descend_sky_column(
                                 &mut light_engine.sky_light,
                                 local_x,
                                 local_z,
@@ -373,7 +457,7 @@ impl SkyLightPropagator {
                             );
                         });
                         drop(light_engine);
-                        if !c.is_dirty() {
+                        if changed && !c.is_dirty() {
                             c.mark_dirty(true);
                         }
                     }

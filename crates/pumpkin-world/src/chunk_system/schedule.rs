@@ -123,6 +123,8 @@ pub struct GenerationSchedule {
     /// Tasks whose dependencies are complete but whose chunks are still
     /// on disk or in another worker's cache.
     waiting_for_chunks: HashSetType<NodeKey>,
+    /// Reverse index from one currently-missing neighbor chunk to parked tasks waiting on it.
+    waiters_by_pos: HashMapType<ChunkPos, Vec<NodeKey>>,
     // Retain the last valid stage until the missing biome or failed generator changes.
     blocked_stages: HashMapType<NodeKey, BlockedStage>,
 
@@ -131,6 +133,8 @@ pub struct GenerationSchedule {
     running_gen_count: u16,
     max_in_flight: u16,
     queue_dirty: bool,
+    high_priority_dirty: bool,
+    last_queue_sort: Instant,
     closing: bool,
     /// A level change lowered a target stage, so some dependencies may no longer be needed.
     dependency_gc_pending: bool,
@@ -209,10 +213,11 @@ impl GenerationSchedule {
             .spawn(io_write_work(recv_write_io, level.clone()));
 
         let cpus = thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        let gen_threads = (cpus / 2).clamp(2, 16);
         let generation_executor = CpuExecutor::shared(CpuWorkClass::Generation)
             .expect("Failed to start chunk generation workers");
-        let max_in_flight = (gen_threads * 2) as u16;
+        // Match `CpuExecutor`'s idle generation pool (`cpus - 1`) without building a deep
+        // FIFO backlog that would defeat priority ordering and hold extra 3x3 write locks.
+        let max_in_flight = cpus.saturating_sub(1).clamp(2, 32) as u16;
 
         let level_sched = level;
         let lighting_config = level_sched.lighting_config;
@@ -231,12 +236,15 @@ impl GenerationSchedule {
                     regions: level_sched.regions.clone(),
                     unload_chunks: HashSetType::default(),
                     waiting_for_chunks: HashSetType::default(),
+                    waiters_by_pos: HashMapType::default(),
                     blocked_stages: HashMapType::default(),
                     io_lock,
                     running_task_count: 0,
                     running_gen_count: 0,
                     max_in_flight,
                     queue_dirty: false,
+                    high_priority_dirty: false,
+                    last_queue_sort: Instant::now(),
                     closing: false,
                     dependency_gc_pending: false,
                     last_dependency_gc: Instant::now(),
@@ -348,6 +356,22 @@ impl GenerationSchedule {
             rev_stage,
             x: pos.x,
             z: pos.y,
+        }
+    }
+
+    fn maybe_sort_queue(&mut self) {
+        const QUEUE_SORT_INTERVAL: Duration = Duration::from_millis(200);
+        if !self.queue_dirty {
+            return;
+        }
+        if self.high_priority_dirty
+            || self.queue.len() <= 512
+            || self.last_queue_sort.elapsed() >= QUEUE_SORT_INTERVAL
+        {
+            self.sort_queue();
+            self.queue_dirty = false;
+            self.high_priority_dirty = false;
+            self.last_queue_sort = Instant::now();
         }
     }
 
@@ -631,27 +655,102 @@ impl GenerationSchedule {
         newly_created
     }
 
-    fn is_task_ready(&self, pos: ChunkPos, stage: StagedChunkEnum) -> bool {
+    fn first_missing_chunk(&self, pos: ChunkPos, stage: StagedChunkEnum) -> Option<ChunkPos> {
         let read_radius = stage.get_read_radius();
-        (-read_radius..=read_radius).all(|dx| {
-            (-read_radius..=read_radius).all(|dy| {
-                self.chunk_map
-                    .get(&pos.add_raw(dx, dy))
-                    .is_some_and(|h| h.chunk.is_some())
-            })
-        })
+        for dx in -read_radius..=read_radius {
+            for dy in -read_radius..=read_radius {
+                let neighbor = pos.add_raw(dx, dy);
+                if self
+                    .chunk_map
+                    .get(&neighbor)
+                    .is_none_or(|h| h.chunk.is_none())
+                {
+                    return Some(neighbor);
+                }
+            }
+        }
+        None
     }
 
-    /// Check if any tasks parked in `waiting_for_chunks` now have all their neighbor
-    /// chunk data available, and re-queue them if so.
-    /// Must be called after every `receive_chunk` call.
+    fn park_waiting_task(&mut self, node_key: NodeKey, missing: ChunkPos) {
+        if self.waiting_for_chunks.insert(node_key) {
+            self.waiters_by_pos
+                .entry(missing)
+                .or_default()
+                .push(node_key);
+        }
+    }
+
+    fn wake_waiting_at(&mut self, pos: ChunkPos) {
+        let Some(waiters) = self.waiters_by_pos.remove(&pos) else {
+            return;
+        };
+        let mut now_ready: Vec<NodeKey> = Vec::new();
+        let mut stale: Vec<NodeKey> = Vec::new();
+
+        for node_key in waiters {
+            if !self.waiting_for_chunks.contains(&node_key) {
+                continue;
+            }
+            let Some(node) = self.graph.nodes.get(node_key) else {
+                self.waiting_for_chunks.remove(&node_key);
+                continue;
+            };
+            let Some(holder) = self.chunk_map.get(&node.pos) else {
+                self.waiting_for_chunks.remove(&node_key);
+                stale.push(node_key);
+                continue;
+            };
+            let effective_target = holder.target_stage.max(holder.dependency_stage);
+            if holder.current_stage >= node.stage
+                || holder.tasks[node.stage as usize] != node_key
+                || node.stage > effective_target
+            {
+                self.waiting_for_chunks.remove(&node_key);
+                stale.push(node_key);
+                continue;
+            }
+            if let Some(next_missing) = self.first_missing_chunk(node.pos, node.stage) {
+                self.waiters_by_pos
+                    .entry(next_missing)
+                    .or_default()
+                    .push(node_key);
+            } else {
+                // All neighbor chunk data is present; even if `in_degree > 0`, the task is now
+                // waiting on its DAG dependency rather than missing chunks.
+                self.waiting_for_chunks.remove(&node_key);
+                if node.in_degree == 0 {
+                    now_ready.push(node_key);
+                }
+            }
+        }
+
+        for node_key in stale {
+            self.drop_node(node_key);
+        }
+        for node_key in now_ready {
+            if let Some(n) = self.graph.nodes.get_mut(node_key)
+                && n.in_degree == 0
+                && !n.in_queue
+            {
+                n.in_queue = true;
+                let priority =
+                    Self::calc_priority(&self.last_level, &self.last_high_priority, n.pos, n.stage);
+                self.queue.push(TaskHeapNode(priority, node_key));
+            }
+        }
+    }
+
+    /// Full sweep over `waiting_for_chunks`, run during periodic GC and idle recovery.
     fn check_waiting_tasks(&mut self) {
         if self.waiting_for_chunks.is_empty() {
+            self.waiters_by_pos.clear();
             return;
         }
 
         let mut now_ready: Vec<NodeKey> = Vec::new();
         let mut stale: Vec<NodeKey> = Vec::new();
+        self.waiters_by_pos.clear();
 
         let waiting_keys: Vec<NodeKey> = self.waiting_for_chunks.iter().copied().collect();
         for node_key in waiting_keys {
@@ -676,9 +775,16 @@ impl GenerationSchedule {
                 continue;
             }
 
-            if self.is_task_ready(node.pos, node.stage) && node.in_degree == 0 {
+            if let Some(missing) = self.first_missing_chunk(node.pos, node.stage) {
+                self.waiters_by_pos
+                    .entry(missing)
+                    .or_default()
+                    .push(node_key);
+            } else {
                 self.waiting_for_chunks.remove(&node_key);
-                now_ready.push(node_key);
+                if node.in_degree == 0 {
+                    now_ready.push(node_key);
+                }
             }
         }
 
@@ -711,6 +817,7 @@ impl GenerationSchedule {
         if let Some(high_priority) = new_data.1 {
             self.last_high_priority = high_priority;
             self.queue_dirty = true;
+            self.high_priority_dirty = true;
             // A new force ticket may be the first request after a plugin registered
             // its biome. The required generation stage can stay unchanged.
             if !self.blocked_stages.is_empty() && self.listener.has_pending_requests() {
@@ -1339,6 +1446,7 @@ impl GenerationSchedule {
                     && !node.in_queue
                     && !self.blocked_stages.contains_key(&cur.to)
                 {
+                    self.waiting_for_chunks.remove(&cur.to);
                     self.queue.push(TaskHeapNode(
                         Self::calc_priority(
                             &self.last_level,
@@ -1357,9 +1465,13 @@ impl GenerationSchedule {
 
     fn drop_satisfied_tasks(&mut self, holder: &mut ChunkHolder, stage: StagedChunkEnum) {
         // A neighboring generation cache may already have advanced this holder past the
-        // returning task's stage. Drop every scheduled task satisfied by the returned data,
-        // including that task's stale in-flight node.
-        for task in &mut holder.tasks[(StagedChunkEnum::None as usize + 1)..=(stage as usize)] {
+        // returning task's stage. Drop every scheduled task satisfied by the returned data
+        // from highest stage to lowest so internal edges do not enqueue stale intermediate
+        // tasks that are immediately dropped.
+        for task in holder.tasks[(StagedChunkEnum::None as usize + 1)..=(stage as usize)]
+            .iter_mut()
+            .rev()
+        {
             if !task.is_null() {
                 self.waiting_for_chunks.remove(task);
                 self.drop_node(*task);
@@ -1421,8 +1533,8 @@ impl GenerationSchedule {
                 holder.chunk = Some(chunk);
                 self.chunk_map.insert(pos, holder);
 
-                // A new chunk arrived — unblock any waiting generation tasks
-                self.check_waiting_tasks();
+                // A new chunk arrived — unblock tasks waiting on this chunk.
+                self.wake_waiting_at(pos);
             }
             RecvChunk::MissingCustomBiome(name) => {
                 warn!("Chunk {pos:?} is waiting for custom biome {name}");
@@ -1441,6 +1553,7 @@ impl GenerationSchedule {
                 // The stage never ran. Restore its entire write area before retrying.
                 self.running_gen_count -= 1;
                 let mut center = None;
+                let mut restored_positions = Vec::with_capacity(cache.chunks.len());
                 for (index, chunk) in (0..).zip(cache.chunks) {
                     let x = cache.x + index / cache.size;
                     let z = cache.z + index % cache.size;
@@ -1452,6 +1565,7 @@ impl GenerationSchedule {
                     let holder = self.chunk_map.get_mut(&neighbor).expect("holder exists");
                     holder.chunk = Some(chunk);
                     holder.occupied = NodeKey::null();
+                    restored_positions.push(neighbor);
                 }
                 self.park_stage(
                     pos,
@@ -1460,19 +1574,36 @@ impl GenerationSchedule {
                     center,
                 );
                 self.cancel_blocked_requests();
-                self.check_waiting_tasks();
+                self.wake_waiting_at(pos);
+                for neighbor in restored_positions {
+                    self.wake_waiting_at(neighbor);
+                }
             }
             RecvChunk::NoiseFailed(mut cache, generator) => {
                 // Noise owns only the center. Retrying a fuel-exhausted worker immediately
                 // would keep the scheduler busy and never release dependent requests.
                 self.running_gen_count -= 1;
                 warn!("Custom noise failed without a fallback at {pos:?}");
+                let chunk = cache.chunks.pop();
+                let reached = chunk
+                    .as_ref()
+                    .map(|c| StagedChunkEnum::from(c.get_stage_id()));
                 self.park_stage(
                     pos,
                     StagedChunkEnum::Noise,
                     BlockedStage::FailedNoise(generator),
-                    cache.chunks.pop(),
+                    chunk,
                 );
+                if let Some(reached) = reached
+                    && let Some(mut holder) = self.chunk_map.remove(&pos)
+                {
+                    if reached > holder.current_stage {
+                        self.drop_satisfied_tasks(&mut holder, reached);
+                        holder.current_stage = reached;
+                    }
+                    self.chunk_map.insert(pos, holder);
+                }
+                self.wake_waiting_at(pos);
             }
             RecvChunk::Generation(data, generator) => {
                 let mut generator = Some(generator);
@@ -1582,9 +1713,12 @@ impl GenerationSchedule {
                         dx += 1;
                     }
                 }
+                for wx in 0..data.size {
+                    for wz in 0..data.size {
+                        self.wake_waiting_at(ChunkPos::new(data.x + wx, data.z + wz));
+                    }
+                }
 
-                // Neighbor chunks returned to holders — unblock waiting tasks
-                self.check_waiting_tasks();
                 self.running_gen_count -= 1;
             }
             RecvChunk::GenerationFailure {
@@ -1763,19 +1897,25 @@ impl GenerationSchedule {
                     }
                     self.graph = DAG::default();
                 }
+                if self.waiting_for_chunks.is_empty() {
+                    self.waiters_by_pos.clear();
+                }
                 if self.chunk_map.is_empty()
                     && self.queue.is_empty()
                     && self.waiting_for_chunks.is_empty()
+                    && self.waiters_by_pos.is_empty()
                     && self.unload_chunks.is_empty()
                     && self.running_task_count == 0
                     && (self.chunk_map.capacity() > 0
                         || self.queue.capacity() > 0
                         || self.waiting_for_chunks.capacity() > 0
+                        || self.waiters_by_pos.capacity() > 0
                         || self.unload_chunks.capacity() > 0)
                 {
                     self.chunk_map.shrink_to_fit();
                     self.queue.shrink_to_fit();
                     self.waiting_for_chunks.shrink_to_fit();
+                    self.waiters_by_pos.shrink_to_fit();
                     self.unload_chunks.shrink_to_fit();
                     self.generation_executor.spawn_broadcast(|| {
                         crate::generation::noise::router::density_volume::clear_density_buffers();
@@ -1804,26 +1944,27 @@ impl GenerationSchedule {
             self.process_deletions(level);
 
             // 1. Get latest world state (player moves, etc)
-            if self.resort_work(level, self.send_level.get()) {
-                self.check_waiting_tasks();
-            }
-            if self.dependency_gc_pending
-                && self.last_dependency_gc.elapsed() >= DEPENDENCY_GC_INTERVAL
-            {
+            self.resort_work(level, self.send_level.get());
+            let gc_interval = if self.chunk_map.len() > 2048 {
+                Duration::from_secs(1)
+            } else {
+                DEPENDENCY_GC_INTERVAL
+            };
+            let unload_due = self.last_unload.elapsed() >= std::time::Duration::from_secs(1);
+            let dep_gc_due =
+                self.dependency_gc_pending && self.last_dependency_gc.elapsed() >= gc_interval;
+            // Combine both deadlines so large worlds never run two consecutive full-graph
+            // dependency sweeps back-to-back in one iteration.
+            if dep_gc_due || unload_due {
                 self.garbage_collect_dependencies();
+                if unload_due {
+                    self.process_unload_queue(level);
+                }
                 self.check_waiting_tasks();
-            }
-
-            // Process unload queue periodically (every 1 second) to batch writes together
-            // and act as a brief memory cache if a player walks back into the chunk.
-            // This must run even when the queue is empty: `garbage_collect_dependencies`
-            // is what puts stale dependency holders into the queue in the first place.
-            if self.last_unload.elapsed() >= std::time::Duration::from_secs(1) {
-                self.garbage_collect_dependencies();
-                self.process_unload_queue(level);
-                self.check_waiting_tasks();
-                self.retry_blocked_stages(level);
-                self.last_unload = std::time::Instant::now();
+                if unload_due {
+                    self.retry_blocked_stages(level);
+                    self.last_unload = std::time::Instant::now();
+                }
             }
 
             // 2. Process all pending chunk results from workers
@@ -1832,10 +1973,7 @@ impl GenerationSchedule {
             }
 
             // 3. Re-sort if world state changed or new tasks added
-            if self.queue_dirty {
-                self.sort_queue();
-                self.queue_dirty = false;
-            }
+            self.maybe_sort_queue();
             if level.coordinator.callback_active() && !self.last_high_priority.is_empty() {
                 self.release_guest_waiters(level);
             }
@@ -1848,9 +1986,10 @@ impl GenerationSchedule {
                 while let Ok((pos, data)) = self.recv_chunk.try_recv() {
                     self.receive_chunk(pos, data);
                     if self.resort_work(level, self.send_level.get()) {
-                        self.check_waiting_tasks();
                         self.queue_dirty = true;
-                        break 'out2;
+                        if self.high_priority_dirty {
+                            break 'out2;
+                        }
                     }
                 }
 
@@ -1985,12 +2124,12 @@ impl GenerationSchedule {
 
                         // Pre-validate that every chunk in the read area has its data present
                         // before we snapshot neighbors or swap the write area out.
-                        if !self.is_task_ready(node.pos, node.stage) {
+                        if let Some(missing) = self.first_missing_chunk(node.pos, node.stage) {
                             if let Some(n) = self.graph.nodes.get_mut(task.1) {
                                 n.in_queue = false;
                                 n.in_flight = false;
                             }
-                            self.waiting_for_chunks.insert(task.1);
+                            self.park_waiting_task(task.1, missing);
                             continue;
                         }
 
@@ -2014,7 +2153,7 @@ impl GenerationSchedule {
                                         .as_ref()
                                         .expect("surface biome dependency is available");
                                     assert!(
-                                        neighborhood.push_chunk(chunk),
+                                        neighborhood.push_chunk_deferred(chunk),
                                         "surface biome dependency has an incomplete palette"
                                     );
                                 }
@@ -2087,6 +2226,32 @@ impl GenerationSchedule {
                         self.running_gen_count += 1;
                         let pos = node.pos;
                         let stage = node.stage;
+                        // Fuse consecutive single-chunk (radius 0) stages into one worker
+                        // invocation so Biomes..=Noise and Surface..=Carvers avoid redundant
+                        // channel round-trips and scheduler wakeups.
+                        let end_stage = if write_radius == 0
+                            && !generator.generator.requires_guest_callback(stage)
+                        {
+                            let holder = self.chunk_map.get(&pos).expect("holder exists");
+                            let effective_target = holder.target_stage.max(holder.dependency_stage);
+                            let mut end = stage;
+                            while end < effective_target {
+                                let next = StagedChunkEnum::from(end as u8 + 1);
+                                if next.get_direct_radius() == 0
+                                    && next.get_read_radius() == 0
+                                    && next.get_write_radius() == 0
+                                    && !holder.tasks[next as usize].is_null()
+                                    && !generator.generator.requires_guest_callback(next)
+                                {
+                                    end = next;
+                                } else {
+                                    break;
+                                }
+                            }
+                            end
+                        } else {
+                            stage
+                        };
                         let send_chunk = self.send_chunk.clone();
                         let level = level.clone();
 
@@ -2104,6 +2269,7 @@ impl GenerationSchedule {
                                                 pos,
                                                 cache,
                                                 stage,
+                                                end_stage,
                                                 &worker_level,
                                                 generator,
                                             )
@@ -2139,15 +2305,11 @@ impl GenerationSchedule {
                     match self.recv_chunk.recv_timeout(Duration::from_millis(5)) {
                         Ok((pos, data)) => {
                             self.receive_chunk(pos, data);
-                            if self.resort_work(level, self.send_level.get()) {
-                                self.check_waiting_tasks();
-                            }
+                            self.resort_work(level, self.send_level.get());
                         }
                         Err(crossbeam::channel::RecvTimeoutError::Timeout) => {
                             // Periodically check LevelChannel for new requests
-                            if self.resort_work(level, self.send_level.get()) {
-                                self.check_waiting_tasks();
-                            }
+                            self.resort_work(level, self.send_level.get());
                         }
                         Err(crossbeam::channel::RecvTimeoutError::Disconnected) => break,
                     }
@@ -2176,10 +2338,7 @@ impl GenerationSchedule {
                                 "Restored {restored} stranded ready chunk tasks to generation queue"
                             );
                         }
-                        if self.queue_dirty {
-                            self.sort_queue();
-                            self.queue_dirty = false;
-                        }
+                        self.maybe_sort_queue();
                         continue;
                     }
                     if self.blocked_stages.is_empty() {
@@ -2190,14 +2349,9 @@ impl GenerationSchedule {
                     if matches!(changes, (None, None)) {
                         level.world_gen().trim_idle_workers();
                     }
-                    if self.resort_work(level, changes) {
-                        self.check_waiting_tasks();
-                    }
+                    self.resort_work(level, changes);
                 }
-                if self.queue_dirty {
-                    self.sort_queue();
-                    self.queue_dirty = false;
-                }
+                self.maybe_sort_queue();
             } else if self.running_gen_count >= self.max_in_flight
                 || self.running_task_count >= self.max_in_flight + 64
             {
@@ -2206,21 +2360,14 @@ impl GenerationSchedule {
                 match self.recv_chunk.recv_timeout(Duration::from_millis(5)) {
                     Ok((pos, data)) => {
                         self.receive_chunk(pos, data);
-                        if self.resort_work(level, self.send_level.get()) {
-                            self.check_waiting_tasks();
-                        }
+                        self.resort_work(level, self.send_level.get());
                     }
                     Err(crossbeam::channel::RecvTimeoutError::Timeout) => {
-                        if self.resort_work(level, self.send_level.get()) {
-                            self.check_waiting_tasks();
-                        }
+                        self.resort_work(level, self.send_level.get());
                     }
                     Err(crossbeam::channel::RecvTimeoutError::Disconnected) => break,
                 }
-                if self.queue_dirty {
-                    self.sort_queue();
-                    self.queue_dirty = false;
-                }
+                self.maybe_sort_queue();
             }
         }
         info!(

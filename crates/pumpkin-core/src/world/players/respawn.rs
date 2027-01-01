@@ -42,12 +42,15 @@ impl World {
             return;
         }
 
-        let (player_list, add_player) = subject.bedrock_spawn_packets();
-        let remove = CRemoveActor::new(VarLong(subject.entity_id().into()));
-
         let Some(tracked) = self.entity_tracker.get_tracked_entity(subject.entity_id()) else {
             return;
         };
+        if !tracked.has_bedrock_watchers() {
+            return;
+        }
+
+        let (player_list, add_player) = subject.bedrock_spawn_packets();
+        let remove = CRemoveActor::new(VarLong(subject.entity_id().into()));
         for recipient in self.players.load().iter() {
             if tracked.is_seen_by(&recipient.gameprofile.id)
                 && let ClientPlatform::Bedrock(client) = recipient.client.as_ref()

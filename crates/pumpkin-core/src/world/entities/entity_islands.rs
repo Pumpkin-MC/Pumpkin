@@ -244,6 +244,7 @@ pub(in crate::world) fn plugins_observe_entity_ticks(plugins: &PluginManager) ->
         || plugins.has_handlers::<EntityKnockbackEvent>()
         || plugins.has_handlers::<EntityKnockbackByEntityEvent>()
         || plugins.has_handlers::<EntitySpawnEvent>()
+        || plugins.has_handlers::<crate::plugin::api::events::entity::entity_shoot_bow::EntityShootBowEvent>()
         || plugins.has_handlers::<GenericGameEvent>()
         || plugins.has_handlers::<PacketSentEvent>()
         // Every vehicle tick, and a minecart picking up a mob.
@@ -252,6 +253,7 @@ pub(in crate::world) fn plugins_observe_entity_ticks(plugins: &PluginManager) ->
         || plugins.has_handlers::<EntityMountEvent>()
         || plugins.has_handlers::<EntityDismountEvent>()
         || plugins.has_handlers::<VehicleEnterEvent>()
+        || plugins.has_handlers::<crate::plugin::api::events::vehicle::vehicle_exit::VehicleExitEvent>()
 }
 
 pub(in crate::world) fn plugins_observe_passive_block_writes(plugins: &PluginManager) -> bool {
@@ -513,17 +515,29 @@ impl EntityReach {
     }
 }
 
+fn push_passengers_recursive(base: &crate::entity::Entity, links: &mut Vec<i32>) {
+    let passengers = base
+        .passengers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    for passenger in passengers {
+        let rider = passenger.get_entity();
+        links.push(rider.entity_id);
+        push_passengers_recursive(rider, links);
+    }
+}
+
 /// Vehicle, passengers, leash holder, owner, target and recent attackers.
 #[must_use]
 pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
     let base = entity.get_entity();
-    let mut links: Vec<i32> = base
-        .passengers
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .map(|passenger| passenger.get_entity().entity_id)
-        .collect();
+    let mut links = Vec::new();
+    // Only the mount root collects the full passenger tree (`O(n)` total across deep
+    // mount chains instead of `O(n^2)`). Non-root riders connect upward via `get_vehicle()`.
+    if base.get_vehicle().is_none() {
+        push_passengers_recursive(base, &mut links);
+    }
     for other in [base.get_vehicle(), base.get_leash_holder()]
         .into_iter()
         .flatten()
@@ -2381,26 +2395,26 @@ mod tests {
     #[tokio::test]
     async fn unaudited_living_motion_joins_entities_at_the_destination()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::{Entity, mob::skeleton::skeleton::SkeletonEntity};
+        use crate::entity::{Entity, mob::witch::WitchEntity};
 
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
-        let skeleton = SkeletonEntity::new(Entity::new(
+        let witch = WitchEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
-            &EntityType::SKELETON,
+            &EntityType::WITCH,
         ));
-        assert!(skeleton.audited_reach().is_none());
+        assert!(witch.audited_reach().is_none());
         let config = EntityIslandsConfig::default();
         for speed in [0.0, -96.0, 96.0] {
-            skeleton
+            witch
                 .get_entity()
                 .velocity
                 .store(Vector3::new(speed, 0.0, 0.0));
-            let reaches = resolve(vec![EntityReach::of(skeleton.as_ref(), &config)], &config)
+            let reaches = resolve(vec![EntityReach::of(witch.as_ref(), &config)], &config)
                 .ok_or("unexpected serial fallback")?;
             let nodes = [
-                (skeleton.get_entity().entity_id, reaches[0].clone()),
+                (witch.get_entity().entity_id, reaches[0].clone()),
                 node(-1, 96.0, 0.0),
                 node(-2, -96.0, 0.0),
             ];
@@ -2535,27 +2549,27 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::{
             Entity,
-            mob::{Mob, skeleton::skeleton::SkeletonEntity},
+            mob::{Mob, witch::WitchEntity},
         };
 
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
-        let skeleton = SkeletonEntity::new(Entity::new(
+        let witch = WitchEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
-            &EntityType::SKELETON,
+            &EntityType::WITCH,
         ));
-        skeleton
+        witch
             .get_mob_entity()
             .living_entity
             .set_attribute_base(&Attributes::FOLLOW_RANGE, 2048.0);
         let config = EntityIslandsConfig::default();
         let reports = (0..40)
-            .map(|_| EntityReach::of(skeleton.as_ref(), &config))
+            .map(|_| EntityReach::of(witch.as_ref(), &config))
             .collect();
         assert!(resolve(reports, &config).is_none());
         assert_eq!(
-            skeleton
+            witch
                 .get_mob_entity()
                 .living_entity
                 .get_attribute_value(&Attributes::FOLLOW_RANGE),
