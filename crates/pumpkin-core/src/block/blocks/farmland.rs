@@ -67,7 +67,7 @@ impl BlockBehaviour for FarmlandBlock {
                 );
                 let dim = entity.entity_dimension.load();
                 if can_trample
-                    && dim.width * dim.width * dim.height > 0.512_f32
+                    && dim.width * dim.width * dim.height > 0.512f32
                     && args
                         .world
                         .fire_block_event(
