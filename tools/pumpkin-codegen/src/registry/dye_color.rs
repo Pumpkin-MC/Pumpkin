@@ -1,8 +1,8 @@
-use std::fs;
+use crate::assets::read_json;
+use crate::names;
 
-use heck::{ToPascalCase, ToShoutySnakeCase};
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::quote;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -16,9 +16,7 @@ struct DyeColorEntry {
 }
 
 pub fn build() -> TokenStream {
-    let dye_colors: Vec<DyeColorEntry> =
-        serde_json::from_str(&fs::read_to_string("../../assets/dye_colors.json").unwrap())
-            .expect("Failed to parse dye_colors.json");
+    let dye_colors: Vec<DyeColorEntry> = read_json("dye_colors.json");
 
     let mut variants = TokenStream::new();
     let mut all_variants = TokenStream::new();
@@ -34,7 +32,7 @@ pub fn build() -> TokenStream {
     for entry in &dye_colors {
         let id = entry.id;
         let name_str = &entry.name;
-        let variant_ident = format_ident!("{}", name_str.to_pascal_case());
+        let variant_ident = names::pascal(&name_str);
         let map_color_id = entry.map_color_id;
         let terracotta_color_id = entry.terracotta_color_id;
         let texture_diffuse_color = entry.texture_diffuse_color;
