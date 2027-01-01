@@ -226,6 +226,83 @@ struct AquiferPoint {
     index: u32,
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+fn aquifer_dists_avx2(
+    px: &[i32; 12],
+    py: &[i32; 12],
+    pz: &[i32; 12],
+    sx: i32,
+    sy: i32,
+    sz: i32,
+) -> [i32; 12] {
+    use std::arch::x86_64::{
+        _mm_add_epi32, _mm_loadu_si128, _mm_mullo_epi32, _mm_set1_epi32, _mm_storeu_si128,
+        _mm_sub_epi32, _mm256_add_epi32, _mm256_loadu_si256, _mm256_mullo_epi32, _mm256_set1_epi32,
+        _mm256_storeu_si256, _mm256_sub_epi32,
+    };
+    let mut dists = [0i32; 12];
+    let vsx = _mm256_set1_epi32(sx);
+    let vsy = _mm256_set1_epi32(sy);
+    let vsz = _mm256_set1_epi32(sz);
+    // SAFETY: `px`, `py`, `pz`, and `dists` are `[i32; 12]`, so lanes `0..8` (32 bytes)
+    // and lanes `8..12` (16 bytes) are strictly in-bounds for unaligned loads/stores.
+    unsafe {
+        let dx8 = _mm256_sub_epi32(_mm256_loadu_si256(px.as_ptr().cast()), vsx);
+        let dy8 = _mm256_sub_epi32(_mm256_loadu_si256(py.as_ptr().cast()), vsy);
+        let dz8 = _mm256_sub_epi32(_mm256_loadu_si256(pz.as_ptr().cast()), vsz);
+        let d8 = _mm256_add_epi32(
+            _mm256_add_epi32(_mm256_mullo_epi32(dx8, dx8), _mm256_mullo_epi32(dy8, dy8)),
+            _mm256_mullo_epi32(dz8, dz8),
+        );
+        _mm256_storeu_si256(dists.as_mut_ptr().cast(), d8);
+
+        let dx4 = _mm_sub_epi32(
+            _mm_loadu_si128(px.as_ptr().add(8).cast()),
+            _mm_set1_epi32(sx),
+        );
+        let dy4 = _mm_sub_epi32(
+            _mm_loadu_si128(py.as_ptr().add(8).cast()),
+            _mm_set1_epi32(sy),
+        );
+        let dz4 = _mm_sub_epi32(
+            _mm_loadu_si128(pz.as_ptr().add(8).cast()),
+            _mm_set1_epi32(sz),
+        );
+        let d4 = _mm_add_epi32(
+            _mm_add_epi32(_mm_mullo_epi32(dx4, dx4), _mm_mullo_epi32(dy4, dy4)),
+            _mm_mullo_epi32(dz4, dz4),
+        );
+        _mm_storeu_si128(dists.as_mut_ptr().add(8).cast(), d4);
+        dists
+    }
+}
+
+#[inline]
+fn aquifer_dists(
+    px: &[i32; 12],
+    py: &[i32; 12],
+    pz: &[i32; 12],
+    sx: i32,
+    sy: i32,
+    sz: i32,
+) -> [i32; 12] {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 availability verified by `is_x86_feature_detected!`.
+        return unsafe { aquifer_dists_avx2(px, py, pz, sx, sy, sz) };
+    }
+    let mut dists = [0i32; 12];
+    for i in 0..12 {
+        let dx = px[i] - sx;
+        let dy = py[i] - sy;
+        let dz = pz[i] - sz;
+        dists[i] = dx * dx + dy * dy + dz * dz;
+    }
+    dists
+}
+
 #[derive(Clone, Copy)]
 struct CachedCellPoints {
     scaled_x: i32,
@@ -725,16 +802,14 @@ impl WorldAquiferSampler {
             return (Some(default_block.default_state), false);
         }
 
-        let mut dists = [0i32; 12];
-        let px = &self.cached_cell.px;
-        let py = &self.cached_cell.py;
-        let pz = &self.cached_cell.pz;
-        for i in 0..12 {
-            let dx = px[i] - sample_x;
-            let dy = py[i] - sample_y;
-            let dz = pz[i] - sample_z;
-            dists[i] = dx * dx + dy * dy + dz * dz;
-        }
+        let dists = aquifer_dists(
+            &self.cached_cell.px,
+            &self.cached_cell.py,
+            &self.cached_cell.pz,
+            sample_x,
+            sample_y,
+            sample_z,
+        );
 
         let mut nearest = [(0usize, i32::MAX); 4];
 

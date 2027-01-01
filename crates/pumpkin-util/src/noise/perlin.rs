@@ -134,6 +134,86 @@ impl Corners {
             self.d111_xz + self.g111_y * (relative_y - 1.0),
         )
     }
+
+    /// Evaluates 8 Y samples at once using IEEE-754 identical AVX2 `mul`/`add`/`sub`
+    /// (no FMA) so output is bit-exact with [`Self::lerp`].
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    fn add_lerp8_avx2(
+        &self,
+        alpha_x: f32,
+        alpha_z: f32,
+        amplitude: f32,
+        y_alpha: &[f32; 8],
+        y_lerp: &[f32; 8],
+        out: &mut [f32; 8],
+    ) {
+        use std::arch::x86_64::{
+            _mm256_add_ps, _mm256_loadu_ps, _mm256_mul_ps, _mm256_set1_ps, _mm256_storeu_ps,
+            _mm256_sub_ps,
+        };
+        let ax = _mm256_set1_ps(alpha_x);
+        let az = _mm256_set1_ps(alpha_z);
+        let amp = _mm256_set1_ps(amplitude);
+        let one = _mm256_set1_ps(1.0);
+        // SAFETY: `y_alpha`, `y_lerp`, and `out` are fixed-size `[f32; 8]` arrays (32 bytes).
+        let (ay, ry, prev) = unsafe {
+            (
+                _mm256_loadu_ps(y_alpha.as_ptr()),
+                _mm256_loadu_ps(y_lerp.as_ptr()),
+                _mm256_loadu_ps(out.as_ptr()),
+            )
+        };
+        let ry_m1 = _mm256_sub_ps(ry, one);
+
+        let d000 = _mm256_add_ps(
+            _mm256_set1_ps(self.d000_xz),
+            _mm256_mul_ps(_mm256_set1_ps(self.g000_y), ry),
+        );
+        let d100 = _mm256_add_ps(
+            _mm256_set1_ps(self.d100_xz),
+            _mm256_mul_ps(_mm256_set1_ps(self.g100_y), ry),
+        );
+        let d010 = _mm256_add_ps(
+            _mm256_set1_ps(self.d010_xz),
+            _mm256_mul_ps(_mm256_set1_ps(self.g010_y), ry_m1),
+        );
+        let d110 = _mm256_add_ps(
+            _mm256_set1_ps(self.d110_xz),
+            _mm256_mul_ps(_mm256_set1_ps(self.g110_y), ry_m1),
+        );
+        let d001 = _mm256_add_ps(
+            _mm256_set1_ps(self.d001_xz),
+            _mm256_mul_ps(_mm256_set1_ps(self.g001_y), ry),
+        );
+        let d101 = _mm256_add_ps(
+            _mm256_set1_ps(self.d101_xz),
+            _mm256_mul_ps(_mm256_set1_ps(self.g101_y), ry),
+        );
+        let d011 = _mm256_add_ps(
+            _mm256_set1_ps(self.d011_xz),
+            _mm256_mul_ps(_mm256_set1_ps(self.g011_y), ry_m1),
+        );
+        let d111 = _mm256_add_ps(
+            _mm256_set1_ps(self.d111_xz),
+            _mm256_mul_ps(_mm256_set1_ps(self.g111_y), ry_m1),
+        );
+
+        let x00 = _mm256_add_ps(d000, _mm256_mul_ps(ax, _mm256_sub_ps(d100, d000)));
+        let x10 = _mm256_add_ps(d010, _mm256_mul_ps(ax, _mm256_sub_ps(d110, d010)));
+        let x01 = _mm256_add_ps(d001, _mm256_mul_ps(ax, _mm256_sub_ps(d101, d001)));
+        let x11 = _mm256_add_ps(d011, _mm256_mul_ps(ax, _mm256_sub_ps(d111, d011)));
+
+        let y0 = _mm256_add_ps(x00, _mm256_mul_ps(ay, _mm256_sub_ps(x10, x00)));
+        let y1 = _mm256_add_ps(x01, _mm256_mul_ps(ay, _mm256_sub_ps(x11, x01)));
+        let res = _mm256_add_ps(y0, _mm256_mul_ps(az, _mm256_sub_ps(y1, y0)));
+        let updated = _mm256_add_ps(prev, _mm256_mul_ps(amp, res));
+        // SAFETY: `out` is a fixed-size `&mut [f32; 8]` array (32 bytes).
+        unsafe {
+            _mm256_storeu_ps(out.as_mut_ptr(), updated);
+        }
+    }
 }
 
 impl PerlinNoise {
@@ -281,6 +361,37 @@ const MAX_STACK_X: usize = 16;
 const MAX_STACK_Y: usize = 64;
 
 impl PerlinNoise {
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn add_run_avx2(
+        corners: &Corners,
+        alpha_x: f32,
+        alpha_z: f32,
+        amplitude: f32,
+        y_alpha: &[f32],
+        y_lerp: &[f32],
+        col: &mut [f32],
+    ) -> usize {
+        let (alpha_chunks, alpha_rem) = y_alpha.as_chunks::<8>();
+        let (lerp_chunks, lerp_rem) = y_lerp.as_chunks::<8>();
+        let (col_chunks, col_rem) = col.as_chunks_mut::<8>();
+        for ((a, l), out) in alpha_chunks
+            .iter()
+            .zip(lerp_chunks.iter())
+            .zip(col_chunks.iter_mut())
+        {
+            corners.add_lerp8_avx2(alpha_x, alpha_z, amplitude, a, l, out);
+        }
+        for ((&a, &l), out) in alpha_rem
+            .iter()
+            .zip(lerp_rem.iter())
+            .zip(col_rem.iter_mut())
+        {
+            *out += amplitude * corners.lerp(alpha_x, a, alpha_z, l);
+        }
+        col.len()
+    }
+
     #[expect(clippy::too_many_arguments)]
     fn add_to_volume_precomputed(
         &self,
@@ -306,6 +417,9 @@ impl PerlinNoise {
             x_alpha[index_x] = smoothstep(relative_x);
         }
 
+        #[cfg(target_arch = "x86_64")]
+        let use_avx2 = std::is_x86_feature_detected!("avx2");
+
         let mut corners = Corners::zero();
         let size_y = volume.size_y;
         let mut index = 0;
@@ -319,24 +433,44 @@ impl PerlinNoise {
                 let x1 = x_x1[index_x];
                 let relative_x = x_rel[index_x];
                 let alpha_x = x_alpha[index_x];
-                let mut last_floor_y = i32::MIN;
                 let col = &mut buffer[index..index + size_y];
-                for index_y in 0..size_y {
-                    let floor_y = y_floor[index_y];
-                    if last_floor_y != floor_y {
-                        self.corners(
-                            x0,
-                            x1,
-                            floor_y,
-                            floor_z,
-                            relative_x,
-                            relative_z,
-                            &mut corners,
-                        );
-                        last_floor_y = floor_y;
+                let mut iy = 0;
+                while iy < size_y {
+                    let floor_y = y_floor[iy];
+                    let mut run_end = iy + 1;
+                    while run_end < size_y && y_floor[run_end] == floor_y {
+                        run_end += 1;
                     }
-                    col[index_y] += amplitude
-                        * corners.lerp(alpha_x, y_alpha[index_y], alpha_z, y_lerp[index_y]);
+                    self.corners(
+                        x0,
+                        x1,
+                        floor_y,
+                        floor_z,
+                        relative_x,
+                        relative_z,
+                        &mut corners,
+                    );
+                    #[cfg(target_arch = "x86_64")]
+                    if use_avx2 && run_end - iy >= 8 {
+                        // SAFETY: AVX2 availability verified by `is_x86_feature_detected!`.
+                        iy += unsafe {
+                            Self::add_run_avx2(
+                                &corners,
+                                alpha_x,
+                                alpha_z,
+                                amplitude,
+                                &y_alpha[iy..run_end],
+                                &y_lerp[iy..run_end],
+                                &mut col[iy..run_end],
+                            )
+                        };
+                        continue;
+                    }
+                    while iy < run_end {
+                        col[iy] +=
+                            amplitude * corners.lerp(alpha_x, y_alpha[iy], alpha_z, y_lerp[iy]);
+                        iy += 1;
+                    }
                 }
                 index += size_y;
             }
