@@ -1636,6 +1636,56 @@ mod tests {
         );
     }
 
+    struct FixedRecipes(Vec<DynamicRecipe>);
+
+    impl RecipeProvider for FixedRecipes {
+        fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn dynamic_recipe_results_keep_components_and_get_a_new_uid_each_craft() {
+        use pumpkin_data::data_component_impl::CustomNameImpl;
+        use pumpkin_protocol::codec::recipe::{OwnedRecipeIngredient, OwnedRecipeResult};
+        use pumpkin_util::text::TextComponent;
+
+        let mut output = ItemStack::new(1, &Item::DIAMOND);
+        output.set_data_component(CustomNameImpl {
+            name: TextComponent::text("Heart"),
+        });
+        let recipe = DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
+            recipe_id: Some("test:heart".to_string()),
+            category: pumpkin_data::recipes::RecipeCategoryTypes::Misc,
+            group: None,
+            ingredients: vec![OwnedRecipeIngredient::Simple("minecraft:dirt".to_string())],
+            result: OwnedRecipeResult {
+                item_id: "minecraft:diamond".to_string(),
+                count: 1,
+                result_stack: Some(output),
+            },
+        });
+        let (_, player_inventory, _) = test_handler();
+        let handler = CraftingTableScreenHandler::new(
+            1,
+            &player_inventory,
+            Some(Arc::new(FixedRecipes(vec![recipe]))),
+        );
+
+        let craft = || {
+            set_slot(&handler, 1, ItemStack::new(1, &Item::DIRT));
+            refresh_result(&handler);
+            grid_stack(&handler, 0)
+        };
+        let first = craft();
+        let second = craft();
+
+        for stack in [&first, &second] {
+            assert!(stack.get_data_component::<CustomNameImpl>().is_some());
+        }
+        assert_ne!(first.uid, second.uid);
+    }
+
     #[test]
     fn special_crafting_dye_imbue_and_banner() {
         use pumpkin_data::data_component_impl::{BannerPatternHolder, BannerPatternLayer};
