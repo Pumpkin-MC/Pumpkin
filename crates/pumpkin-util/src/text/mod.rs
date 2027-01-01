@@ -916,7 +916,8 @@ fn nbt_compound_to_json(compound: &pumpkin_nbt::NbtCompound) -> serde_json::Valu
     serde_json::Value::Object(map)
 }
 
-fn nbt_tag_to_json(tag: &pumpkin_nbt::tag::NbtTag) -> serde_json::Value {
+#[must_use]
+pub fn nbt_tag_to_json(tag: &pumpkin_nbt::tag::NbtTag) -> serde_json::Value {
     match tag {
         pumpkin_nbt::tag::NbtTag::End => serde_json::Value::Null,
         pumpkin_nbt::tag::NbtTag::Byte(b) => serde_json::json!(*b),
@@ -1175,11 +1176,14 @@ impl TextComponentBase {
         }
 
         // 3. Recursively append extra components
+        let style_codes = self.to_bedrock_style_codes();
         for child in &self.extra {
             text.push_str(&child.to_bedrock_legacy(locale));
             // Bedrock styles bleed into subsequent text. We append a reset code
             // to ensure child styles are properly isolated from one another.
             text.push_str("§r");
+            // The reset also drops this component's style, which later children inherit.
+            text.push_str(&style_codes);
         }
 
         text
@@ -1379,7 +1383,13 @@ impl TextComponent {
     /// Parses a text component from its NBT representation
     #[must_use]
     pub fn from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Self {
-        Self::deserialize(nbt_de::TagDeserializer(tag)).unwrap_or_else(|_| Self::empty())
+        Self::try_from_nbt(tag).unwrap_or_else(Self::empty)
+    }
+
+    /// Returns None for malformed components when a codec must reject the enclosing value.
+    #[must_use]
+    pub fn try_from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Self> {
+        Self::deserialize(nbt_de::TagDeserializer(tag)).ok()
     }
 
     /// Creates a new text component with plain text content.
@@ -2069,6 +2079,13 @@ impl Serialize for ProfileNbt {
     }
 }
 
+impl ProfileNbt {
+    #[must_use]
+    pub fn from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Self> {
+        Self::deserialize(nbt_de::TagDeserializer(tag)).ok()
+    }
+}
+
 impl<'de> Deserialize<'de> for ProfileNbt {
     /// Reads what vanilla's `ResolvableProfile` codec reads: a player name, or a
     /// compound with `name`, `id`, `properties` or skin overrides.
@@ -2248,6 +2265,18 @@ mod test {
     };
     use crate::version::JavaMinecraftVersion;
     use std::borrow::Cow;
+
+    #[test]
+    fn bedrock_legacy_children_keep_the_parent_style() {
+        let text = TextComponent::text("")
+            .color_named(NamedColor::Red)
+            .add_child(TextComponent::text("A"))
+            .add_child(TextComponent::text("B"));
+
+        let legacy = text.0.to_bedrock_legacy(crate::translation::Locale::EnUs);
+
+        assert_eq!(legacy, "§cA§r§cB§r§c");
+    }
 
     #[test]
     fn serialize_text_component() {

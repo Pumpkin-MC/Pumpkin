@@ -4,12 +4,14 @@ use pumpkin_util::math::position::BlockPos;
 /// An event that occurs when an entity changes a block in the world.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct EntityChangeBlockEvent {
     /// The ID of the entity.
     pub entity_id: i32,
     /// Position of the block.
     pub block_pos: BlockPos,
     /// The new block state identifier.
+    #[event(writable)]
     pub new_block: String,
 }
 

@@ -14,8 +14,6 @@ use crate::serializer::NbtWriteHelper;
 use crate::tag::NbtTag;
 use crate::{END_ID, Error, Nbt};
 
-use std::io::ErrorKind;
-
 #[macro_export]
 /// Creates an [`NbtTag::Compound`](crate::tag::NbtTag::Compound) from key-value pairs.
 ///
@@ -77,12 +75,7 @@ impl NbtCompound {
         }
 
         loop {
-            let tag_id = match reader.get_u8() {
-                Ok(id) => id,
-                Err(Error::Incomplete(e)) if e.kind() == ErrorKind::UnexpectedEof => break,
-                Err(e) => return Err(e),
-            };
-
+            let tag_id = reader.get_compound_tag_id()?;
             if tag_id == END_ID {
                 break;
             }
@@ -113,12 +106,7 @@ impl NbtCompound {
         let mut compound = Self::new();
 
         loop {
-            let tag_id = match reader.get_u8() {
-                Ok(id) => id,
-                Err(Error::Incomplete(e)) if e.kind() == ErrorKind::UnexpectedEof => break,
-                Err(e) => return Err(e),
-            };
-
+            let tag_id = reader.get_compound_tag_id()?;
             if tag_id == END_ID {
                 break;
             }
@@ -274,6 +262,12 @@ impl NbtCompound {
     #[must_use]
     pub fn get_int(&self, name: &str) -> Option<i32> {
         self.get(name).and_then(super::tag::NbtTag::extract_int)
+    }
+
+    /// Returns any named numeric value as a long.
+    #[must_use]
+    pub fn get_numeric_long(&self, name: &str) -> Option<i64> {
+        self.get(name).and_then(super::tag::NbtTag::as_numeric_long)
     }
 
     /// Returns the named long value, or `None` if the tag is absent or has another type.

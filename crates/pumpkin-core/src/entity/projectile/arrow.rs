@@ -130,7 +130,7 @@ impl ArrowEntity {
         }
         Self {
             entity,
-            owner: ProjectileOwner::new(owner),
+            owner: ProjectileOwner::new(owner).with_pickup_item(item_stack),
             item_stack: RwLock::new(clean_stack),
             base_damage: AtomicU64::new(Self::ARROW_BASE_DAMAGE.to_bits()),
             pickup: AtomicCell::new(pickup),

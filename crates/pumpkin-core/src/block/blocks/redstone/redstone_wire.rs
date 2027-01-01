@@ -271,10 +271,6 @@ impl BlockBehaviour for RedstoneWireBlock {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Evaluator Logic (matching DefaultRedstoneWireEvaluator)
-// ---------------------------------------------------------------------------
-
 pub fn update_power_strength(world: &Arc<World>, pos: &BlockPos) {
     let (block, state) = world.get_block_and_state(pos);
     if block != &Block::REDSTONE_WIRE {
@@ -396,10 +392,6 @@ fn update_neighbors_of_neighboring_wires(world: &Arc<World>, pos: &BlockPos) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Connection & Shape Helper Functions
-// ---------------------------------------------------------------------------
-
 pub fn get_connection_state(
     world: &World,
     state: RedstoneWireProperties,
@@ -513,7 +505,7 @@ fn should_connect_to(
 }
 
 fn is_trapdoor(block: &Block) -> bool {
-    block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_TRAPDOORS)
+    block.has_built_in_tag(&pumpkin_data::tag::Block::MINECRAFT_TRAPDOORS)
 }
 
 fn can_survive(world: &dyn BlockAccessor, pos: &BlockPos) -> bool {

@@ -707,7 +707,7 @@ impl Raid {
             return false;
         }
         if !is_entity_chunk_live(&center_chunk) {
-            world.request_raid_entity_chunk(center_chunk);
+            world.request_entity_chunk(center_chunk);
             return false;
         }
         if !self.restoring_entities {
@@ -729,7 +729,7 @@ impl Raid {
                 if in_core && !loaded {
                     all_ready = false;
                 } else if loaded && !is_entity_chunk_live(&cp) {
-                    world.request_raid_entity_chunk(cp);
+                    world.request_entity_chunk(cp);
                     all_ready = false;
                 }
             }
@@ -987,12 +987,34 @@ impl Raids {
                 id,
                 Raid::new(id, raid_center_pos, world.level_info.load().difficulty),
             );
+            world.mark_raid_active();
             id
         });
         let raid = self.raid_map.get_mut(&id)?;
         let triggered = (!raid.is_started() || raid.raid_omen_level < Raid::MAX_RAID_OMEN_LEVEL)
             && raid.absorb_raid_omen(omen_amplifier);
         Some((id, triggered))
+    }
+
+    /// A raid already waiting on an unloaded village has no players or
+    /// raiders to update. A newly inactive raid still needs its last update
+    /// to remove the boss bar.
+    pub(super) fn tick_if_idle(&mut self, world: &World) -> bool {
+        if !self.raid_map.is_empty() {
+            let info = world.level_info.load();
+            if !info.game_rules.raids
+                || info.difficulty == Difficulty::Peaceful
+                || self.raid_map.values().any(|raid| {
+                    raid.active
+                        || raid.status != RaidStatus::Ongoing
+                        || world.level.is_chunk_loaded(&raid.center.chunk_position())
+                })
+            {
+                return false;
+            }
+        }
+        self.tick_counter += 1;
+        true
     }
 
     pub fn tick(&mut self, world: &Arc<World>) {

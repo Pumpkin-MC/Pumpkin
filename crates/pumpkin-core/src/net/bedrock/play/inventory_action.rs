@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::item::registry::should_try_block_placement;
+use pumpkin_data::item::Item;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_protocol::bedrock::server::inventory_transaction::HandSlot;
 
@@ -30,7 +31,12 @@ impl BedrockClient {
     }
 
     #[allow(clippy::too_many_lines, clippy::collapsible_if, clippy::unreachable)]
-    pub fn handle_inventory_action(&self, player: &Arc<Player>, packet: SInventoryTransaction) {
+    pub fn handle_inventory_action(
+        &self,
+        player: &Arc<Player>,
+        packet: SInventoryTransaction,
+        regions: &mut crate::world::PacketRegions<'_>,
+    ) {
         tracing::debug!("handle_inventory_action: packet={:?}", packet);
         let mut inventory_updated = false;
         let mut updates = Vec::new();
@@ -57,7 +63,7 @@ impl BedrockClient {
                             .get_slot(screen_slot)
                             .get_cloned_stack();
                         if !current_stack.is_empty() {
-                            player.drop_item(current_stack);
+                            player.throw_item(current_stack);
 
                             player_screen_handler
                                 .get_slot(screen_slot)
@@ -96,7 +102,7 @@ impl BedrockClient {
                 let old_stack = descriptor_to_stack(&action.old_item);
                 let new_stack = descriptor_to_stack(&action.new_item);
                 if old_stack.is_empty() && !new_stack.is_empty() {
-                    player.drop_item(new_stack);
+                    player.throw_item(new_stack);
                 }
             } else if let Some(window_id) = action.window_id {
                 if let Some(screen_slot) =
@@ -167,12 +173,12 @@ impl BedrockClient {
                     _ => BlockDirection::Up,
                 };
                 let world = player.world();
-                let block = world.get_block(&data.block_position);
                 let Some(server) = world.server.upgrade() else {
                     return;
                 };
 
                 if player.gamemode.load() == GameMode::Spectator {
+                    let block = world.get_block(&data.block_position);
                     if let Some(factory) = server.block_registry.get_screen_handler_factory(
                         block,
                         player,
@@ -187,6 +193,7 @@ impl BedrockClient {
 
                 if data.action_type.0 == 0 {
                     // Click block
+                    let block = world.get_block(&data.block_position);
                     let client_stack = descriptor_to_stack(&data.item_in_hand);
 
                     // TODO: don't use the client's stack; it can name an item the player doesn't
@@ -224,7 +231,10 @@ impl BedrockClient {
                             )
                         };
                         if let Some(used_stack) = used() {
-                            if before_use.is_damageable() && used_stack.is_empty() {
+                            if before_use.is_damageable()
+                                && used_stack.is_empty()
+                                && held_item.item == &Item::AIR
+                            {
                                 player.increment_stat(
                                     pumpkin_data::statistic::StatisticCategory::Broken,
                                     i32::from(before_use.item.id),
@@ -270,7 +280,9 @@ impl BedrockClient {
 
                     let server_held = player.inventory().held_item();
                     if !server_held.is_empty()
-                        && server_held.item.has_tag(&tag::Item::MINECRAFT_BOATS)
+                        && server_held
+                            .item
+                            .has_built_in_tag(&tag::Item::MINECRAFT_BOATS)
                     {
                         // Bedrock sends ClickBlock (not ClickAir) when placing a boat on a block.
                         if Arc::ptr_eq(&world, &player.world()) {
@@ -281,12 +293,12 @@ impl BedrockClient {
                     } else {
                         let mut stack = held_item;
                         // TODO: vanilla ItemStack.useOn awards ITEM_USED after Item.useOn, only on a successful item interaction
-                        if !stack.is_empty() {
-                            player.increment_stat(
-                                pumpkin_data::statistic::StatisticCategory::Used,
-                                stack.item.id as i32,
-                                1,
-                            );
+                        if !stack.is_empty()
+                            && server
+                                .item_registry
+                                .should_record_use_on(stack.item, || block)
+                        {
+                            crate::item::record_item_use(player, stack.item);
                             stack = player.inventory().held_item();
                         }
                         // A statistic handler may have moved the player to another world.
@@ -314,24 +326,17 @@ impl BedrockClient {
                                 if let Some(placed_block) =
                                     pumpkin_data::Block::from_item_id(item_id)
                                 {
-                                    let dummy_use_item_on =
-                                        pumpkin_protocol::java::server::play::SUseItemOn {
-                                            hand: VarInt(0),
-                                            position: data.block_position,
-                                            face: VarInt(i32::from(data.block_face)),
-                                            cursor_pos: data.click_position,
-                                            inside_block: false,
-                                            is_against_world_border: false,
-                                            sequence: VarInt(0),
-                                        };
+                                    let place_context = crate::block::BlockPlaceContext {
+                                        clicked_pos: data.block_position,
+                                        clicked_face: face,
+                                        cursor_pos: data.click_position,
+                                    };
 
                                     if let Ok(Some(_)) = server.block_registry.place_block(
                                         player,
                                         placed_block,
                                         &server,
-                                        &dummy_use_item_on,
-                                        data.block_position,
-                                        face,
+                                        &place_context,
                                         &stack,
                                     ) && player.gamemode.load() != GameMode::Creative
                                     {
@@ -386,11 +391,7 @@ impl BedrockClient {
                         player.inventory().set_stack_in_hand(hand, held.clone());
                     }
                     if !held.is_empty() {
-                        player.increment_stat(
-                            pumpkin_data::statistic::StatisticCategory::Used,
-                            held.item.id as i32,
-                            1,
-                        );
+                        crate::item::record_item_use(player, held.item);
                     }
 
                     let event = PlayerInteractEvent::new(
@@ -466,17 +467,13 @@ impl BedrockClient {
                                         .entity_equipment
                                         .lock()
                                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                    let equip_item = equipment_guard
-                                        .equipment
-                                        .entry(equippable.slot.clone())
-                                        .or_insert_with(|| ItemStack::EMPTY.clone());
-                                    if equip_item.is_empty() {
-                                        *equip_item = held.clone();
+                                    let current = equipment_guard.get(equippable.slot);
+                                    if current.is_empty() {
+                                        equipment_guard.put(equippable.slot, held.clone());
                                         held.decrement_unless_creative(player.gamemode.load(), 1);
                                     } else {
                                         let old_held = held.clone();
-                                        held = equip_item.clone();
-                                        *equip_item = old_held;
+                                        held = equipment_guard.put(equippable.slot, old_held);
                                     }
                                     drop(equipment_guard);
                                     player.inventory().set_stack_in_hand(hand, held.clone());
@@ -514,7 +511,7 @@ impl BedrockClient {
                 };
 
                 let world = player.world();
-                let Some(target) = world.get_entity_by_id(target_runtime_id) else {
+                let Some(target) = world.get_entity_or_part(target_runtime_id) else {
                     return;
                 };
                 if !player.can_interact_with_entity(target.as_ref(), 1.0) {
@@ -532,53 +529,17 @@ impl BedrockClient {
                     player.get_entity().is_sneaking(),
                 );
                 event = server.plugin_manager.fire_blocking(&server, event);
-                if event.cancelled || event.target.get_entity().is_removed() {
+                if event.cancelled {
                     return;
                 }
 
-                match event.action {
-                    ActionType::Interact | ActionType::InteractAt => {
-                        let mut stack = player.inventory().held_item();
-                        let item_id = stack.item.id;
-                        let before = stack.clone();
-                        let native_interaction = event.target.interact_with_hand(
-                            player,
-                            &mut stack,
-                            pumpkin_util::Hand::Right,
-                        );
-                        if !native_interaction
-                            .unwrap_or_else(|| event.target.interact(player, &mut stack))
-                        {
-                            server
-                                .item_registry
-                                .use_on_entity(&mut stack, player, event.target);
-                        }
-                        if native_interaction.is_none() && !stack.are_equal(&before) {
-                            player.increment_stat(
-                                pumpkin_data::statistic::StatisticCategory::Used,
-                                item_id as i32,
-                                1,
-                            );
-                            if before.is_damageable() && stack.is_empty() {
-                                player.increment_stat(
-                                    pumpkin_data::statistic::StatisticCategory::Broken,
-                                    item_id as i32,
-                                    1,
-                                );
-                                player.world().send_entity_status(
-                                    player.get_entity(),
-                                    crate::entity::equipment_break_status(
-                                        &EquipmentSlot::MAIN_HAND,
-                                    ),
-                                    ActorEventID::None,
-                                );
-                            }
-                        }
-                        // TODO: interaction and statistic listeners may change the hand, this write-back overwrites it
-                        player.inventory().set_held_item(stack);
-                    }
-                    ActionType::Attack => player.attack(&event.target),
-                }
+                Self::finish_entity_interaction(
+                    player,
+                    &server,
+                    event.target,
+                    event.action,
+                    regions,
+                );
             }
             TransactionData::ReleaseItem(_data) => {
                 let item_in_use = player
@@ -640,6 +601,60 @@ impl BedrockClient {
                     containers: container_infos,
                 }],
             });
+        }
+    }
+
+    pub(crate) fn finish_entity_interaction(
+        player: &Arc<Player>,
+        server: &Arc<Server>,
+        target: Arc<dyn EntityBase>,
+        action: ActionType,
+        regions: &mut crate::world::PacketRegions<'_>,
+    ) {
+        if target.get_entity().is_removed() {
+            return;
+        }
+        let Some(target) = regions.interaction_target(target, action) else {
+            return;
+        };
+        if !player.can_interact_with_entity(target.as_ref(), 1.0) {
+            return;
+        }
+        match action {
+            ActionType::Interact | ActionType::InteractAt => {
+                let mut stack = player.inventory().held_item();
+                let item_id = stack.item.id;
+                let before = stack.clone();
+                let native_interaction =
+                    target.interact_with_hand(player, &mut stack, pumpkin_util::Hand::Right);
+                if !native_interaction.unwrap_or_else(|| target.interact(player, &mut stack)) {
+                    server
+                        .item_registry
+                        .use_on_entity(&mut stack, player, &target);
+                }
+                if native_interaction.is_none() && !stack.are_equal(&before) {
+                    player.increment_stat(
+                        pumpkin_data::statistic::StatisticCategory::Used,
+                        item_id as i32,
+                        1,
+                    );
+                    if before.is_damageable() && stack.is_empty() {
+                        player.increment_stat(
+                            pumpkin_data::statistic::StatisticCategory::Broken,
+                            item_id as i32,
+                            1,
+                        );
+                        player.world().send_entity_status(
+                            player.get_entity(),
+                            crate::entity::equipment_break_status(&EquipmentSlot::MAIN_HAND),
+                            ActorEventID::None,
+                        );
+                    }
+                }
+                // TODO: interaction and statistic listeners may change the hand, this write-back overwrites it
+                player.inventory().set_held_item(stack);
+            }
+            ActionType::Attack => player.attack(&target),
         }
     }
 }

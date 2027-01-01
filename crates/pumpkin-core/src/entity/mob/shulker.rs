@@ -512,6 +512,7 @@ impl ShulkerEntity {
             }
             self.set_attach_face(face);
             self.play_entity_sound(Sound::EntityShulkerTeleport, 1.0, 1.0);
+            entity.cancel_gateway();
             entity.set_pos(new_pos);
             entity.velocity_dirty.store(true, Ordering::Relaxed);
             world.emit_game_event_with_context(

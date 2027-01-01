@@ -5,6 +5,7 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::LiteralCommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use pumpkin_data::translation;
 use pumpkin_protocol::IdOr;
 use pumpkin_protocol::java::client::dialog::DialogNBT;
 use pumpkin_protocol::java::client::play::{CPlayClearDialog, CPlayShowDialog};
@@ -31,12 +32,17 @@ impl CommandExecutor for DialogClearExecutor {
         }
 
         let msg = if count == 1 {
-            TextComponent::text(format!(
-                "Cleared dialog for {}",
-                targets[0].gameprofile.name
-            ))
+            pumpkin_macros::translate_cross!(
+                translation::java::COMMANDS_DIALOG_CLEAR_SINGLE,
+                translation::java::COMMANDS_DIALOG_CLEAR_SINGLE,
+                TextComponent::text(targets[0].gameprofile.name.clone())
+            )
         } else {
-            TextComponent::text(format!("Cleared dialogs for {count} players"))
+            pumpkin_macros::translate_cross!(
+                translation::java::COMMANDS_DIALOG_CLEAR_MULTIPLE,
+                translation::java::COMMANDS_DIALOG_CLEAR_MULTIPLE,
+                TextComponent::text(count.to_string())
+            )
         };
         context.source.send_feedback(msg, true);
 
@@ -66,9 +72,17 @@ impl CommandExecutor for DialogShowExecutor {
                 }
 
                 let msg = if count == 1 {
-                    TextComponent::text(format!("Showed dialog to {}", targets[0].gameprofile.name))
+                    pumpkin_macros::translate_cross!(
+                        translation::java::COMMANDS_DIALOG_SHOW_SINGLE,
+                        translation::java::COMMANDS_DIALOG_SHOW_SINGLE,
+                        TextComponent::text(targets[0].gameprofile.name.clone())
+                    )
                 } else {
-                    TextComponent::text(format!("Showed dialog to {count} players"))
+                    pumpkin_macros::translate_cross!(
+                        translation::java::COMMANDS_DIALOG_SHOW_MULTIPLE,
+                        translation::java::COMMANDS_DIALOG_SHOW_MULTIPLE,
+                        TextComponent::text(count.to_string())
+                    )
                 };
                 context.source.send_feedback(msg, true);
 

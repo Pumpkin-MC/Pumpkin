@@ -131,6 +131,7 @@ pub enum AdvancementTrigger {
     AvoidVibration,
     BeeNestDestroyed {
         block_id: String,
+        tool: ItemStack,
         num_bees_inside: i32,
     },
     ChanneledLightning {
@@ -268,7 +269,7 @@ impl Player {
         trigger: AdvancementTrigger,
     ) {
         if let Some(adv) = self.try_kill_advancements() {
-            self.award_kill(adv, trigger);
+            Self::award_kill(adv, trigger);
         } else {
             pending.push(trigger);
         }
@@ -291,13 +292,12 @@ impl Player {
                 break;
             };
             if let Some(trigger) = pending.pop() {
-                self.award_kill(adv, trigger);
+                Self::award_kill(adv, trigger);
             }
         }
     }
 
     pub(in crate::entity::player) fn award_kill(
-        &self,
         adv: std::sync::MutexGuard<'_, PlayerAdvancement>,
         trigger: AdvancementTrigger,
     ) {
@@ -317,21 +317,7 @@ impl Player {
             }
 
             AdvancementTrigger::KillMobNearSculkCatalyst => {
-                Self::evaluate_criteria(adv, "minecraft:kill_mob_near_sculk_catalyst", |_cond| {
-                    let pos = self.position().to_block_pos();
-                    let world = self.world();
-                    for dx in -8..=8 {
-                        for dy in -8..=8 {
-                            for dz in -8..=8 {
-                                let check = BlockPos::new(pos.0.x + dx, pos.0.y + dy, pos.0.z + dz);
-                                if world.get_block(&check) == &pumpkin_data::Block::SCULK_CATALYST {
-                                    return true;
-                                }
-                            }
-                        }
-                    }
-                    false
-                });
+                Self::evaluate_criteria(adv, "minecraft:kill_mob_near_sculk_catalyst", |_| true);
             }
 
             AdvancementTrigger::PlayerKilledEntity {
@@ -889,17 +875,38 @@ impl Player {
 
             AdvancementTrigger::BeeNestDestroyed {
                 block_id,
+                tool,
                 num_bees_inside,
             } => {
+                let enchants: Vec<(&str, u32)> = tool
+                    .get_data_component::<pumpkin_data::data_component_impl::EnchantmentsImpl>()
+                    .map_or_else(Vec::new, |e| {
+                        e.enchantment
+                            .iter()
+                            .filter_map(|(ench, lvl)| {
+                                u32::try_from(*lvl).ok().map(|l| (ench.name, l))
+                            })
+                            .collect()
+                    });
                 self.trigger_criterion_event("minecraft:bee_nest_destroyed", |cond| match cond {
                     CriterionConditions::BeeNestDestroyed {
                         block,
+                        item,
                         num_bees_inside: req_bees,
                     } => {
                         block
                             .as_ref()
                             .is_none_or(|b| predicate::matches_id(b, &block_id))
-                            && req_bees.is_none_or(|r| num_bees_inside >= r)
+                            && item.as_ref().is_none_or(|pred| {
+                                pred.matches(
+                                    tool.item.registry_key,
+                                    u32::from(tool.item_count),
+                                    &enchants,
+                                )
+                            })
+                            && req_bees
+                                .as_ref()
+                                .is_none_or(|r| r.matches(i64::from(num_bees_inside)))
                     }
                     CriterionConditions::Custom { .. } => true,
                     _ => false,

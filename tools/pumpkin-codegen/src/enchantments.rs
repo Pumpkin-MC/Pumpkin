@@ -1888,24 +1888,32 @@ pub fn build() -> TokenStream {
                 }
             }
 
+            /// The enchantments in `set` as loaded, in its order.
+            // TODO: enchantments a data pack adds are left out: gameplay only knows the
+            // built-in ones, not the loaded registry.
+            #[must_use]
+            pub fn members(set: crate::loaded_tags::HolderSet) -> Vec<&'static Self> {
+                set.ids()
+                    .iter()
+                    .filter_map(|&id| u8::try_from(id).ok().and_then(Self::from_id))
+                    .collect()
+            }
+
             pub fn can_enchant(&self, item: &'static Item) -> bool {
-                self.supported_items.1.contains(&item.id)
+                self.supported_items.contains(item.id)
             }
             pub fn is_primary_item(&self, item: &'static Item) -> bool {
-                if let Some(primary) = self.primary_items {
-                    primary.1.contains(&item.id)
-                } else {
-                    self.can_enchant(item)
-                }
+                self.can_enchant(item)
+                    && self.primary_items.is_none_or(|primary| primary.contains(item.id))
             }
             pub fn are_compatible(&self, other: &'static Enchantment) -> bool {
                 if self == other {
                     return false;
                 }
-                if let Some(tag) = self.exclusive_set && tag.1.contains(&(other.id as u16)) {
+                if let Some(tag) = self.exclusive_set && tag.contains(other.id as u16) {
                     return false;
                 }
-                if let Some(tag) = other.exclusive_set && tag.1.contains(&(self.id as u16)) {
+                if let Some(tag) = other.exclusive_set && tag.contains(self.id as u16) {
                     return false;
                 }
                 true
@@ -2068,10 +2076,9 @@ pub fn build() -> TokenStream {
                     victim_type.is_some_and(|t| t.has_tag(&EntityTypeTag::MINECRAFT_SENSITIVE_TO_SMITE))
                 } else if self == &Self::BANE_OF_ARTHROPODS {
                     victim_type.is_some_and(|t| t.has_tag(&EntityTypeTag::MINECRAFT_SENSITIVE_TO_BANE_OF_ARTHROPODS))
-                } else if self == &Self::IMPALING {
-                    victim_type.is_some_and(|t| t.has_tag(&EntityTypeTag::MINECRAFT_SENSITIVE_TO_IMPALING))
                 } else {
-                    false
+                    self == &Self::IMPALING
+                        && victim_type.is_some_and(|t| t.has_tag(&EntityTypeTag::MINECRAFT_SENSITIVE_TO_IMPALING))
                 };
 
                 if is_applicable {
@@ -2096,10 +2103,9 @@ pub fn build() -> TokenStream {
                     damage_type.has_tag(&DamageTypeTag::MINECRAFT_IS_EXPLOSION)
                 } else if self == &Self::PROJECTILE_PROTECTION {
                     damage_type.has_tag(&DamageTypeTag::MINECRAFT_IS_PROJECTILE)
-                } else if self == &Self::FEATHER_FALLING {
-                    damage_type.has_tag(&DamageTypeTag::MINECRAFT_IS_FALL)
                 } else {
-                    false
+                    self == &Self::FEATHER_FALLING
+                        && damage_type.has_tag(&DamageTypeTag::MINECRAFT_IS_FALL)
                 };
 
                 if is_applicable {

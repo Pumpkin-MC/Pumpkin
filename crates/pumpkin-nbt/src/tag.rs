@@ -10,6 +10,34 @@ use crate::{
     LIST_ID, LONG_ARRAY_ID, LONG_ID, SHORT_ID, STRING_ID, compound, deserializer, serializer,
 };
 
+/// Tests a partial compound match using vanilla's unordered list comparison.
+#[must_use]
+pub fn compare_compound(pattern: &NbtCompound, target: &NbtCompound) -> bool {
+    pattern.child_tags.iter().all(|(key, expected)| {
+        target
+            .get(key)
+            .is_some_and(|actual| compare_nbt(expected, actual))
+    })
+}
+
+/// Recursively compares whether `target` satisfies the `pattern`.
+#[must_use]
+pub fn compare_nbt(pattern: &NbtTag, target: &NbtTag) -> bool {
+    match (pattern, target) {
+        (NbtTag::Compound(expected), NbtTag::Compound(actual)) => {
+            compare_compound(expected, actual)
+        }
+        (NbtTag::List(expected), NbtTag::List(actual)) => {
+            expected.is_empty() == actual.is_empty()
+                && expected.len() <= actual.len()
+                && expected
+                    .iter()
+                    .all(|entry| actual.iter().any(|value| compare_nbt(entry, value)))
+        }
+        _ => pattern == target,
+    }
+}
+
 /// A value represented by one of the tag types defined by the NBT format.
 #[derive(Clone, Debug, PartialEq)]
 #[repr(u8)]
@@ -58,23 +86,24 @@ impl NbtTag {
         Ok(())
     }
 
-    /// Gets the element type of [`NbtTag::List`] the provided `Vec`
-    /// represents. If any elements in the `Vec` are found to be of
-    /// different types, this returns [`COMPOUND_ID`].
-    #[must_use]
-    fn get_list_element_type_id(list: &[Self]) -> u8 {
+    fn get_list_element_type_id(list: &[Self], wrap: bool) -> serializer::Result<u8> {
         let mut element_id = END_ID;
-
         for tag in list {
             let id = tag.get_type_id();
+            if !wrap && id == END_ID {
+                return Err(Error::InvalidListTag(id));
+            }
             if element_id == END_ID {
                 element_id = id;
             } else if element_id != id {
-                return COMPOUND_ID;
+                return if wrap {
+                    Ok(COMPOUND_ID)
+                } else {
+                    Err(Error::InvalidListTag(id))
+                };
             }
         }
-
-        element_id
+        Ok(element_id)
     }
 
     /// Tries to unwrap (flatten) a wrapped `NbtTag`. If there is a wrapped tag, it is returned.
@@ -157,15 +186,18 @@ impl NbtTag {
                     return Err(Error::LargeLength(len));
                 }
 
-                let list_element_id = Self::get_list_element_type_id(&list);
+                let wrap = w.uses_list_wrappers();
+                let list_element_id = Self::get_list_element_type_id(&list, wrap)?;
 
                 w.write_u8(list_element_id)?;
                 w.write_i32(len as i32)?;
                 for nbt_tag in list {
-                    // Since tags in the same list tag must have the same type,
-                    // we need to handle those of different tag types by
-                    // wrapping them in `NbtCompound`s if needed.
-                    Self::wrap_tag_if_needed(list_element_id, nbt_tag).serialize_data(w)?;
+                    let tag = if wrap {
+                        Self::wrap_tag_if_needed(list_element_id, nbt_tag)
+                    } else {
+                        nbt_tag
+                    };
+                    tag.serialize_data(w)?;
                 }
             }
             Self::Compound(compound) => {
@@ -377,8 +409,11 @@ impl NbtTag {
                     if tag.get_type_id() != tag_type_id {
                         return Err(Error::InvalidListTag(tag.get_type_id()));
                     }
-                    // Try unwrapping the tag.
-                    list.push(Self::flatten(tag));
+                    list.push(if reader.uses_list_wrappers() {
+                        Self::flatten(tag)
+                    } else {
+                        tag
+                    });
                 }
                 Ok(Self::List(list))
             }
@@ -496,6 +531,21 @@ impl NbtTag {
             Self::Long(long) => Some(long as i32),
             Self::Float(float) => Some(float.floor() as i32),
             Self::Double(double) => Some(double.floor() as i32),
+            _ => None,
+        }
+    }
+
+    /// Converts any numeric tag to a long, `NumericTag.longValue`.
+    #[must_use]
+    #[expect(clippy::cast_possible_truncation)]
+    pub fn as_numeric_long(&self) -> Option<i64> {
+        match *self {
+            Self::Byte(byte) => Some(byte.into()),
+            Self::Short(short) => Some(short.into()),
+            Self::Int(int) => Some(int.into()),
+            Self::Long(long) => Some(long),
+            Self::Float(float) => Some(float.floor() as i64),
+            Self::Double(double) => Some(double.floor() as i64),
             _ => None,
         }
     }

@@ -6,7 +6,7 @@ use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, BlockHitResult, BrokenArgs, CanPlaceAtArgs, ExplodeArgs,
     GetStateForNeighborUpdateArgs, NormalUseArgs, OnNeighborUpdateArgs, OnPlaceArgs,
-    OnProjectileHitArgs, OnSyncedBlockEventArgs, PathComputationType, PlacedArgs,
+    OnProjectileHitArgs, OnSyncedBlockEventArgs, PathComputationType,
 };
 use crate::entity::EntityBase;
 use crate::world::World;
@@ -80,8 +80,8 @@ fn is_point_on_bell(
     if hit.face == &BlockDirection::Up || hit.face == &BlockDirection::Down {
         return false;
     }
-    if hit.cursor_pos.y <= 0.8124f32 {
-        match attachment {
+    hit.cursor_pos.y <= 0.8124f32
+        && match attachment {
             BellAttachment::Floor => {
                 hit.face.to_axis() == block_face.to_block_direction().to_axis()
             }
@@ -90,9 +90,6 @@ fn is_point_on_bell(
             }
             BellAttachment::Ceiling => true,
         }
-    } else {
-        false
-    }
 }
 
 #[pumpkin_block("minecraft:bell")]
@@ -162,11 +159,6 @@ impl BlockBehaviour for BellBlock {
     fn broken(&self, args: BrokenArgs<'_>) {
         let world: &World = args.world;
         world.remove_block_entity(args.position);
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        args.world
-            .add_block_entity(Arc::new(BellBlockEntity::new(*args.position)));
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {

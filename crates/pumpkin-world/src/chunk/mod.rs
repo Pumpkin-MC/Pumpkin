@@ -10,10 +10,10 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use std::sync::RwLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, RwLock};
 use thiserror::Error;
 
 pub mod format;
@@ -44,10 +44,14 @@ pub enum ChunkReadingError {
 
 impl ChunkReadingError {
     #[must_use]
-    pub const fn is_unsupported_data_version(&self) -> bool {
+    /// The chunk was saved in a version this build can't read, so it must stay untouched.
+    pub const fn is_unsupported_version(&self) -> bool {
         matches!(
             self,
-            Self::ParsingError(ChunkParsingError::UnsupportedDataVersion(_))
+            Self::ParsingError(
+                ChunkParsingError::UnsupportedDataVersion(_)
+                    | ChunkParsingError::UnsupportedPumpVersion(_)
+            )
         )
     }
 }
@@ -168,6 +172,9 @@ pub struct ChunkData {
     /// Incremented under the pending block entities lock when new live snapshots are installed.
     pub block_entity_snapshot_revision: AtomicU64,
     pub pending_block_entities: std::sync::Mutex<FxHashMap<BlockPos, NbtCompound>>,
+    // Shared with proto-chunk rebuilds so relighting cannot replay consumed spawns.
+    pub(crate) generation_entities:
+        Arc<std::sync::Mutex<crate::generation::entity::GenerationBatch>>,
     pub light_engine: std::sync::Mutex<ChunkLight>,
     pub light_populated: AtomicBool,
     pub status: ChunkStatus,
@@ -184,31 +191,50 @@ pub struct ChunkData {
     pub structure_spawn_bounds: StructureSpawnCache,
 }
 
+#[derive(Default)]
 pub struct ChunkEntityData {
     /// Chunk X
     pub x: i32,
     /// Chunk Z
     pub z: i32,
     pub data: std::sync::Mutex<Vec<NbtCompound>>,
-    /// Whether the live entity list is authoritative. Activation consumes `data`, and
-    /// unloading restores the saved records and clears this flag.
+    /// Set once all saved entities have been registered in the world.
     pub live: AtomicBool,
+    /// Prevents unloading or eviction while the world registers the entities.
+    pub activation_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Changes after registration so a save can detect an outdated snapshot.
+    pub activation_revision: AtomicU64,
+    /// Serialized with the records under the data lock, even if every mob has since left.
+    pub(crate) applied_generation: AtomicU64,
+    /// The first save must include the original records alongside their batch ID.
+    pub(crate) generation_pending_sync: AtomicBool,
 
     pub dirty: AtomicBool,
 }
 
 impl ChunkEntityData {
-    /// Activation publishes entities under the data lock before setting the live flag.
-    #[must_use]
-    pub fn is_live_for_save(&self) -> bool {
-        if self.live.load(std::sync::atomic::Ordering::Acquire) {
-            return true;
-        }
-        let _data = self
+    /// Publish the records and their batch ID together so a save sees both or neither.
+    pub fn finish_generation(&self, batch: u64, records: Vec<NbtCompound>) {
+        let mut data = self
             .data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.live.load(std::sync::atomic::Ordering::Acquire)
+        data.extend(records);
+        self.dirty.store(true, std::sync::atomic::Ordering::Release);
+        self.applied_generation
+            .store(batch, std::sync::atomic::Ordering::Release);
+        self.generation_pending_sync.store(true, Ordering::Release);
+    }
+
+    /// Returns the revision published after all entities in this chunk were registered.
+    #[must_use]
+    pub fn live_revision(&self) -> Option<u64> {
+        self.live
+            .load(std::sync::atomic::Ordering::Acquire)
+            .then(|| {
+                self.activation_revision
+                    .load(std::sync::atomic::Ordering::Acquire)
+            })
     }
 }
 
@@ -221,6 +247,7 @@ impl ChunkEntityData {
 pub struct ChunkSections {
     pub count: usize,
     pub block_sections: RwLock<Box<[BlockPalette]>>,
+    block_revision: AtomicU64,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
     pub randomly_ticking_mask: RandomTickMask,
     pub biome_sections: RwLock<Box<[BiomePalette]>>,
@@ -568,6 +595,7 @@ impl ChunkSections {
         Self {
             count: num_sections,
             block_sections: RwLock::new(block_sections),
+            block_revision: AtomicU64::new(0),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
@@ -593,11 +621,18 @@ impl ChunkSections {
         Self {
             count,
             block_sections: RwLock::new(block_sections),
+            block_revision: AtomicU64::new(0),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
             min_y,
         }
+    }
+
+    /// Identifies block changes within this chunk's lifetime, including between saves.
+    #[must_use]
+    pub fn block_revision(&self) -> u64 {
+        self.block_revision.load(Ordering::Acquire)
     }
 
     #[must_use]
@@ -774,6 +809,7 @@ impl ChunkSections {
             if replaced_block_state_id == block_state_id {
                 return Some(replaced_block_state_id);
             }
+            self.block_revision.fetch_add(1, Ordering::Release);
 
             if (has_random_ticks(block_state_id) || has_random_ticking_fluid(block_state_id))
                 && random_tick_sections_guard.is_none()
@@ -875,6 +911,38 @@ impl ChunkSections {
 }
 
 impl ChunkData {
+    /// Return spawns that still need to be registered. The caller holds the entity
+    /// chunk's activation lock, but can release the terrain lock before firing events.
+    pub fn pending_generated_entities(
+        &self,
+        chunk: &ChunkEntityData,
+    ) -> Option<(u64, Vec<crate::generation::entity::GeneratedEntity>)> {
+        let batch = self
+            .generation_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if batch.entities.is_empty()
+            || chunk
+                .applied_generation
+                .load(std::sync::atomic::Ordering::Acquire)
+                == batch.id
+        {
+            return None;
+        }
+        Some((batch.id, batch.entities.clone()))
+    }
+
+    pub(crate) fn clear_generated_entities(&self, saved: u64) {
+        let mut batch = self
+            .generation_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if batch.id == saved && saved != 0 {
+            *batch = crate::generation::entity::GenerationBatch::default();
+            self.dirty.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
     #[must_use]
     pub fn empty(x: i32, z: i32) -> Self {
         Self {
@@ -886,6 +954,7 @@ impl ChunkData {
             fluid_ticks: ChunkTickScheduler::default(),
             block_entity_snapshot_revision: AtomicU64::new(0),
             pending_block_entities: std::sync::Mutex::new(FxHashMap::default()),
+            generation_entities: Arc::default(),
             light_engine: std::sync::Mutex::new(ChunkLight::default()),
             light_populated: std::sync::atomic::AtomicBool::new(false),
             status: ChunkStatus::Full,
@@ -1029,6 +1098,7 @@ impl ChunkData {
         }
 
         if modified {
+            self.section.block_revision.fetch_add(1, Ordering::Release);
             self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
         }
 
@@ -1199,6 +1269,12 @@ pub enum ChunkParsingError {
         mc_version = crate::CURRENT_MC_VERSION
     )]
     UnsupportedDataVersion(i32),
+    /// Written by a newer Pumpkin; loading must not regenerate and overwrite it.
+    #[error(
+        "Unsupported Pump chunk version {0} (this build reads up to {max}); it was saved by a newer Pumpkin",
+        max = crate::chunk::format::PUMP_CHUNK_VERSION
+    )]
+    UnsupportedPumpVersion(u8),
     #[error("Error deserializing chunk: {0}")]
     ErrorDeserializingChunk(String),
 }
@@ -1206,7 +1282,7 @@ pub enum ChunkParsingError {
 #[derive(Error, Debug)]
 pub enum ChunkSerializingError {
     #[error("Error serializing chunk: {0}")]
-    ErrorSerializingChunk(pumpkin_nbt::Error),
+    ErrorSerializingChunk(#[from] pumpkin_nbt::Error),
     #[error("The name of biome raw ID {0} is too long for Pump")]
     BiomeNameTooLong(u8),
 }

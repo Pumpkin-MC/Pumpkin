@@ -4,8 +4,7 @@ use std::sync::Mutex;
 use crate::block::entities::ender_chest::EnderChestBlockEntity;
 use crate::block::{
     BlockBehaviour, GetScreenHandlerFactoryArgs, GetStateForNeighborUpdateArgs, NormalUseArgs,
-    OnPlaceArgs, OnSyncedBlockEventArgs, PathComputationType, PlacedArgs,
-    registry::BlockActionResult,
+    OnPlaceArgs, OnSyncedBlockEventArgs, PathComputationType, registry::BlockActionResult,
 };
 use crate::world::World;
 use pumpkin_data::block_properties::LadderLikeProperties;
@@ -35,15 +34,16 @@ impl ScreenHandlerFactory for EnderChestScreenFactory {
         player_inventory: &Arc<PlayerInventory>,
         player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler> {
-        if !player.is_spectator()
-            && let Some(tracker) = &self.tracker
-        {
-            self.inventory.set_tracker(tracker.clone());
-        }
         let handler = create_generic_9x3(sync_id, player_inventory, self.inventory.clone(), player);
         let concrete_arc = Arc::new(Mutex::new(handler));
 
         Some(concrete_arc as SharedScreenHandler)
+    }
+
+    fn on_opened(&self) {
+        if let Some(tracker) = &self.tracker {
+            self.inventory.set_tracker(tracker.clone());
+        }
     }
 
     fn get_display_name(&self) -> TextComponent {
@@ -144,11 +144,6 @@ impl BlockBehaviour for EnderChestBlock {
             inventory: inventory.clone(),
             tracker: Some(tracker),
         }))
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let block_entity = EnderChestBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(block_entity));
     }
 
     fn is_pathfindable(&self, _state: &BlockState, _computation_type: PathComputationType) -> bool {

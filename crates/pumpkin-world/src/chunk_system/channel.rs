@@ -117,6 +117,7 @@ impl LevelChannel {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         while lock.0.is_none()
             && lock.1.is_none()
+            && level.pending_deletions.is_empty()
             && !level.should_unload.load(SeqCst)
             && !level.should_save.load(SeqCst)
             && !level.shut_down_chunk_system.load(SeqCst)

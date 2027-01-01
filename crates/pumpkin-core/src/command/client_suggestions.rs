@@ -469,6 +469,7 @@ const fn bedrock_param_type(arg: &ArgumentType) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::TestServer;
     use std::{
         sync::{
             Arc, Mutex,
@@ -571,15 +572,8 @@ mod tests {
         }
     }
 
-    async fn test_server_and_player() -> Result<
-        (
-            tempfile::TempDir,
-            Arc<Server>,
-            Arc<Player>,
-            tokio::io::DuplexStream,
-        ),
-        Box<dyn std::error::Error>,
-    > {
+    fn test_server_and_player()
+    -> Result<(TestServer, Arc<Player>, tokio::io::DuplexStream), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let basic = BasicConfiguration {
             default_level_name: directory
@@ -593,14 +587,16 @@ mod tests {
         };
         let mut advanced = AdvancedConfiguration::default();
         advanced.networking.bedrock.online_mode = false;
-        let server = Server::new(
-            basic,
-            advanced,
-            TelemetryConfig::default(),
-            VanillaData::default(),
-            vec![],
-        )
-        .await?;
+        let server = TestServer::configured(
+            directory,
+            Server::new(
+                basic,
+                advanced,
+                TelemetryConfig::default(),
+                VanillaData::default(),
+                vec![],
+            ),
+        )?;
         let world = server.worlds.load().first().cloned().ok_or("No world")?;
         let (transport, peer) = tokio::io::duplex(65536);
         let (read, write) = tokio::io::split(transport);
@@ -629,13 +625,13 @@ mod tests {
             &world,
             GameMode::Survival,
         ));
-        Ok((directory, server, player, peer))
+        Ok((server, player, peer))
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn command_send_event_filters_root_commands_without_adding_unpermitted_ones()
     -> Result<(), Box<dyn std::error::Error>> {
-        let (_dir, server, player, peer) = test_server_and_player().await?;
+        let (server, player, peer) = test_server_and_player()?;
 
         let mut dispatcher = CommandDispatcher::default();
         dispatcher.register(command("allowed_cmd", "allowed").executes(NoopExecutor));
@@ -686,7 +682,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn command_preprocess_event_can_cancel_or_rewrite_commands()
     -> Result<(), Box<dyn std::error::Error>> {
-        let (_dir, server, player, _peer) = test_server_and_player().await?;
+        let (server, player, _peer) = test_server_and_player()?;
 
         let executions = Arc::new(AtomicUsize::new(0));
         server.command_dispatcher.rcu(|dispatcher| {

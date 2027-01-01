@@ -7,9 +7,11 @@ use crate::world::World;
 /// An event that occurs when a brewing stand starts brewing.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct BrewingStartEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,
+    #[event(writable)]
     pub brewing_time: i32,
 }
 
