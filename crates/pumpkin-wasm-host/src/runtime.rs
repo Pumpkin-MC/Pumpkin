@@ -615,8 +615,8 @@ mod tests {
     use wasm_encoder::{ComponentBuilder, ComponentExportKind, ComponentTypeRef, InstanceType};
 
     use super::{
-        PluginInitError, SocketPolicy, permissions, plugin_api_version,
-        socket_policy_for_permissions,
+        Component, PluginInitError, SocketPolicy, new_engine, permissions, plugin_api_version,
+        setup_linker, socket_policy_for_permissions,
     };
 
     const PORT: u16 = 25_565;
@@ -653,6 +653,52 @@ mod tests {
             plugin_api_version(&component(Some(version), &[])),
             Ok(detected) if detected == version
         ));
+    }
+
+    /// A plugin built when `event-type` had only one case, as if every other was added since.
+    #[test]
+    fn plugins_built_before_an_event_was_added_still_link() -> wasmtime::Result<()> {
+        let cache = tempfile::tempdir()?;
+        let engine =
+            new_engine(cache.path()).map_err(|error| wasmtime::Error::msg(error.to_string()))?;
+        let plugin = Component::new(
+            &engine,
+            r#"(component
+                (import "pumpkin:plugin/context@0.2.1" (instance
+                    (export "context" (type $context (sub resource)))
+                    (type $event (enum "player-chat"))
+                    (export "event-type" (type $event-type (eq $event)))
+                    (type $priority (enum "highest" "high" "normal" "low" "lowest"))
+                    (export "event-priority" (type $event-priority (eq $priority)))
+                    (export "[method]context.register-event" (func
+                        (param "self" (borrow $context))
+                        (param "handler-id" u32)
+                        (param "event-type" $event-type)
+                        (param "event-priority" $event-priority)
+                        (param "blocking" bool)))
+                ))
+            )"#,
+        )?;
+        setup_linker(&engine)?.instantiate_pre(&plugin)?;
+        Ok(())
+    }
+
+    #[test]
+    fn every_event_is_found_by_its_wit_case() {
+        let wit = include_str!("../../pumpkin-plugin-wit/v0.2/event.wit");
+        let (_, cases) = wit.split_once("enum event-type {").expect("event enum");
+        let (cases, _) = cases.split_once('}').expect("end of the event enum");
+        let mut found = std::collections::HashSet::new();
+        for case in cases
+            .lines()
+            .map(|line| line.trim().trim_end_matches(','))
+            .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        {
+            let event = crate::events::event_type_from_case(case);
+            assert!(event.is_some(), "{case}");
+            assert!(found.insert(event.map(|event| event as u32)), "{case}");
+        }
+        assert!(found.len() > 280);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::{Arc, atomic::Ordering};
 
 use pumpkin_data::{attributes::Attributes, sound::Sound};
@@ -50,8 +51,16 @@ impl CubeMob for MagmaCubeEntity {
     fn set_size(&self, size: i32, update_health: bool) {
         let actual_size = cube_mob::set_cube_mob_size(self, size, update_health);
         let living = &self.get_mob_entity().living_entity;
-        living.set_attribute_base(&Attributes::ATTACK_DAMAGE, f64::from(actual_size));
-        living.set_attribute_base(&Attributes::ARMOR, f64::from(size.wrapping_mul(3)));
+        living.set_attribute_base(
+            &Attributes::ATTACK_DAMAGE,
+            f64::from(actual_size),
+            AttributeCause::Mob(AttributeMobCause::Behavior),
+        );
+        living.set_attribute_base(
+            &Attributes::ARMOR,
+            f64::from(size.wrapping_mul(3)),
+            AttributeCause::Mob(AttributeMobCause::Behavior),
+        );
     }
 
     fn can_deal_damage(&self) -> bool {

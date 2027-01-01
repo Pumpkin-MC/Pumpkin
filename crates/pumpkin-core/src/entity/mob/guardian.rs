@@ -377,6 +377,7 @@ impl Mob for GuardianEntity {
 
 #[cfg(test)]
 mod tests {
+    use crate::plugin::api::events::entity::AttributeCause;
     use std::sync::{Arc, atomic::Ordering::Relaxed};
 
     use pumpkin_data::{
@@ -448,7 +449,7 @@ mod tests {
                 Vector3::new(8.5, 64.0, 4.5),
                 &EntityType::SQUID,
             )));
-            squid.set_max_health(20.0);
+            squid.set_max_health(20.0, AttributeCause::Unknown);
             squid.set_health(20.0);
             let full = squid.health.load();
             if impaling {
@@ -459,10 +460,11 @@ mod tests {
                     .set_item_slot(&EquipmentSlot::MAIN_HAND, trident);
             } else {
                 // Isolate the magic hit, normally masked by the stronger melee hit.
-                guardian
-                    .mob_entity
-                    .living_entity
-                    .set_attribute_base(&Attributes::ATTACK_DAMAGE, 0.0);
+                guardian.mob_entity.living_entity.set_attribute_base(
+                    &Attributes::ATTACK_DAMAGE,
+                    0.0,
+                    AttributeCause::Unknown,
+                );
             }
             guardian.mob_entity.set_target(Some(squid.clone()));
             let entity = guardian.get_entity();

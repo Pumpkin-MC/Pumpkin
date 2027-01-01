@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -83,6 +84,7 @@ pub trait CubeMob: Mob {
         self.get_mob_entity().living_entity.set_attribute_base(
             &Attributes::MAX_HEALTH,
             f64::from(actual_size * actual_size),
+            AttributeCause::Mob(AttributeMobCause::Behavior),
         );
     }
 
@@ -181,7 +183,11 @@ pub fn set_cube_mob_size(cube: &dyn CubeMob, size: i32, update_health: bool) -> 
     }
 
     cube.set_cube_mob_health(actual_size);
-    living.set_attribute_base(&Attributes::MOVEMENT_SPEED, f64::from(0.2 + 0.1 * scale));
+    living.set_attribute_base(
+        &Attributes::MOVEMENT_SPEED,
+        f64::from(0.2 + 0.1 * scale),
+        AttributeCause::Mob(AttributeMobCause::Behavior),
+    );
     if update_health {
         living.set_health(living.get_max_health());
     }

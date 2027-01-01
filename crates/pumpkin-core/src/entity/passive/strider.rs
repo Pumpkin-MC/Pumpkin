@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -20,7 +21,7 @@ use uuid::Uuid;
 
 use crate::block::PathComputationType;
 use crate::entity::ai::pathfinder::node::PathType;
-use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::entity::attributes::{ModifierOperation, ModifierSpec};
 use crate::entity::mob::spawn::{
     EntitySpawnReason, SpawnGroupData, SpawnRuleLevel, finalize_spawn,
 };
@@ -48,8 +49,12 @@ use crate::entity::{
 use crate::plugin::api::events::entity::strider_temperature_change::StriderTemperatureChangeEvent;
 use crate::world::World;
 
-pub const SUFFOCATING_MODIFIER_ID: &str = "minecraft:suffocating";
-pub const SUFFOCATING_MODIFIER_AMOUNT: f64 = -0.340_000_003_576_278_7;
+pub const SUFFOCATING_SPEED: ModifierSpec = ModifierSpec::new(
+    &Attributes::MOVEMENT_SPEED,
+    "minecraft:suffocating",
+    -0.340_000_003_576_278_7,
+    ModifierOperation::AddMultipliedBase,
+);
 const STRIDER_LIQUID_COLLISION_SHAPE: BoundingBox =
     BoundingBox::new_array([0.0, 0.0, 0.0], [1.0, 0.5, 1.0]);
 
@@ -213,22 +218,10 @@ impl StriderEntity {
             pumpkin_data::tracked_data::strider::DATA_SUFFOCATING,
             suffocating,
         );
-        self.mob_entity
-            .living_entity
-            .update_attribute(&Attributes::MOVEMENT_SPEED, |inst| {
-                if suffocating {
-                    inst.add_or_replace_modifier(Modifier {
-                        id: SUFFOCATING_MODIFIER_ID.to_string(),
-                        amount: SUFFOCATING_MODIFIER_AMOUNT,
-                        operation: ModifierOperation::MultiplyBase,
-                    });
-                } else {
-                    inst.remove_modifier(SUFFOCATING_MODIFIER_ID);
-                }
-            });
-        crate::entity::attributes::send_attribute_updates_for_living(
-            &self.mob_entity.living_entity,
-            vec![Attributes::MOVEMENT_SPEED],
+        self.mob_entity.living_entity.toggle_modifier(
+            &SUFFOCATING_SPEED,
+            suffocating,
+            AttributeCause::Mob(AttributeMobCause::Behavior),
         );
     }
 
@@ -652,7 +645,7 @@ mod tests {
             .get_attribute_value(&Attributes::MOVEMENT_SPEED);
         assert!(cold_speed < base_speed);
 
-        let expected = base_speed * (1.0 + SUFFOCATING_MODIFIER_AMOUNT);
+        let expected = base_speed * (1.0 + SUFFOCATING_SPEED.amount);
         assert!((cold_speed - expected).abs() < 1e-6);
 
         strider.set_suffocating(false);
@@ -663,6 +656,24 @@ mod tests {
             .get_attribute_value(&Attributes::MOVEMENT_SPEED);
         assert!((restored_speed - base_speed).abs() < 1e-6);
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn suffocating_replaces_a_modifier_a_command_added() -> TestResult {
+        let world = TestWorld::new();
+        let strider = create_strider(&world);
+        let living = &strider.mob_entity.living_entity;
+        living.add_new_permanent_attribute_modifier(
+            &Attributes::MOVEMENT_SPEED,
+            SUFFOCATING_SPEED.modifier(0.5),
+            AttributeCause::Command,
+        );
+        strider.set_suffocating(true);
+        assert_eq!(
+            living.get_attribute_modifier(&Attributes::MOVEMENT_SPEED, SUFFOCATING_SPEED.id),
+            Some((SUFFOCATING_SPEED.amount, SUFFOCATING_SPEED.operation))
+        );
         Ok(())
     }
 

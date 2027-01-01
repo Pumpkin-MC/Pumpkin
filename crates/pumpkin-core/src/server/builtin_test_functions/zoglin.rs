@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::AttributeCause;
 use std::sync::{
     Arc,
     atomic::{AtomicI32, Ordering},
@@ -189,7 +190,7 @@ pub(super) async fn test_zoglin_parity(test: GameTestContext) -> GameTestResult<
     let cow_living = cow_entity
         .get_living_entity()
         .ok_or_else(|| GameTestError::World("Spawned Cow is not a LivingEntity".to_string()))?;
-    cow_living.set_attribute_base(&Attributes::MAX_HEALTH, 100.0);
+    cow_living.set_attribute_base(&Attributes::MAX_HEALTH, 100.0, AttributeCause::Unknown);
     cow_living.set_health(100.0);
     let initial_cow_health = cow_living.health.load();
 

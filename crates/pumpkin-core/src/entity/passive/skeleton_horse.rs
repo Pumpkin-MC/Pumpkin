@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicI32, Ordering},
@@ -95,6 +96,7 @@ crate::impl_abstract_horse!(
             self.mob_entity.living_entity.set_attribute_base(
                 &Attributes::JUMP_STRENGTH,
                 generate_jump_strength(|| rng.random()),
+                AttributeCause::Mob(AttributeMobCause::Spawn),
             );
         }
 

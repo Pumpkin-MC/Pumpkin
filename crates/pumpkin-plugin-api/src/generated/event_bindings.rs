@@ -287,6 +287,7 @@ event_kinds! {
         LingeringPotionSplashEvent => LingeringPotionSplash, get_lingering_potion_splash, set_lingering_potion_splash;
         PotionSplashEvent => PotionSplash, get_potion_splash, set_potion_splash;
         RaidStopEvent => RaidStop, get_raid_stop, set_raid_stop;
+        EntityAttributeChangeEvent => EntityAttributeChange, get_entity_attribute_change, set_entity_attribute_change;
     }
     extensions {
         PlayerTeleportEvent => teleport_details, set_teleport_details, TeleportDetails;

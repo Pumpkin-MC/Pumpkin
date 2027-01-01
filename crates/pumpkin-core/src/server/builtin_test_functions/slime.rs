@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::AttributeCause;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -255,7 +256,7 @@ pub(super) async fn test_slime_scales_in_place(test: GameTestContext) -> GameTes
             let slime = scaled.clone();
             async move {
                 if let Some(living) = slime.get_living_entity() {
-                    living.set_attribute_base(&Attributes::SCALE, 4.0);
+                    living.set_attribute_base(&Attributes::SCALE, 4.0, AttributeCause::Unknown);
                 }
                 Ok(())
             }

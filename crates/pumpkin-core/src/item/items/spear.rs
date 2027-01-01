@@ -84,13 +84,13 @@ impl ItemBehaviour for SpearItem {
         };
 
         let tps = f64::from(server.basic_config.tps);
-        let attack_delay = tps / Self::attack_speed(player, stack);
+        let attack_delay = tps / Self::attack_speed(player, stack, true);
         let elapsed = f64::from(player.last_attacked_ticks.load(Ordering::Acquire));
         if elapsed + 5.0 < attack_delay {
             return;
         }
 
-        let damage = Self::attack_damage(player, stack) as f32;
+        let damage = Self::attack_damage(player, stack, true) as f32;
         let mut hit_count = 0;
         for target in Self::targets_in_range(player, &server, stack) {
             if Self::stab_attack(
@@ -191,9 +191,11 @@ impl SpearItem {
         let mut magic_boost = Self::enchantment_damage(stack, target_entity) as f32;
         if !Self::is_using_hand(player, hand) {
             let tps = f64::from(server.basic_config.tps);
-            let charge =
-                player.get_attack_cooldown_progress(tps, 0.5, Self::attack_speed(player, stack))
-                    as f32;
+            let charge = player.get_attack_cooldown_progress(
+                tps,
+                0.5,
+                Self::attack_speed(player, stack, hand == Hand::Right),
+            ) as f32;
             magic_boost *= charge;
             base_damage *= charge.mul_add(charge * 0.8, 0.2);
         }
@@ -444,12 +446,13 @@ impl SpearItem {
                 == Some(hand)
     }
 
-    fn attack_damage(player: &Player, stack: &ItemStack) -> f64 {
+    fn attack_damage(player: &Player, stack: &ItemStack, main_hand: bool) -> f64 {
         let mut damage = Self::attribute_with_item_modifier(
             player,
             stack,
             &Attributes::ATTACK_DAMAGE,
             "minecraft:base_attack_damage",
+            main_hand,
         );
         if let Some(strength) = player.living_entity.get_effect(&StatusEffect::STRENGTH) {
             damage += 3.0 * (f64::from(strength.amplifier) + 1.0);
@@ -460,12 +463,13 @@ impl SpearItem {
         damage.max(0.0)
     }
 
-    fn attack_speed(player: &Player, stack: &ItemStack) -> f64 {
+    fn attack_speed(player: &Player, stack: &ItemStack, main_hand: bool) -> f64 {
         Self::attribute_with_item_modifier(
             player,
             stack,
             &Attributes::ATTACK_SPEED,
             "minecraft:base_attack_speed",
+            main_hand,
         )
         .max(f64::EPSILON)
     }
@@ -475,9 +479,14 @@ impl SpearItem {
         stack: &ItemStack,
         attribute: &Attributes,
         modifier_id: &str,
+        main_hand: bool,
     ) -> f64 {
         let living = &player.living_entity;
         let value = living.get_attribute_value(attribute);
+        // The main hand's modifiers are live on the attribute, or a plugin refused them.
+        if main_hand {
+            return value;
+        }
         let already_applied = living
             .attributes
             .read()
@@ -487,7 +496,7 @@ impl SpearItem {
                 instance
                     .modifiers
                     .iter()
-                    .any(|modifier| modifier.id == modifier_id)
+                    .any(|modifier| &*modifier.id == modifier_id)
             });
         if already_applied {
             return value;

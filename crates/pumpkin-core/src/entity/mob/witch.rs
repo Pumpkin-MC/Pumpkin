@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -25,7 +26,7 @@ use crate::entity::{
         look_at_entity::LookAtEntityGoal, ranged_attack::RangedAttackGoal, revenge::RevengeGoal,
         swim::SwimGoal, to_goal_ticks, wander_around::WanderAroundGoal,
     },
-    attributes::{Modifier, ModifierOperation},
+    attributes::{ModifierOperation, ModifierSpec},
     custom_sound::CustomSound,
     living::LivingEntity,
     mob::{
@@ -43,8 +44,12 @@ use crate::plugin::api::events::entity::entity_target::TargetReason;
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
 
-const SPEED_MODIFIER_DRINKING_ID: &str = "minecraft:drinking";
-const SPEED_MODIFIER_DRINKING_AMOUNT: f64 = -0.25;
+const DRINKING_SPEED: ModifierSpec = ModifierSpec::new(
+    &Attributes::MOVEMENT_SPEED,
+    "minecraft:drinking",
+    -0.25,
+    ModifierOperation::AddValue,
+);
 /// `NearestHealableRaiderTargetGoal.DEFAULT_COOLDOWN`.
 const HEAL_RAIDERS_COOLDOWN: i32 = 200;
 
@@ -305,16 +310,11 @@ impl WitchEntity {
         self.set_drinking_potion(true);
         self.play_sound_with_random_pitch(Sound::EntityWitchDrink);
 
-        self.mob_entity
-            .living_entity
-            .update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
-                speed.remove_modifier(SPEED_MODIFIER_DRINKING_ID);
-                speed.add_or_replace_modifier(Modifier {
-                    id: SPEED_MODIFIER_DRINKING_ID.to_string(),
-                    amount: SPEED_MODIFIER_DRINKING_AMOUNT,
-                    operation: ModifierOperation::Add,
-                });
-            });
+        self.mob_entity.living_entity.toggle_modifier(
+            &DRINKING_SPEED,
+            true,
+            AttributeCause::Mob(AttributeMobCause::Behavior),
+        );
     }
 
     fn finish_drinking(&self) {
@@ -349,9 +349,11 @@ impl WitchEntity {
             entity.pos.load(),
             &GameEventContext::new(Some(self), None),
         );
-        living.update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
-            speed.remove_modifier(SPEED_MODIFIER_DRINKING_ID);
-        });
+        living.toggle_modifier(
+            &DRINKING_SPEED,
+            false,
+            AttributeCause::Mob(AttributeMobCause::Behavior),
+        );
     }
 }
 

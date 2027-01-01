@@ -1,8 +1,8 @@
 use crate::{
-    events::{WasmPluginEventHandler, event_type_to_name},
+    events::{WasmPluginEventHandler, event_type_from_case, event_type_to_name},
     plugin::WasmPlugin,
     pumpkin::plugin::{
-        context::Context,
+        context::{Context, HostContext},
         event::{EventPriority as WitEventPriority, EventType},
     },
     state::PluginHostState,
@@ -10,7 +10,9 @@ use crate::{
 use pumpkin_core::plugin::{DynEventHandler, EventPriority};
 use pumpkin_plugin_host::context::{EventSource, PluginContext};
 use std::sync::{Arc, Weak};
-use wasmtime::component::Resource;
+use wasmtime::component::{Linker, Resource, Val};
+
+const CONTEXT_INTERFACE: &str = "pumpkin:plugin/context@0.2.1";
 
 impl EventSource for WasmPlugin {
     fn handler(
@@ -46,6 +48,44 @@ impl From<WitEventPriority> for EventPriority {
             WitEventPriority::Lowest => Self::Lowest,
         }
     }
+}
+
+/// Replaces the generated `register-event`: Wasmtime links only equal enums, so plugins built
+/// before an event was added would not load. This one goes by the event's name.
+pub(crate) fn link_register_event(linker: &mut Linker<PluginHostState>) -> wasmtime::Result<()> {
+    linker.allow_shadowing(true);
+    linker.instance(CONTEXT_INTERFACE)?.func_new(
+        "[method]context.register-event",
+        |mut store, _, params, _| {
+            let [
+                Val::Resource(context),
+                Val::U32(handler_id),
+                Val::Enum(event),
+                Val::Enum(priority),
+                Val::Bool(blocking),
+            ] = params
+            else {
+                wasmtime::bail!("unexpected `register-event` parameters");
+            };
+            let context = context.try_into_resource::<Context>(&mut store)?;
+            let Some(event) = event_type_from_case(event) else {
+                wasmtime::bail!("this server has no `{event}` event");
+            };
+            let priority = match priority.as_str() {
+                "highest" => WitEventPriority::Highest,
+                "high" => WitEventPriority::High,
+                "normal" => WitEventPriority::Normal,
+                "low" => WitEventPriority::Low,
+                "lowest" => WitEventPriority::Lowest,
+                other => wasmtime::bail!("unknown event priority `{other}`"),
+            };
+            store
+                .data_mut()
+                .register_event(context, *handler_id, event, priority, *blocking)
+        },
+    )?;
+    linker.allow_shadowing(false);
+    Ok(())
 }
 
 impl PluginHostState {

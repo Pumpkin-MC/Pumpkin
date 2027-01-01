@@ -116,6 +116,11 @@ impl WasmPluginLoader {
                 "Plugin signature verification is disabled. Only do this if you fully trust your plugins and their sources, because unsigned or tampered WASM plugins will be loaded without verification."
             );
         }
+        // An event fired by a plugin's import blocks its Store until the handlers are done.
+        pumpkin_core::plugin::set_blocking_dispatch_guard(|| {
+            pumpkin_plugin_runtime::BlockedStore::current()
+                .map(|blocked| Box::new(blocked) as Box<dyn std::any::Any>)
+        });
         Self {
             verify_signatures,
             legacy_sync_reentry: LegacySyncReentry::new(),
@@ -744,7 +749,7 @@ mod resource_with {
 
 pub fn add_to_linker(linker: &mut Linker<PluginHostState>) -> wasmtime::Result<()> {
     bindings::Plugin::add_to_linker::<_, HasSelf<_>>(linker, |state: &mut PluginHostState| state)?;
-    Ok(())
+    context::link_register_event(linker)
 }
 
 pub fn prepare_plugin(

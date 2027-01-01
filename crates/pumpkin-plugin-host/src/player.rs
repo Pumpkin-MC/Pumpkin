@@ -2394,7 +2394,10 @@ impl Player {
 
     /// Sets the player's maximum health.
     pub fn set_max_health(&self, max_health: f32) {
-        self.0.set_max_health(max_health);
+        self.0.set_max_health(
+            max_health,
+            pumpkin_core::plugin::api::events::entity::AttributeCause::Plugin,
+        );
     }
 
     /// Returns the player's food level (0-20).

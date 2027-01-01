@@ -5,10 +5,10 @@ mod origin;
 mod policy;
 mod spawn;
 
-pub use chain::current_packet_writer;
+pub use chain::{BlockedStore, current_packet_writer};
 pub use executor::{
-    GuestScope, PluginStore, StoreDataMut, StoreExecutor, StoreFuture, StoreHandle,
-    block_on_with_region,
+    GuestScope, PluginStore, StoreBlockedError, StoreDataMut, StoreExecutor, StoreFuture,
+    StoreHandle, block_on_with_region,
 };
 pub use lifecycle::{DriverError, DriverJoin, DriverState};
 pub use policy::{ReentryPolicy, StorePolicy};

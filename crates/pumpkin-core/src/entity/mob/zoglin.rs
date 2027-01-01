@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -90,9 +91,11 @@ impl ZoglinEntity {
         self.mob_entity
             .set_baby_flag(&self.is_baby, tracked_data::zoglin::DATA_BABY_ID, baby);
         if baby {
-            self.mob_entity
-                .living_entity
-                .set_attribute_base(&Attributes::ATTACK_DAMAGE, Self::BABY_ATTACK_DAMAGE);
+            self.mob_entity.living_entity.set_attribute_base(
+                &Attributes::ATTACK_DAMAGE,
+                Self::BABY_ATTACK_DAMAGE,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
+            );
         }
     }
 
@@ -750,10 +753,11 @@ mod tests {
             Vector3::new(1.5, 64.0, 0.0),
             &EntityType::COW,
         ));
-        resistant
-            .mob_entity
-            .living_entity
-            .set_attribute_base(&Attributes::KNOCKBACK_RESISTANCE, 1.0);
+        resistant.mob_entity.living_entity.set_attribute_base(
+            &Attributes::KNOCKBACK_RESISTANCE,
+            1.0,
+            AttributeCause::Unknown,
+        );
         hoglin_base::throw_target(adult.as_ref(), resistant.as_ref());
         assert_eq!(resistant.get_entity().velocity.load(), Vector3::default());
 
@@ -769,9 +773,11 @@ mod tests {
         // Baby deals flat `0.5` damage and does not throw target (neither on hit nor shield block).
         let baby = zoglin_at(&world, Vector3::new(0.0, 64.0, 0.0));
         baby.set_baby(true);
-        baby.mob_entity
-            .living_entity
-            .set_attribute_base(&Attributes::ATTACK_KNOCKBACK, 10.0);
+        baby.mob_entity.living_entity.set_attribute_base(
+            &Attributes::ATTACK_KNOCKBACK,
+            10.0,
+            AttributeCause::Unknown,
+        );
         let baby_prey = CowEntity::new(Entity::new(
             world.clone(),
             Vector3::new(1.5, 64.0, 0.0),

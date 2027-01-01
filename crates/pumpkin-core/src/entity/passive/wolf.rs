@@ -63,6 +63,7 @@ use crate::entity::{
 };
 use crate::item::items::spawn_egg::entity_type_from_spawn_egg_stack;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 
 const WOLF_PREY: TargetMatch =
     TargetMatch::AnyOf(&[&EntityType::SHEEP, &EntityType::RABBIT, &EntityType::FOX]);
@@ -334,14 +335,12 @@ impl TamableAnimal for WolfEntity {
         const TAME_HEALTH: f32 = 40.0;
         const START_HEALTH: f32 = 8.0;
         let living = &self.mob_entity.living_entity;
+        let cause = AttributeCause::Mob(AttributeMobCause::Behavior);
         if self.is_tame() {
-            living.set_max_health(TAME_HEALTH);
+            living.set_max_health(TAME_HEALTH, cause);
             living.set_health(TAME_HEALTH);
         } else {
-            living.set_attribute_base(
-                &pumpkin_data::attributes::Attributes::MAX_HEALTH,
-                f64::from(START_HEALTH),
-            );
+            living.set_max_health(START_HEALTH, cause);
         }
     }
 

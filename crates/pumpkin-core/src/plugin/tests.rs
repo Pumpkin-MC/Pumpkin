@@ -1348,3 +1348,57 @@ async fn topological_sort_skips_only_the_broken_plugin() {
         )]
     );
 }
+
+thread_local! {
+    static BLOCKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+struct BlockedThread;
+
+impl Drop for BlockedThread {
+    fn drop(&mut self) {
+        BLOCKED.set(BLOCKED.get() - 1);
+    }
+}
+
+/// Native handlers run under the guard as well, also when they await something first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn blocking_dispatch_is_guarded_until_native_handlers_are_done() {
+    use crate::plugin::api::events::server::server_broadcast::ServerBroadcastEvent;
+    use pumpkin_util::text::TextComponent;
+
+    struct Native(Arc<SyncMutex<Vec<u32>>>);
+
+    impl EventRwHandler<ServerBroadcastEvent> for Native {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            _event: &'a mut ServerBroadcastEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let before = BLOCKED.get();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                self.0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend([before, BLOCKED.get()]);
+            })
+        }
+    }
+
+    set_blocking_dispatch_guard(|| {
+        BLOCKED.set(BLOCKED.get() + 1);
+        Some(Box::new(BlockedThread))
+    });
+    let server = TestServer::new();
+    let seen = Arc::new(SyncMutex::new(Vec::new()));
+    server.plugin_manager.register_blocking(
+        Arc::new(Native(seen.clone())),
+        EventPriority::Normal,
+        None,
+    );
+    let event = ServerBroadcastEvent::new(TextComponent::text("test"), TextComponent::text("test"));
+    server.plugin_manager.fire_blocking(&server, event);
+    assert_eq!(*seen.lock().unwrap_or_else(PoisonError::into_inner), [1, 1]);
+    assert_eq!(BLOCKED.get(), 0);
+}

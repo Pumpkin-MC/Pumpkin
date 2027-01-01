@@ -52,12 +52,12 @@ use crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent;
 use crate::plugin::api::events::{
     block::{block_explode::BlockExplodeEvent, entity_block_form::EntityBlockFormEvent},
     entity::{
-        EntityBreedEvent, EntityChangeBlockEvent, EntityDamageByBlockEvent,
-        EntityDamageByEntityEvent, EntityDamageEvent, EntityDeathEvent, EntityDismountEvent,
-        EntityExplodeEvent, EntityMountEvent, EntityPoseChangeEvent, EntityResurrectEvent,
-        EntitySpawnEvent, EntityTargetEvent, EntityToggleSitEvent, ExplosionPrimeEvent,
-        FireworkExplodeEvent, PigZombieAngerEvent, PlayerDeathEvent, StriderTemperatureChangeEvent,
-        entity_knockback::EntityKnockbackEvent,
+        EntityAttributeChangeEvent, EntityBreedEvent, EntityChangeBlockEvent,
+        EntityDamageByBlockEvent, EntityDamageByEntityEvent, EntityDamageEvent, EntityDeathEvent,
+        EntityDismountEvent, EntityExplodeEvent, EntityMountEvent, EntityPoseChangeEvent,
+        EntityResurrectEvent, EntitySpawnEvent, EntityTargetEvent, EntityToggleSitEvent,
+        ExplosionPrimeEvent, FireworkExplodeEvent, PigZombieAngerEvent, PlayerDeathEvent,
+        StriderTemperatureChangeEvent, entity_knockback::EntityKnockbackEvent,
         entity_knockback_by_entity::EntityKnockbackByEntityEvent,
     },
     vehicle::{
@@ -241,6 +241,8 @@ pub(in crate::world) fn plugins_observe_entity_ticks(plugins: &PluginManager) ->
         || plugins.has_handlers::<EntityChangeBlockEvent>()
         || plugins.has_handlers::<StriderTemperatureChangeEvent>()
         || plugins.has_handlers::<EntityPoseChangeEvent>()
+        // Mobs and freezing change attributes during their tick.
+        || plugins.has_handlers::<EntityAttributeChangeEvent>()
         || plugins.has_handlers::<EntityKnockbackEvent>()
         || plugins.has_handlers::<EntityKnockbackByEntityEvent>()
         || plugins.has_handlers::<EntitySpawnEvent>()
@@ -1842,6 +1844,7 @@ impl DisjointSets {
 mod tests {
     use super::*;
     use crate::Server;
+    use crate::plugin::api::events::entity::AttributeCause;
     use crate::{
         entity::{Entity, ai::test_support, r#type::from_type},
         plugin::{EventPriority, EventRwHandler, api::events::Payload, player::PlayerChatEvent},
@@ -2545,10 +2548,11 @@ mod tests {
             Vector3::new(0.0, 64.0, 0.0),
             &EntityType::SKELETON,
         ));
-        skeleton
-            .get_mob_entity()
-            .living_entity
-            .set_attribute_base(&Attributes::FOLLOW_RANGE, 2048.0);
+        skeleton.get_mob_entity().living_entity.set_attribute_base(
+            &Attributes::FOLLOW_RANGE,
+            2048.0,
+            AttributeCause::Unknown,
+        );
         let config = EntityIslandsConfig::default();
         let reports = (0..40)
             .map(|_| EntityReach::of(skeleton.as_ref(), &config))

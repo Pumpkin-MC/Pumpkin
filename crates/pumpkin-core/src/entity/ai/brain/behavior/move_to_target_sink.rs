@@ -247,6 +247,7 @@ impl Behavior for MoveToTargetSink {
 
 #[cfg(test)]
 mod tests {
+    use crate::plugin::api::events::entity::AttributeCause;
     use pumpkin_data::attributes::Attributes;
     use pumpkin_data::entity::EntityType;
     use pumpkin_data::environment_attribute::Activity;
@@ -345,9 +346,11 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
         let mob = flying_mob(world.clone());
-        mob.0
-            .living_entity
-            .set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0);
+        mob.0.living_entity.set_attribute_base(
+            &Attributes::FOLLOW_RANGE,
+            0.0,
+            AttributeCause::Unknown,
+        );
         let mut brain = walking_to(BlockPos::new(8, 64, 0));
 
         brain.tick(&world, &mob, 7);
@@ -379,9 +382,11 @@ mod tests {
             Vector3::new(0.5, 64.0, 0.5),
             &EntityType::PIGLIN,
         ));
-        mob.mob_entity
-            .living_entity
-            .set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0);
+        mob.mob_entity.living_entity.set_attribute_base(
+            &Attributes::FOLLOW_RANGE,
+            0.0,
+            AttributeCause::Unknown,
+        );
         *mob.mob_entity
             .navigator
             .lock()

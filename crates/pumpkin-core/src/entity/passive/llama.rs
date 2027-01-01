@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::{
     Arc, Weak,
     atomic::{AtomicBool, AtomicI32, Ordering::Relaxed},
@@ -359,7 +360,9 @@ impl AbstractHorse for LlamaEntity {
     fn randomize_attributes(&self) {
         let mut rng = self.get_random();
         let max_health = generate_max_health(|bound| rng.random_range(0..bound));
-        self.mob_entity.living_entity.set_max_health(max_health);
+        self.mob_entity
+            .living_entity
+            .set_max_health(max_health, AttributeCause::Mob(AttributeMobCause::Spawn));
     }
 
     fn follow_mommy(&self) {

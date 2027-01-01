@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::f32::consts::PI;
 use std::sync::{
     Arc,
@@ -120,6 +121,7 @@ impl PhantomEntity {
         self.mob_entity.living_entity.set_attribute_base(
             &Attributes::ATTACK_DAMAGE,
             f64::from(BASE_ATTACK_DAMAGE + size),
+            AttributeCause::Mob(AttributeMobCause::Behavior),
         );
     }
 

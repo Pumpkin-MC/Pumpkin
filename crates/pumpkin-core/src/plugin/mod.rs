@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     pin::{Pin, pin},
     sync::{
-        Arc, Mutex as SyncMutex, PoisonError, RwLock as SyncRwLock,
+        Arc, Mutex as SyncMutex, OnceLock, PoisonError, RwLock as SyncRwLock,
         atomic::{AtomicBool, AtomicU64},
     },
     thread::ThreadId,
@@ -631,6 +631,19 @@ impl Default for PluginManager {
     fn default() -> Self {
         Self::new(Vec::new())
     }
+}
+
+/// Runs on a thread about to block on event handlers; the result is kept until they are done.
+pub type BlockingDispatchGuard = fn() -> Option<Box<dyn Any>>;
+
+static BLOCKING_DISPATCH_GUARD: OnceLock<BlockingDispatchGuard> = OnceLock::new();
+
+/// Lets a plugin runtime know when [`PluginManager::fire_blocking`] blocks a thread.
+///
+/// A plugin whose own call fired the event cannot run until every handler, native ones too, is
+/// done. Only the first guard counts.
+pub fn set_blocking_dispatch_guard(guard: BlockingDispatchGuard) {
+    let _ = BLOCKING_DISPATCH_GUARD.set(guard);
 }
 
 impl PluginManager {
@@ -2521,6 +2534,9 @@ impl PluginManager {
     fn block_on_dispatch(server: &Arc<Server>, dispatch: Pin<&mut dyn Future<Output = ()>>) {
         let region = RegionContext::current();
         let dispatch = || {
+            // TODO: a task a handler spawns and awaits is not refused, it leaves the plugin's call
+            // chain; plugins need a spawn helper that keeps it.
+            let _guard = BLOCKING_DISPATCH_GUARD.get().and_then(|guard| guard());
             RegionContext::with_optional(None, || {
                 server
                     .runtime

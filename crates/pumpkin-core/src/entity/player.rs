@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::AttributeCause;
 use crate::world::portal::TeleportTransition;
 pub mod advancement;
 pub mod client_move;
@@ -7307,16 +7308,17 @@ impl Player {
         }
 
         let max_health = self.living_entity.get_max_health();
-        let attribute = |name: &str, current_value, max_value, default_value| BedrockAttribute {
-            min_value: 0.0,
-            max_value,
-            current_value,
-            default_min_value: 0.0,
-            default_max_value: max_value,
-            default_value,
-            name: name.to_string(),
-            modifiers: Vec::new(),
-        };
+        let attribute =
+            |name: &'static str, current_value, max_value, default_value| BedrockAttribute {
+                min_value: 0.0,
+                max_value,
+                current_value,
+                default_min_value: 0.0,
+                default_max_value: max_value,
+                default_value,
+                name: name.into(),
+                modifiers: Vec::new(),
+            };
 
         self.try_enqueue_packet_editioned(
             &CSetHealth::new(
@@ -7509,8 +7511,8 @@ impl Player {
         self.send_health();
     }
 
-    pub fn set_max_health(&self, max_health: f32) {
-        self.living_entity.set_max_health(max_health);
+    pub fn set_max_health(&self, max_health: f32, cause: AttributeCause) {
+        self.living_entity.set_max_health(max_health, cause);
         self.send_health();
     }
 
@@ -7610,12 +7612,6 @@ impl Player {
     pub async fn respawn(self: &Arc<Self>) {
         self.reset_mining();
         self.world().respawn_player(self, false).await;
-        // The client rebuilt its attribute state on respawn, so send the held
-        // weapon modifiers again.
-        crate::entity::attributes::send_attribute_updates_for_living(
-            &self.living_entity,
-            vec![Attributes::ATTACK_SPEED, Attributes::ATTACK_DAMAGE],
-        );
     }
 
     pub fn ban(&self, server: &Server, reason: Option<TextComponent>) {
@@ -8251,14 +8247,14 @@ impl Player {
 
             self.last_sent_xp.store(level, Ordering::Relaxed);
 
-            let attribute = |name: &str, current_value, max_value| BedrockAttribute {
+            let attribute = |name: &'static str, current_value, max_value| BedrockAttribute {
                 min_value: 0.0,
                 max_value,
                 current_value,
                 default_min_value: 0.0,
                 default_max_value: max_value,
                 default_value: 0.0,
-                name: name.to_string(),
+                name: name.into(),
                 modifiers: Vec::new(),
             };
             self.try_enqueue_packet_editioned(
@@ -10501,8 +10497,12 @@ impl EntityBase for Player {
             .filter_map(ItemStack::read_item_stack)
             .collect();
         self.ender_chest_inventory.read_nbt_non_mut(nbt);
+        // Not in the world yet, so the snapshot cannot find the main hand in the inventory.
+        let mut equipped = self.living_entity.snapshot_equipped_stacks();
+        equipped.retain(|(slot, _)| *slot != EquipmentSlot::MAIN_HAND);
+        equipped.push((EquipmentSlot::MAIN_HAND, self.inventory.held_item()));
         self.living_entity
-            .apply_current_equipment_attribute_modifiers();
+            .apply_equipment_attribute_modifiers(&equipped);
 
         let xp_p = nbt.get_float("XpP").unwrap_or(0.0);
         let xp_level = nbt.get_int("XpLevel");
@@ -11518,6 +11518,8 @@ impl InventoryPlayer for Player {
         );
     }
 
+    // TODO: vanilla reports a tick's changes together; a shift-click from the held slot to the
+    // off hand still updates one slot after the other and loses a modifier for both hands.
     fn enqueue_equipment_change(&self, slot: &EquipmentSlot, stack: &ItemStack) {
         self.living_entity
             .send_equipment_changes(&[(slot.clone(), stack.clone())]);

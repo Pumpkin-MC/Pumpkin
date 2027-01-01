@@ -13,6 +13,7 @@ use pumpkin_core::{
     plugin::{BoxFuture, DynEventHandler, EventPriority, Payload, QueuedEvent},
     server::Server,
 };
+use pumpkin_plugin_runtime::StoreBlockedError;
 
 pub mod cleanup;
 pub mod dialog;
@@ -220,6 +221,15 @@ macro_rules! host_events {
             }
         }
 
+        /// The event with the WIT case `name`, like `player-chat`.
+        pub(crate) fn event_type_from_case(name: &str) -> Option<EventType> {
+            let name = name.replace('-', "");
+            $(if stringify!($variant).eq_ignore_ascii_case(&name) {
+                return Some(EventType::$variant);
+            })*
+            None
+        }
+
         impl pumpkin::plugin::event::HostEvent for PluginHostState {
             fn drop(&mut self, rep: Resource<WasmEvent>) -> wasmtime::Result<()> {
                 self.drop(rep)
@@ -373,7 +383,11 @@ impl DynEventHandler for WasmPluginEventHandler {
                 })
                 .await;
             if let Err(error) = result {
-                tracing::error!(handler_id, %error, "Wasm event dispatch failed");
+                if error.is::<StoreBlockedError>() {
+                    tracing::debug!(handler_id, "Skipped a Wasm event handler: {error}");
+                } else {
+                    tracing::error!(handler_id, %error, "Wasm event dispatch failed");
+                }
             }
         })
     }

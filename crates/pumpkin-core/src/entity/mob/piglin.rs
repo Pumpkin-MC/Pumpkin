@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -18,7 +19,7 @@ use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
 use rand::RngExt;
 
-use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::entity::attributes::{ModifierOperation, ModifierSpec};
 use crate::entity::item::ItemEntity;
 use crate::entity::living::prevents_armor_change;
 use crate::entity::player::Player;
@@ -37,8 +38,12 @@ use crate::entity::{
 };
 use crate::world::World;
 
-const SPEED_MODIFIER_BABY_ID: &str = "minecraft:baby";
-const SPEED_MODIFIER_BABY: f64 = 0.2;
+const BABY_SPEED: ModifierSpec = ModifierSpec::new(
+    &Attributes::MOVEMENT_SPEED,
+    "minecraft:baby",
+    0.2,
+    ModifierOperation::AddMultipliedBase,
+);
 const BABY_CONVERT_PROBABILITY: f32 = 0.2;
 
 pub struct PiglinEntity {
@@ -115,18 +120,11 @@ impl PiglinEntity {
     pub fn set_baby(&self, baby: bool) {
         self.mob_entity
             .set_baby_flag(&self.is_baby, tracked_data::piglin::DATA_BABY_ID, baby);
-        self.mob_entity
-            .living_entity
-            .update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
-                speed.remove_modifier(SPEED_MODIFIER_BABY_ID);
-                if baby {
-                    speed.add_or_replace_modifier(Modifier {
-                        id: SPEED_MODIFIER_BABY_ID.to_string(),
-                        amount: SPEED_MODIFIER_BABY,
-                        operation: ModifierOperation::MultiplyBase,
-                    });
-                }
-            });
+        self.mob_entity.living_entity.toggle_modifier(
+            &BABY_SPEED,
+            baby,
+            AttributeCause::Mob(AttributeMobCause::Behavior),
+        );
     }
 
     #[must_use]
