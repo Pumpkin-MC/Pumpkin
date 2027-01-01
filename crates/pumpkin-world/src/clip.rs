@@ -445,9 +445,9 @@ pub fn has_collider_hit(
         return false;
     }
     let probe = from + delta * 0.001;
-    let inv_x = (delta.x.abs() >= 1e-8).then(|| 1.0 / delta.x);
-    let inv_y = (delta.y.abs() >= 1e-8).then(|| 1.0 / delta.y);
-    let inv_z = (delta.z.abs() >= 1e-8).then(|| 1.0 / delta.z);
+    let inv_x = (delta.x.abs() >= 1e-8).then_some(1.0 / delta.x);
+    let inv_y = (delta.y.abs() >= 1e-8).then_some(1.0 / delta.y);
+    let inv_z = (delta.z.abs() >= 1e-8).then_some(1.0 / delta.z);
 
     let box_hit = |min: Vector3<f64>, max: Vector3<f64>| -> bool {
         if min.x <= probe.x

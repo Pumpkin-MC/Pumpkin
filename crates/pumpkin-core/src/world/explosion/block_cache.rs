@@ -52,9 +52,9 @@ type SlabParams = (Vector3<f64>, Option<f64>, Option<f64>, Option<f64>);
 fn make_slab_params(from: Vector3<f64>, delta: Vector3<f64>) -> SlabParams {
     (
         from + delta * 0.001,
-        (delta.x.abs() >= 1e-8).then(|| 1.0 / delta.x),
-        (delta.y.abs() >= 1e-8).then(|| 1.0 / delta.y),
-        (delta.z.abs() >= 1e-8).then(|| 1.0 / delta.z),
+        (delta.x.abs() >= 1e-8).then_some(1.0 / delta.x),
+        (delta.y.abs() >= 1e-8).then_some(1.0 / delta.y),
+        (delta.z.abs() >= 1e-8).then_some(1.0 / delta.z),
     )
 }
 
@@ -1277,7 +1277,7 @@ impl<'w> ExplosionChunks<'w> {
     }
 
     #[inline]
-    fn is_in_chunk_bounds(&self, center: &Vector3<f64>, bbox: &BoundingBox) -> bool {
+    pub(super) fn is_in_chunk_bounds(&self, center: &Vector3<f64>, bbox: &BoundingBox) -> bool {
         let [min_x, min_z, width, depth] = self.header.bounds;
         let min_bx = f64::from(min_x * 16 + 1);
         let max_bx = f64::from((min_x + width) * 16 - 1);

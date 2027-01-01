@@ -1532,7 +1532,9 @@ impl<'a> Explosion<'a> {
         blocks: &mut ExplosionChunks<'_>,
         last_exposure: &mut Option<([u64; 6], f32)>,
     ) -> f32 {
-        if let Some((prev_bits, prev_val)) = *last_exposure
+        let in_bounds = blocks.is_in_chunk_bounds(&self.pos, bbox);
+        if in_bounds
+            && let Some((prev_bits, prev_val)) = *last_exposure
             && prev_bits == bbox_bits
         {
             return prev_val;
@@ -1540,7 +1542,7 @@ impl<'a> Explosion<'a> {
         let valid_box =
             bbox.max.x >= bbox.min.x && bbox.max.y >= bbox.min.y && bbox.max.z >= bbox.min.z;
         if valid_box && let Some(exact) = blocks.fast_exposure_oracle(&self.pos, bbox) {
-            *last_exposure = Some((bbox_bits, exact));
+            *last_exposure = in_bounds.then_some((bbox_bits, exact));
             return exact;
         }
         let val = blocks.cached_exposure(&self.pos, bbox, bbox_bits, |blocks| {
@@ -1550,7 +1552,7 @@ impl<'a> Explosion<'a> {
             }
             blocks.calculate_exposure_flat(&self.pos, bbox)
         });
-        *last_exposure = Some((bbox_bits, val));
+        *last_exposure = in_bounds.then_some((bbox_bits, val));
         val
     }
 
