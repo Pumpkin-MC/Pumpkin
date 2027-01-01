@@ -41,7 +41,7 @@ pub struct PlayerFishEvent {
     /// The UUID of the caught entity, if any.
     pub caught_uuid: Option<uuid::Uuid>,
 
-    /// The caught entity type (registry key).
+    /// The caught entity type (`CaughtEntity`) or caught item (`CaughtFish`) registry key.
     pub caught_type: String,
 
     /// The UUID of the fishing hook.
