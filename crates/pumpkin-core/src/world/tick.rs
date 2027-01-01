@@ -2032,6 +2032,7 @@ impl World {
                 moving.push(be);
             } else if !be.requires_serial_tick() {
                 be.tick(self);
+                self.sleep_if_inactive_block_entity(be);
             }
         }
         if !moving.is_empty() {
@@ -2046,6 +2047,7 @@ impl World {
         for be in entities {
             if be.requires_serial_tick() {
                 be.tick(self);
+                self.sleep_if_inactive_block_entity(be);
             }
         }
     }
@@ -2068,6 +2070,7 @@ impl World {
         active: &TickingChunks,
         chunks: impl IntoIterator<Item = &'a Vector2<i32>> + Clone,
     ) -> usize {
+        self.drain_pending_block_entity_wakes();
         let mut live = Vec::new();
         for chunk in chunks.clone() {
             if self.level.is_chunk_loaded(chunk)
@@ -2176,6 +2179,7 @@ impl World {
                 |world, be| {
                     if !be.requires_serial_tick() {
                         be.tick(world);
+                        world.sleep_if_inactive_block_entity(&be);
                     }
                 },
             )

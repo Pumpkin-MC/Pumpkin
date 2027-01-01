@@ -81,8 +81,13 @@ macro_rules! impl_block_entity_for_chest {
             fn viewer_tracker(&self) -> Option<&$crate::block::viewer::ViewerCountTracker> {
                 Some(&self.viewers)
             }
-            fn is_ticking(&self) -> bool {
-                true
+
+            fn is_active_ticker(&self) -> bool {
+                self.viewers.has_pending_change()
+            }
+
+            fn set_ticker_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+                self.viewers.set_on_change(wake);
             }
 
             fn tick(&self, world: &Arc<$crate::world::World>) {

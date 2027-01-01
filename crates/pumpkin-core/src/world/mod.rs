@@ -616,9 +616,10 @@ pub struct World {
     /// active chunks instead of scanning every loaded block entity each tick.
     pub block_entities:
         DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
-    /// Subset of `block_entities` where `BlockEntity::is_ticking()` is true.
+    /// Subset of `block_entities` that currently need ticking.
     ticking_block_entities:
         DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
+    pending_block_entity_wakes: Arc<crossbeam::queue::SegQueue<BlockPos>>,
     pending_activation: crossbeam::queue::SegQueue<ChunkPos>,
     /// Players waiting for terrain under their existing chunk tickets.
     waiting_for_terrain: DashMap<ChunkPos, FxHashMap<Uuid, Weak<Player>>>,
@@ -862,6 +863,7 @@ impl World {
             command_block_edit_lock: std::sync::Mutex::new(()),
             block_entities: DashMap::default(),
             ticking_block_entities: DashMap::default(),
+            pending_block_entity_wakes: Arc::new(crossbeam::queue::SegQueue::new()),
             pending_activation: crossbeam::queue::SegQueue::new(),
             waiting_for_terrain: DashMap::new(),
             moving_blocks: redstone::moving_blocks::MovingBlocks::default(),
@@ -2052,9 +2054,7 @@ impl World {
                     if MovingBlocks::is_moving_block(entity.as_ref()) {
                         self.moving_blocks.untrack(&pos);
                     }
-                    if entity.is_ticking() {
-                        self.untrack_ticking_block_entity(chunk_pos, &pos);
-                    }
+                    self.untrack_ticking_block_entity(chunk_pos, &pos);
                     true
                 });
                 drop(live);
@@ -2258,6 +2258,7 @@ impl World {
         self: &Arc<Self>,
         active: &TickingChunks,
     ) -> Vec<Arc<dyn BlockEntity>> {
+        self.drain_pending_block_entity_wakes();
         let mut block_entities = Self::active_block_entities(&self.ticking_block_entities, active);
         block_entities.extend(
             self.ring_moving_blocks(active)
@@ -6271,9 +6272,7 @@ impl World {
                             let saved = pending.remove(position);
                             let removed =
                                 live.as_mut().and_then(|entities| entities.remove(position));
-                            if let Some(ref entity) = removed
-                                && entity.is_ticking()
-                            {
+                            if removed.is_some() {
                                 self.untrack_ticking_block_entity(chunk_coordinate, position);
                             }
                             drop(live);
@@ -7287,6 +7286,9 @@ impl World {
         entities: &DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
         active_chunks: &TickingChunks,
     ) -> Vec<Arc<dyn BlockEntity>> {
+        if entities.is_empty() || active_chunks.area.is_empty() {
+            return Vec::new();
+        }
         let mut snapshot = Vec::new();
         if entities.len() < active_chunks.area.len() {
             for chunk in entities {
@@ -7602,6 +7604,7 @@ impl World {
         if let Some(weak) = self.weak_self() {
             entity.set_world(weak);
         }
+        self.install_block_entity_wake(*block_pos, entity.as_ref());
         let mut live = self.block_entities.entry(chunk_pos).or_default();
         if let Some(entity) = live.get(block_pos) {
             return Some(entity.clone());
@@ -7766,13 +7769,66 @@ impl World {
         block_pos: BlockPos,
         block_entity: &Arc<dyn BlockEntity>,
     ) {
-        if block_entity.is_ticking() {
+        if block_entity.is_active_ticker() {
             self.ticking_block_entities
                 .entry(chunk_pos)
                 .or_default()
                 .insert(block_pos, block_entity.clone());
         } else {
             self.untrack_ticking_block_entity(chunk_pos, &block_pos);
+        }
+    }
+
+    fn install_block_entity_wake(&self, block_pos: BlockPos, block_entity: &dyn BlockEntity) {
+        let wakes = Arc::downgrade(&self.pending_block_entity_wakes);
+        block_entity.set_ticker_wake(Arc::new(move || {
+            if let Some(wakes) = wakes.upgrade() {
+                wakes.push(block_pos);
+            }
+        }));
+    }
+
+    fn drain_pending_block_entity_wakes(&self) {
+        while let Some(block_pos) = self.pending_block_entity_wakes.pop() {
+            self.wake_ticking_block_entity(block_pos);
+        }
+    }
+
+    pub(crate) fn wake_ticking_block_entity(&self, block_pos: BlockPos) {
+        let chunk_pos = block_pos.chunk_position();
+        let Some(live) = self.block_entities.get(&chunk_pos) else {
+            return;
+        };
+        let Some(block_entity) = live.get(&block_pos) else {
+            return;
+        };
+        if !block_entity.is_active_ticker() {
+            return;
+        }
+        self.ticking_block_entities
+            .entry(chunk_pos)
+            .or_default()
+            .insert(block_pos, block_entity.clone());
+    }
+
+    fn sleep_if_inactive_block_entity(&self, block_entity: &Arc<dyn BlockEntity>) {
+        if block_entity.is_active_ticker() {
+            return;
+        }
+        let block_pos = block_entity.get_position();
+        let chunk_pos = block_pos.chunk_position();
+        let removed = self
+            .ticking_block_entities
+            .get_mut(&chunk_pos)
+            .is_some_and(|mut live| {
+                // Re-check under the shard lock so a concurrent wake cannot be lost.
+                live.get(&block_pos).is_some_and(|entry| {
+                    Arc::ptr_eq(entry, block_entity) && !entry.is_active_ticker()
+                }) && live.remove(&block_pos).is_some()
+            });
+        if removed {
+            self.ticking_block_entities
+                .remove_if(&chunk_pos, |_, entities| entities.is_empty());
         }
     }
 
@@ -7799,6 +7855,7 @@ impl World {
             block_entity.set_world(weak);
         }
         let block_pos = block_entity.get_position();
+        self.install_block_entity_wake(block_pos, block_entity.as_ref());
         let chunk_pos = block_pos.chunk_position();
         let block_entity_nbt = block_entity.chunk_data_nbt();
         let pending_nbt = Self::pending_block_entity_nbt(
@@ -7884,7 +7941,7 @@ impl World {
                 .get_mut(&chunk_pos)
                 .and_then(|mut live| {
                     let removed = live.remove(block_pos);
-                    if removed.as_ref().is_some_and(|entity| entity.is_ticking()) {
+                    if removed.is_some() {
                         self.untrack_ticking_block_entity(chunk_pos, block_pos);
                     }
                     removed

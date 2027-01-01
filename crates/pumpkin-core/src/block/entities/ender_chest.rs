@@ -47,8 +47,13 @@ impl BlockEntity for EnderChestBlockEntity {
     fn viewer_tracker(&self) -> Option<&ViewerCountTracker> {
         Some(&self.viewers)
     }
-    fn is_ticking(&self) -> bool {
-        true
+
+    fn is_active_ticker(&self) -> bool {
+        self.viewers.has_pending_change()
+    }
+
+    fn set_ticker_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.viewers.set_on_change(wake);
     }
 
     fn tick(&self, world: &Arc<World>) {
