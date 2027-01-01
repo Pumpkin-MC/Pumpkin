@@ -251,16 +251,38 @@ impl World {
             .time_of_day
     }
 
-    pub fn set_time_of_day(&self, time: i64) {
-        let level_time = {
-            let mut guard = self
+    pub fn set_time_of_day(&self, time: i64) -> Result<(), String> {
+        self.update_clock(|clock| clock.set_time(time))
+    }
+
+    pub fn set_world_age(&self, age: i64) -> Result<(), String> {
+        self.update_clock(|clock| clock.world_age = age.max(0))
+    }
+
+    pub(crate) fn update_clock<T>(
+        &self,
+        change: impl FnOnce(&mut LevelTime) -> T,
+    ) -> Result<T, String> {
+        self.update_clock_with(change, |clock| clock.send_time(self))
+    }
+
+    fn update_clock_with<T>(
+        &self,
+        change: impl FnOnce(&mut LevelTime) -> T,
+        send: impl FnMut(&LevelTime),
+    ) -> Result<T, String> {
+        let (value, send_pending) = self.level.coordinate_world_sync(|| {
+            let mut clock = self
                 .level_time
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.set_time(time);
-            guard.clone()
-        };
-        level_time.send_time(self);
+            let value = change(&mut clock);
+            (value, self.clock_packet_queue.enqueue([clock.clone()]))
+        })?;
+        if send_pending {
+            self.clock_packet_queue.drain(send);
+        }
+        Ok(value)
     }
 }
 
@@ -344,6 +366,38 @@ pub fn calculate_celestial_angle(time_of_day: i64) -> f32 {
 mod tests {
     use super::*;
     use crate::world::time::ClockInstance;
+
+    #[tokio::test]
+    async fn a_packet_callback_cannot_overtake_the_clock_change_that_triggered_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let mut sent = Vec::new();
+        world.update_clock_with(
+            |clock| clock.set_time(1000),
+            |clock| {
+                if clock.time_of_day == 1000 {
+                    world.set_time_of_day(2000).unwrap();
+                }
+                sent.push(clock.time_of_day);
+            },
+        )?;
+        assert_eq!(sent, [1000, 2000]);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn setting_time_after_shutdown_reports_the_rejection()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        world.set_time_of_day(1000)?;
+        world.level.shutdown().await;
+        assert!(world.set_time_of_day(2000).is_err());
+        assert_eq!(world.get_time_of_day(), 1000);
+        Ok(())
+    }
 
     #[test]
     fn clock_instance_ticking() {
