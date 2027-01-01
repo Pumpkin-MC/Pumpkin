@@ -1776,6 +1776,35 @@ interface bedrock-packets {
     /// Vanilla client attempting to join an editor world.
     editor-mismatch-vanilla-to-editor,
   }
+  /// Single enchantment entry inside a [`BedrockEnchantOption`].
+  record bedrock-enchant-data {
+    /// Bedrock numeric enchantment ID.
+    id: u8,
+    /// Enchantment level (1-based).
+    level: u8,
+  }
+  /// One selectable option displayed in the Bedrock enchanting table UI.
+  record bedrock-enchant-option {
+    /// Experience level cost shown on the option button.
+    cost: u8,
+    /// Enchantment table slot index (`0..=2`).
+    slot: s32,
+    /// Enchantments applied to worn equipment.
+    equip-enchantments: list<bedrock-enchant-data>,
+    /// Enchantments applied to held items.
+    held-enchantments: list<bedrock-enchant-data>,
+    /// Enchantments applied to the player.
+    self-enchantments: list<bedrock-enchant-data>,
+    /// Option hint text shown in the enchanting UI.
+    name: string,
+    /// Unique identifier sent back by the client when it picks this option.
+    option-id: s32,
+  }
+  /// Sent by the server to populate or clear the enchanting table options in Bedrock Edition.
+  record c-player-enchant-options {
+    /// Available enchanting options. Send an empty list to clear the table UI.
+    options: list<bedrock-enchant-option>,
+  }
   /// Sent by the server to update the active selected hotbar slot of the player.
   record c-player-hotbar {
     /// Zero-based slot index selected in the hotbar.
@@ -2769,6 +2798,8 @@ interface bedrock-packets {
     c-play-audio-content(c-play-audio-content),
     /// Sent by the server to inform the client of login results, version compatibility, or player spawn readiness.
     c-play-status(c-play-status),
+    /// Sent by the server to populate or clear the enchanting table options in Bedrock Edition.
+    c-player-enchant-options(c-player-enchant-options),
     /// Sent by the server to update the active selected hotbar slot of the player.
     c-player-hotbar(c-player-hotbar),
     /// Sent by the server to add or remove players from the in-game pause screen player list.
