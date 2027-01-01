@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, Cache};
 
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
@@ -170,12 +170,33 @@ thread_local! {
 }
 
 /// Caches whether `BlockPhysicsEvent` has listeners until the handler map changes, so each
-/// update costs one atomic load instead of a map lookup.
+/// update costs one plain atomic load instead of a guarded one and a map lookup.
 struct PhysicsListeners {
-    handlers: Arc<ArcSwap<HandlerMap>>,
-    /// The map `listening` was read from; held so its address can't be reused.
-    seen: Option<Arc<HandlerMap>>,
+    handlers: Cache<Arc<ArcSwap<HandlerMap>>, Arc<HandlerMap>>,
+    /// The map `listening` was read from, which `handlers` keeps alive until it sees a new one.
+    seen: *const HandlerMap,
     listening: bool,
+}
+
+impl PhysicsListeners {
+    fn new(handlers: Arc<ArcSwap<HandlerMap>>) -> Self {
+        Self {
+            handlers: Cache::new(handlers),
+            seen: std::ptr::null(),
+            listening: false,
+        }
+    }
+
+    fn listening(&mut self) -> bool {
+        let current = self.handlers.load();
+        if !std::ptr::eq(self.seen, Arc::as_ptr(current)) {
+            self.seen = Arc::as_ptr(current);
+            self.listening = current
+                .get(BlockPhysicsEvent::get_name_static())
+                .is_some_and(|handlers| !handlers.is_empty());
+        }
+        self.listening
+    }
 }
 
 struct CascadeGuard;
@@ -196,23 +217,8 @@ impl Drop for CascadeGuard {
 /// Whether a plugin listens for `BlockPhysicsEvent` right now. A listener registered during
 /// the cascade counts from the next update on. Vanilla has no such event.
 pub(super) fn physics_listeners() -> bool {
-    PHYSICS_LISTENERS.with_borrow_mut(|cache| {
-        let Some(cache) = cache else {
-            return false;
-        };
-        let current = cache.handlers.load();
-        if !cache
-            .seen
-            .as_ref()
-            .is_some_and(|seen| Arc::ptr_eq(seen, &current))
-        {
-            cache.listening = current
-                .get(BlockPhysicsEvent::get_name_static())
-                .is_some_and(|handlers| !handlers.is_empty());
-            cache.seen = Some(Arc::clone(&current));
-        }
-        cache.listening
-    })
+    PHYSICS_LISTENERS
+        .with_borrow_mut(|cache| cache.as_mut().is_some_and(PhysicsListeners::listening))
 }
 
 /// Shape update limit of the block set running now; 0 means no further shape updates.
@@ -288,11 +294,12 @@ fn submit(world: &Arc<World>, updates: impl Iterator<Item = UpdateKind>) {
     });
     if start {
         let _guard = CascadeGuard;
-        PHYSICS_LISTENERS.set(world.server.upgrade().map(|server| PhysicsListeners {
-            handlers: server.plugin_manager.handlers.clone(),
-            seen: None,
-            listening: false,
-        }));
+        PHYSICS_LISTENERS.set(
+            world
+                .server
+                .upgrade()
+                .map(|server| PhysicsListeners::new(server.plugin_manager.handlers.clone())),
+        );
         run_cascade(world);
     }
 }
@@ -460,7 +467,7 @@ mod tests {
     }
 
     #[test]
-    fn a_physics_listener_registered_mid_cascade_counts_at_once() {
+    fn physics_listener_changes_mid_cascade_count_at_once() {
         struct Veto;
         impl EventRwHandler<BlockPhysicsEvent> for Veto {
             fn handle<'a>(
@@ -473,18 +480,16 @@ mod tests {
         }
 
         let manager = PluginManager::new(Vec::new());
-        PHYSICS_LISTENERS.set(Some(PhysicsListeners {
-            handlers: manager.handlers.clone(),
-            seen: None,
-            listening: false,
-        }));
+        PHYSICS_LISTENERS.set(Some(PhysicsListeners::new(manager.handlers.clone())));
         assert!(!physics_listeners());
         manager.register_blocking::<BlockPhysicsEvent, _>(
             Arc::new(Veto),
             EventPriority::Normal,
-            None,
+            Some("veto".to_string()),
         );
         assert!(physics_listeners());
+        manager.unregister_handlers("veto");
+        assert!(!physics_listeners());
         PHYSICS_LISTENERS.set(None);
         assert!(!physics_listeners());
     }
