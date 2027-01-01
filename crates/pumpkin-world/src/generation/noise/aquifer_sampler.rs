@@ -54,6 +54,26 @@ pub enum AquiferSampler {
     Aquifer(WorldAquiferSampler),
 }
 
+impl AquiferSampler {
+    /// Any `block_y > fast_air_above_y` with `density <= 0.0` is guaranteed to sample as `AIR`.
+    pub fn fast_air_above_y(&mut self, height_estimator: &mut SurfaceHeightEstimateSampler) -> i32 {
+        match self {
+            Self::SeaLevel(s) => s.level_sampler.air_above_y(),
+            Self::Aquifer(w) => {
+                let skip = WorldAquiferSampler::skip_sampling_above_y(
+                    &mut w.skip_sampling_above_y,
+                    w.surface_level_sample_min_x,
+                    w.surface_level_sample_min_z,
+                    w.surface_level_sample_max_x,
+                    w.surface_level_sample_max_z,
+                    height_estimator,
+                );
+                skip.max(w.fluid_level_sampler.air_above_y())
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CarverAquiferResult {
     pub state: Option<&'static BlockState>,

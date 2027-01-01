@@ -171,6 +171,13 @@ impl StandardChunkFluidLevelSampler {
             bottom_y,
         }
     }
+
+    /// Any `y > air_above_y()` is guaranteed to sample `&Block::AIR`.
+    #[inline]
+    #[must_use]
+    pub const fn air_above_y(&self) -> i32 {
+        self.top_fluid.max_y_exclusive().saturating_sub(1)
+    }
 }
 
 impl FluidLevelSamplerImpl for StandardChunkFluidLevelSampler {
@@ -1692,26 +1699,91 @@ impl ProtoChunk {
     ) {
         let volume = *noise_sampler.volume();
         let densities = noise_sampler.sample_density();
+        let has_veins = densities.has_veins();
+        let fast_air_above_y =
+            noise_sampler.aquifer_fast_air_above_y(surface_height_estimate_sampler);
+        let default_block = generator.default_block;
+        let bottom_y = i32::from(self.bottom_y());
+        let height = i32::from(self.height());
+        let use_slow_write =
+            self.feature_writes.is_some() || !self.pending_block_entities.is_empty();
 
         for z in 0..volume.size_z {
             let block_z = volume.block_z(z);
+            let local_z = block_z & 15;
             for x in 0..volume.size_x {
                 let block_x = volume.block_x(x);
+                let local_x = block_x & 15;
+                let hm_index = Self::local_position_to_height_map_index(local_x, local_z);
+                let mut column_reserved = false;
+
                 for y in (0..volume.size_y).rev() {
                     let block_y = volume.block_y(y);
                     let index = volume.index_unchecked(x, y, z);
-                    let block_state = noise_sampler
-                        .sample_block_state(
-                            ore_random_deriver,
-                            &Vector3::new(block_x, block_y, block_z),
-                            densities.density[index],
-                            densities.vein_sample(index).as_ref(),
-                            surface_height_estimate_sampler,
-                        )
-                        .unwrap_or(generator.default_block);
+                    let density = densities.density[index];
+
+                    let block_state = if density <= 0.0 && block_y > fast_air_above_y {
+                        continue;
+                    } else if density > 0.0 && !has_veins {
+                        default_block
+                    } else {
+                        let vein = if has_veins {
+                            densities.vein_sample_at(block_x, block_y, block_z)
+                        } else {
+                            None
+                        };
+                        if density > 0.0 && vein.is_none() {
+                            default_block
+                        } else {
+                            noise_sampler
+                                .sample_block_state(
+                                    ore_random_deriver,
+                                    &Vector3::new(block_x, block_y, block_z),
+                                    density,
+                                    vein.as_ref(),
+                                    surface_height_estimate_sampler,
+                                )
+                                .unwrap_or(default_block)
+                        }
+                    };
+
                     // Noise is the first stage to place blocks, so air is already there.
-                    if block_state.id != BlockStateId::AIR {
+                    if block_state.id == BlockStateId::AIR {
+                        continue;
+                    }
+
+                    let local_y = block_y - bottom_y;
+                    if local_y < 0 || local_y >= height {
+                        continue;
+                    }
+                    if use_slow_write {
                         self.set_block_state(block_x, block_y, block_z, block_state);
+                        continue;
+                    }
+                    if block_state.luminance > 0 {
+                        self.emitter_sections.set((local_y >> 4) as usize);
+                    }
+                    let block_idx = Self::local_pos_to_block_index(local_x, local_y, local_z);
+                    if !column_reserved {
+                        if block_idx >= self.flat_block_map.len() {
+                            self.reserve_block_section(local_y);
+                        }
+                        column_reserved = true;
+                    }
+                    self.flat_block_map[block_idx] = block_state.id;
+                    let y_i16 = block_y as i16;
+                    if y_i16
+                        >= self.flat_ocean_floor_height_map[hm_index]
+                            .min(self.flat_motion_blocking_no_leaves_height_map[hm_index])
+                    {
+                        self.update_height_map_column(
+                            hm_index,
+                            local_x,
+                            local_y,
+                            local_z,
+                            y_i16,
+                            block_state,
+                        );
                     }
                 }
             }
