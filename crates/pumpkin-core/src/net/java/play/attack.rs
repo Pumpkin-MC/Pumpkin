@@ -24,6 +24,10 @@ impl JavaClient {
             .or_else(|| world.get_entity_or_part(entity_id.0));
         // Vanilla ignores a target that is gone, like a cart broken by the previous hit.
         let Some(target) = target else {
+            server.plugin_manager.fire_blocking(
+                server,
+                PlayerInteractUnknownEntityEvent::new(player, entity_id.0, ActionType::Attack),
+            );
             return;
         };
         // TODO: vanilla `handleAttack` ignores targets outside the world border and
