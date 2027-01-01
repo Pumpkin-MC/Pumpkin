@@ -1,5 +1,6 @@
 use crate::chunk::format::LightContainer;
 use crate::tick::scheduler::ChunkTickScheduler;
+use block_read_cache::{BlockIndex, BlockRevision};
 use palette::{BiomePalette, BlockPalette, has_random_ticking_fluid};
 use pumpkin_data::block_properties::{blocks_movement, has_random_ticks, is_air};
 use pumpkin_data::chunk::ChunkStatus;
@@ -16,6 +17,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 use thiserror::Error;
 
+mod block_read_cache;
 pub mod format;
 pub mod io;
 pub mod palette;
@@ -246,8 +248,9 @@ impl ChunkEntityData {
 /// - Subchunks: 24 separate subchunks are stored.
 pub struct ChunkSections {
     pub count: usize,
+    /// Bump `block_revision` before releasing the write lock after a change.
     pub block_sections: RwLock<Box<[BlockPalette]>>,
-    block_revision: AtomicU64,
+    block_revision: BlockRevision,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
     pub randomly_ticking_mask: RandomTickMask,
     pub biome_sections: RwLock<Box<[BiomePalette]>>,
@@ -595,7 +598,7 @@ impl ChunkSections {
         Self {
             count: num_sections,
             block_sections: RwLock::new(block_sections),
-            block_revision: AtomicU64::new(0),
+            block_revision: BlockRevision::default(),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
@@ -621,7 +624,7 @@ impl ChunkSections {
         Self {
             count,
             block_sections: RwLock::new(block_sections),
-            block_revision: AtomicU64::new(0),
+            block_revision: BlockRevision::default(),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
@@ -632,7 +635,7 @@ impl ChunkSections {
     /// Identifies block changes within this chunk's lifetime, including between saves.
     #[must_use]
     pub fn block_revision(&self) -> u64 {
-        self.block_revision.load(Ordering::Acquire)
+        self.block_revision.get()
     }
 
     #[must_use]
@@ -730,13 +733,23 @@ impl ChunkSections {
         debug_assert!(relative_x < BlockPalette::SIZE);
         debug_assert!(relative_z < BlockPalette::SIZE);
 
+        let position = BlockIndex::new(relative_x, relative_y, relative_z);
+        if let Some(state) = self.block_revision.cached_block(position) {
+            return Some(state);
+        }
+
         let section_index = relative_y / BlockPalette::SIZE;
         let relative_y = relative_y % BlockPalette::SIZE;
-        self.block_sections
+        let sections = self
+            .block_sections
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(section_index)
-            .map(|section| section.get(relative_x, relative_y, relative_z))
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = sections
+            .get(section_index)?
+            .get(relative_x, relative_y, relative_z);
+        self.block_revision.cache_block(position, state);
+        drop(sections);
+        Some(state)
     }
 
     /// Sets the given block in the chunk, returning the old block state ID
@@ -787,6 +800,7 @@ impl ChunkSections {
         debug_assert!(relative_x < BlockPalette::SIZE);
         debug_assert!(relative_z < BlockPalette::SIZE);
 
+        let position = BlockIndex::new(relative_x, relative_y, relative_z);
         let section_index = relative_y / BlockPalette::SIZE;
         let relative_y = relative_y % BlockPalette::SIZE;
 
@@ -809,7 +823,7 @@ impl ChunkSections {
             if replaced_block_state_id == block_state_id {
                 return Some(replaced_block_state_id);
             }
-            self.block_revision.fetch_add(1, Ordering::Release);
+            self.block_revision.bump_block(position, block_state_id);
 
             if (has_random_ticks(block_state_id) || has_random_ticking_fluid(block_state_id))
                 && random_tick_sections_guard.is_none()
@@ -1098,7 +1112,7 @@ impl ChunkData {
         }
 
         if modified {
-            self.section.block_revision.fetch_add(1, Ordering::Release);
+            self.section.block_revision.bump();
             self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
         }
 
