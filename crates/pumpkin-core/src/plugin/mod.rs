@@ -65,7 +65,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 28;
+pub const PLUGIN_API_VERSION: u32 = 29;
 
 const PLUGIN_DIR: &str = "./plugins";
 // Older decisions were keyed by a declared name or a separate read of the path.
@@ -582,6 +582,9 @@ pub struct PluginManager {
     main_thread_id: ThreadId,
     /// Tells this manager's plugins from same-named ones of another manager
     id: u64,
+    /// Held in shared mode by parallel world tick phases that verified no observing
+    /// handlers exist, preventing mid-phase dynamic handler registration races.
+    registration_barrier: SyncRwLock<()>,
 }
 
 /// Represents a successfully loaded plugin
@@ -665,7 +668,16 @@ impl PluginManager {
             hot_reload_enabled: AtomicBool::new(false),
             main_thread_id: std::thread::current().id(),
             id: NEXT_MANAGER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            registration_barrier: SyncRwLock::new(()),
         }
+    }
+
+    /// Holds a read barrier against concurrent dynamic event handler registration
+    /// while a synchronous parallel world-tick phase runs without observing plugins.
+    pub(crate) fn read_handler_registry(&self) -> std::sync::RwLockReadGuard<'_, ()> {
+        self.registration_barrier
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Add a new plugin loader implementation
@@ -2415,6 +2427,10 @@ impl PluginManager {
         handler: &Arc<dyn DynEventHandler>,
         accept: impl Fn() -> bool,
     ) {
+        let _registration_guard = self
+            .registration_barrier
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.handlers.rcu(|handlers| {
             // Checked per attempt: an rcu that lost to the unload sweep sees the change on retry
             if !accept() {
