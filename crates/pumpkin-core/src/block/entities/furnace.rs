@@ -1,3 +1,4 @@
+use crate::block::entities::BlockEntityChanges;
 use pumpkin_inventory::Inventory;
 
 use std::{
@@ -5,7 +6,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex as StdMutex, RwLock,
-        atomic::{AtomicBool, AtomicU16, Ordering},
+        atomic::{AtomicU16, Ordering},
     },
 };
 
@@ -21,8 +22,7 @@ use crate::{
 
 pub struct FurnaceBlockEntity {
     pub position: BlockPos,
-    pub dirty: AtomicBool,
-    pub comparator_dirty: AtomicBool,
+    pub changes: BlockEntityChanges,
 
     pub cooking_time_spent: AtomicU16,
     pub cooking_total_time: AtomicU16,
@@ -45,8 +45,7 @@ impl FurnaceBlockEntity {
     pub fn new(position: BlockPos) -> Self {
         Self {
             position,
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             cooking_total_time: AtomicU16::new(0),
             cooking_time_spent: AtomicU16::new(0),

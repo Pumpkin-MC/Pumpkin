@@ -171,6 +171,8 @@ pub struct ChunkData {
     pub fluid_ticks: ChunkTickScheduler<&'static Fluid>,
     /// Incremented under the pending block entities lock when new live snapshots are installed.
     pub block_entity_snapshot_revision: AtomicU64,
+    /// Saves that may have cleared live dirty flags without publishing their snapshot yet.
+    pub block_entity_saves_in_flight: std::sync::atomic::AtomicUsize,
     pub pending_block_entities: std::sync::Mutex<FxHashMap<BlockPos, NbtCompound>>,
     // Shared with proto-chunk rebuilds so relighting cannot replay consumed spawns.
     pub(crate) generation_entities:
@@ -953,6 +955,7 @@ impl ChunkData {
             block_ticks: ChunkTickScheduler::default(),
             fluid_ticks: ChunkTickScheduler::default(),
             block_entity_snapshot_revision: AtomicU64::new(0),
+            block_entity_saves_in_flight: std::sync::atomic::AtomicUsize::new(0),
             pending_block_entities: std::sync::Mutex::new(FxHashMap::default()),
             generation_entities: Arc::default(),
             light_engine: std::sync::Mutex::new(ChunkLight::default()),

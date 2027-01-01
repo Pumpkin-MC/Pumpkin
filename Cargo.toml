@@ -218,6 +218,7 @@ criterion = { version = "0.8", default-features = false }
 crypto-bigint = { version = "0.7.12", default-features = false }
 data-encoding = { version = "2.11", default-features = false, features = ["alloc"] }
 dashmap = { version = "6.2", default-features = false }
+parking_lot = "0.12"
 ecdsa = { version = "0.17.1", default-features = false, features = ["std"] }
 flate2 = { version = "1.1.11", default-features = false, features = [
     "zlib-rs",

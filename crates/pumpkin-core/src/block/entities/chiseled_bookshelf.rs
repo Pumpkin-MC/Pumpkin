@@ -3,7 +3,7 @@ use std::{
     array::from_fn,
     sync::{
         Arc, OnceLock, RwLock, Weak,
-        atomic::{AtomicBool, AtomicI32, Ordering},
+        atomic::{AtomicI32, Ordering},
     },
 };
 
@@ -20,7 +20,7 @@ use pumpkin_util::math::position::BlockPos;
 use tracing::error;
 
 use crate::{
-    block::entities::BlockEntity,
+    block::entities::{BlockEntity, BlockEntityChanges},
     world::{BlockFlags, World, game_event::GameEventContext},
 };
 
@@ -29,8 +29,7 @@ pub struct ChiseledBookshelfBlockEntity {
     world: OnceLock<Weak<World>>,
     items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
     pub last_interacted_slot: AtomicI32,
-    dirty: AtomicBool,
-    comparator_dirty: AtomicBool,
+    changes: BlockEntityChanges,
 }
 
 const DEFAULT_LAST_INTERACTED_SLOT: i32 = -1;
@@ -83,20 +82,8 @@ impl BlockEntity for ChiseledBookshelfBlockEntity {
         Some(self as Arc<dyn Inventory>)
     }
 
-    fn is_comparator_dirty(&self) -> bool {
-        self.comparator_dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_comparator_dirty(&self) {
-        self.comparator_dirty.store(false, Ordering::Relaxed);
-    }
-
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn bedrock_block_actor_data(
@@ -160,8 +147,7 @@ impl ChiseledBookshelfBlockEntity {
             world: OnceLock::new(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             last_interacted_slot: AtomicI32::new(DEFAULT_LAST_INTERACTED_SLOT),
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -174,7 +160,8 @@ impl ChiseledBookshelfBlockEntity {
     fn update_state(&self, slot: usize) {
         self.last_interacted_slot
             .store(slot as i32, Ordering::Relaxed);
-        self.dirty.store(true, Ordering::Relaxed);
+        // The comparators are updated by `set_block_state` below, not by the flush.
+        self.changes.mark_unsaved();
         let Some(world) = self.world.get().and_then(Weak::upgrade) else {
             return;
         };
@@ -301,8 +288,7 @@ impl Inventory for ChiseledBookshelfBlockEntity {
     }
 
     fn mark_dirty(&self) {
-        self.dirty.store(true, Ordering::Relaxed);
-        self.comparator_dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_changed();
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -317,6 +303,6 @@ impl Clearable for ChiseledBookshelfBlockEntity {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         items.fill_with(|| ItemStack::EMPTY.clone());
-        self.dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_unsaved();
     }
 }

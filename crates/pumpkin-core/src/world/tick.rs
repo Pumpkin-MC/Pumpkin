@@ -2066,7 +2066,7 @@ impl World {
     fn tick_block_entities_in<'a>(
         self: &Arc<Self>,
         active: &TickingChunks,
-        chunks: impl IntoIterator<Item = &'a Vector2<i32>> + Clone,
+        chunks: impl Iterator<Item = &'a Vector2<i32>> + Clone,
     ) -> usize {
         let mut live = Vec::new();
         for chunk in chunks.clone() {
@@ -2089,18 +2089,9 @@ impl World {
         let count = live.len();
         if count != 0 {
             self.apply_block_entity_ticks(&live);
-            live.clear();
         }
         // A hopper can change a chest that has no ticker of its own.
-        for chunk in chunks {
-            if self.level.is_chunk_loaded(chunk)
-                && let Some(entries) = self.block_entities.get(chunk)
-                && active.area.contains(chunk)
-            {
-                live.extend(entries.values().cloned());
-            }
-        }
-        self.flush_block_entities(live);
+        self.flush_block_entities_in(chunks.filter(|&&pos| active.contains(pos)));
         count
     }
 
@@ -2119,7 +2110,7 @@ impl World {
             move |world, batch| {
                 let current = world.level.loaded_active_chunks(&active.area);
                 if Arc::ptr_eq(&loaded, &current) {
-                    return world.tick_block_entities_in(&active, &batch);
+                    return world.tick_block_entities_in(&active, batch.iter());
                 }
                 // A neighbour can load while this batch waits. Include it
                 // only if its cell belongs to this batch, even after a split.
@@ -2187,10 +2178,19 @@ impl World {
             } else {
                 world.apply_block_entity_ticks(&block_entities);
             }
-            world.flush_block_entities(Self::active_block_entities(
-                &world.block_entities,
-                &active_chunks,
-            ));
+            // As in active_block_entities, visit the smaller set on a whole-world turn.
+            if world.block_entities.len() < active_chunks.area.len() {
+                world.flush_changed_block_entities(|queues| {
+                    queues.drain_matching(|pos| active_chunks.contains(pos))
+                });
+            } else {
+                world.flush_block_entities_in(
+                    active_chunks
+                        .area
+                        .iter()
+                        .filter(|&&pos| active_chunks.includes(pos)),
+                );
+            }
         })
         .await?;
         if self.level.chunk_save_hook.load().is_none() {
@@ -2299,6 +2299,81 @@ mod tests {
             .await?;
         assert!(tracked().is_empty());
         server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_region_flushes_only_its_own_block_entity_changes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
+        use pumpkin_data::{Block, item::Item, item_stack::ItemStack};
+        use pumpkin_inventory::Inventory;
+        use pumpkin_util::math::position::BlockPos;
+        use pumpkin_world::world::BlockFlags;
+
+        for regional in [false, true] {
+            let folder = tempfile::tempdir()?;
+            let server = test_support::server_with(&folder, |config| {
+                config.world.region_tick_scheduler = regional;
+            })
+            .await?;
+            let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+            let chunks = [Vector2::new(0, 0), Vector2::new(1, 0), Vector2::new(100, 0)];
+            for pos in chunks {
+                world
+                    .level
+                    .insert_loaded_chunk(pos, ChunkData::empty_sync(pos.x, pos.y));
+            }
+            if regional {
+                world.level.maintain_regions_for(chunks).await?;
+                assert!(world.regions().has_multiple_regions());
+            }
+            let chests = chunks.map(|chunk| {
+                let pos = BlockPos::new(chunk.x * 16 + 3, 64, 3);
+                // Reads the chest to its north.
+                let comparator = pos.add(0, 0, 1);
+                let flags = BlockFlags::UPDATE_KNOWN_SHAPE | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK;
+                for (pos, block) in [
+                    (pos, &Block::CHEST),
+                    (comparator.down(), &Block::STONE),
+                    (comparator, &Block::COMPARATOR),
+                ] {
+                    world.set_block_state(&pos, block.default_state.id, flags);
+                }
+                let chest = Arc::new(ChestBlockEntity::new(pos));
+                world.add_block_entity(chest.clone());
+                chest
+            });
+            world.flush_block_entities();
+            let flushed = || {
+                chests.each_ref().map(|chest| {
+                    let comparator = chest.position.add(0, 0, 1);
+                    let updated = world.is_block_tick_scheduled(&comparator, &Block::COMPARATOR);
+                    assert_eq!(updated, !chest.is_comparator_dirty());
+                    assert_eq!(updated, !chest.is_dirty());
+                    updated
+                })
+            };
+            for chest in &chests {
+                chest.set_stack(0, ItemStack::new(5, &Item::DIAMOND));
+            }
+            assert_eq!(flushed(), [false, false, false]);
+
+            // The first two chunks share a cell. Only the first is active, even when a
+            // moving piston brings the second chunk into the batch.
+            let active = [chunks[0], chunks[2]].into_iter().collect();
+            if regional {
+                world.tick_block_entities_in(&active, chunks[..2].iter());
+                assert_eq!(flushed(), [true, false, false]);
+            }
+            world.tick_block_entities(&server, active).await?;
+            assert_eq!(flushed(), [true, false, true]);
+            world
+                .tick_block_entities(&server, chunks.into_iter().collect())
+                .await?;
+            assert_eq!(flushed(), [true, true, true]);
+            server.shutdown().await;
+        }
         Ok(())
     }
 
