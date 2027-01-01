@@ -17,12 +17,11 @@ pub struct DirtPathBlock;
 
 impl BlockBehaviour for DirtPathBlock {
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
-        // TODO: push up entities
-        args.world.set_block_state(
-            args.position,
-            Block::DIRT.default_state.id,
-            BlockFlags::NOTIFY_ALL,
-        );
+        let old_state = args.world.get_block_state(args.position);
+        let new_state = &Block::DIRT.default_state;
+        args.world
+            .set_block_state(args.position, new_state.id, BlockFlags::NOTIFY_ALL);
+        crate::block::push_entities_up(args.world, old_state, new_state, args.position);
     }
 
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
