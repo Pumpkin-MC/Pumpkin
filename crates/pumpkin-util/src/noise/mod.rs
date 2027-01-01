@@ -1,4 +1,6 @@
 pub mod perlin;
+#[cfg(target_arch = "x86_64")]
+mod perlin_avx2;
 pub mod simplex;
 pub mod volume;
 
