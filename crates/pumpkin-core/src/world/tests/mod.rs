@@ -556,6 +556,91 @@ async fn bedrock_dimension_change_is_reported_as_done() -> Result<(), Box<dyn st
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_respawn_in_another_dimension_changes_the_dimension()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        entity::player::Player,
+        net::{
+            ClientPlatform, GameProfile, PlayerConfig,
+            bedrock::nethernet::{test_client, test_packets},
+        },
+    };
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_protocol::{
+        bedrock::client::{CChangeDimension, CPlayerAction},
+        codec::{var_int::VarInt, var_uint::VarUInt},
+        packet::Packet,
+        serial::PacketRead,
+    };
+    use pumpkin_util::GameMode;
+    use pumpkin_world::chunk::ChunkData;
+    use std::{sync::atomic::Ordering, time::Duration};
+
+    let server = TestServer::new();
+    let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let nether = {
+        let _runtime = server.runtime.enter();
+        server.try_create_world_with_seed("pit".into(), Dimension::THE_NETHER, None)?
+    };
+    overworld
+        .level
+        .loaded_chunks
+        .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+
+    // The new dimension, then the message that the change is done.
+    for (death_world, expected) in [(&nether, vec![Some(0), None]), (&overworld, vec![])] {
+        let client = test_client(&server).await?;
+        let player = Arc::new(Player::new(
+            Arc::new(ClientPlatform::Bedrock(client.clone())),
+            GameProfile {
+                id: Uuid::new_v4(),
+                name: "Casualty".into(),
+                properties: arc_swap::ArcSwap::default(),
+                profile_actions: None,
+            },
+            PlayerConfig::default(),
+            death_world,
+            GameMode::Survival,
+        ));
+        assert!(server.admit_player(death_world, &player));
+        player.bedrock_spawned.store(true, Ordering::Relaxed);
+
+        // The respawn waits for a packet to be written, which reading the queue stands in for.
+        let mut packets = Vec::new();
+        {
+            let respawn = player.respawn();
+            tokio::pin!(respawn);
+            while tokio::time::timeout(Duration::from_millis(1), &mut respawn)
+                .await
+                .is_err()
+            {
+                packets.extend(test_packets(&client).await);
+            }
+        }
+        packets.extend(test_packets(&client).await);
+
+        let changes: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| {
+                let mut payload = packet.as_ref();
+                match VarUInt::read(&mut payload).ok()?.0 as i32 {
+                    CChangeDimension::PACKET_ID => Some(Some(VarInt::read(&mut payload).ok()?.0)),
+                    CPlayerAction::PACKET_ID => Some(None),
+                    _ => None,
+                }
+            })
+            .collect();
+        assert!(Arc::ptr_eq(&player.world(), &overworld));
+        assert_eq!(changes, expected);
+        assert_eq!(
+            player.bedrock_spawned.load(Ordering::Relaxed),
+            expected.is_empty()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
 -> Result<(), Box<dyn std::error::Error>> {
     use super::{CPlayerList, World};

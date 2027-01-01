@@ -384,7 +384,9 @@ use crate::plugin::player::player_transfer::PlayerTransferEvent;
 use crate::plugin::server::packet::PacketSentEvent;
 use crate::plugin::world::chunk_send::ChunkSend;
 use crate::server::Server;
-use crate::world::{BlockBreakingProgress, World, chunker, region::PlayerChunks};
+use crate::world::{
+    BlockBreakingProgress, World, bedrock_dimension_id, chunker, region::PlayerChunks,
+};
 use bytes::Bytes;
 
 use super::breath::BreathManager;
@@ -4683,6 +4685,41 @@ impl Player {
         self.client_loaded.store(loaded, Ordering::Relaxed);
     }
 
+    /// Moves a Bedrock client to another dimension. It spawns again once the chunks arrive.
+    pub(crate) async fn send_bedrock_dimension_change(
+        &self,
+        client: &crate::net::bedrock::BedrockClient,
+        dimension: &Dimension,
+        position: Vector3<f64>,
+        respawn: bool,
+        regional: bool,
+    ) {
+        let packet = pumpkin_protocol::bedrock::client::CChangeDimension {
+            dimension_id: bedrock_dimension_id(dimension).into(),
+            position: position.to_f32_lossy(),
+            respawn,
+            loading_screen_id: None,
+        };
+        // Without it the client keeps the player frozen for several seconds.
+        let done = pumpkin_protocol::bedrock::client::CPlayerAction::dimension_change_done(
+            VarULong(self.entity_id() as u64),
+        );
+        for data in [
+            client.serialize_packet(&packet),
+            client.serialize_packet(&done),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if regional {
+                client.try_enqueue_packet(data);
+            } else {
+                client.enqueue_packet(data).await;
+            }
+        }
+        self.bedrock_spawned.store(false, Ordering::Relaxed);
+    }
+
     /// Spawns a Bedrock player once five chunks are queued ahead of `PlayerSpawn`.
     fn try_bedrock_spawn(&self) {
         let ClientPlatform::Bedrock(bedrock_client) = self.client.as_ref() else {
@@ -6408,42 +6445,14 @@ impl Player {
                     }
                 }
                 ClientPlatform::Bedrock(bedrock) => {
-                    let bedrock_dimension = if new_world.dimension == Dimension::OVERWORLD {
-                        0
-                    } else if new_world.dimension == Dimension::THE_NETHER {
-                        1
-                    } else if new_world.dimension == Dimension::THE_END {
-                        2
-                    } else {
-                        0
-                    };
-                    let pos_f32 =
-                        Vector3::new(position.x as f32, position.y as f32, position.z as f32);
-                    let change_dim_packet = pumpkin_protocol::bedrock::client::CChangeDimension {
-                        dimension_id: bedrock_dimension.into(),
-                        position: pos_f32,
-                        respawn: false,
-                        loading_screen_id: None,
-                    };
-                    // Without it the client keeps the player frozen for several seconds.
-                    let done_packet =
-                        pumpkin_protocol::bedrock::client::CPlayerAction::dimension_change_done(
-                            VarULong(self.entity_id() as u64),
-                        );
-                    for data in [
-                        bedrock.serialize_packet(&change_dim_packet),
-                        bedrock.serialize_packet(&done_packet),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        if regional {
-                            bedrock.try_enqueue_packet(data);
-                        } else {
-                            bedrock.enqueue_packet(data).await;
-                        }
-                    }
-                    self.bedrock_spawned.store(false, Ordering::Relaxed);
+                    self.send_bedrock_dimension_change(
+                        bedrock,
+                        &new_world.dimension,
+                        position,
+                        false,
+                        regional,
+                    )
+                    .await;
                 }
 
                 ClientPlatform::SimulatedPlayer(_) => {}
