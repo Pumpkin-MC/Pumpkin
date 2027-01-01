@@ -733,12 +733,16 @@ impl ChunkSections {
         debug_assert!(relative_x < BlockPalette::SIZE);
         debug_assert!(relative_z < BlockPalette::SIZE);
 
+        let section_index = relative_y / BlockPalette::SIZE;
+        // Also keeps the cache index of huge heights from wrapping around.
+        if section_index >= self.count {
+            return None;
+        }
         let position = BlockIndex::new(relative_x, relative_y, relative_z);
         if let Some(state) = self.block_revision.cached_block(position) {
             return Some(state);
         }
 
-        let section_index = relative_y / BlockPalette::SIZE;
         let relative_y = relative_y % BlockPalette::SIZE;
         let sections = self
             .block_sections

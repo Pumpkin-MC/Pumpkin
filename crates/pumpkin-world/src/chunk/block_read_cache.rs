@@ -258,9 +258,13 @@ mod tests {
     #[test]
     fn heights_outside_the_chunk_are_not_cached() {
         let sections = ChunkSections::new(1, 0);
+        sections.set_relative_block(1, 0, 2, STONE);
+        assert_eq!(sections.get_block_absolute_y(1, 0, 2), Some(STONE));
         for _ in 0..2 {
             assert_eq!(sections.get_block_absolute_y(1, 16, 2), None);
             assert_eq!(sections.get_block_absolute_y(1, -1, 2), None);
+            // Its index would wrap around to the one of height 0.
+            assert_eq!(sections.get_block_absolute_y(1, 1 << 24, 2), None);
         }
     }
 }
