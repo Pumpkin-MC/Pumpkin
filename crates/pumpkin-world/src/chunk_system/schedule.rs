@@ -149,7 +149,9 @@ impl GenerationSchedule {
     // Replacing the chunk at an occupied position leaves the region map
     // unchanged, but the world still needs to activate the new instance.
     fn publish_chunk(&self, pos: ChunkPos, chunk: &SyncChunk) -> Option<SyncChunk> {
-        let previous = self.public_chunk_map.insert(pos, chunk.clone());
+        let previous =
+            self.loaded_chunk_changes
+                .publish(&self.public_chunk_map, pos, chunk.clone());
         if chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks() {
             self.scheduled_ticks
                 .lock()

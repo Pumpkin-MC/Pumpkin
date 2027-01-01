@@ -19,6 +19,16 @@ use crate::{
 
 pub type TickReservations = Arc<Mutex<FxHashMap<Vector2<i32>, usize>>>;
 
+/// Takes back one reservation of `pos`.
+pub fn release(reserved: &mut FxHashMap<Vector2<i32>, usize>, pos: Vector2<i32>) {
+    if let Some(count) = reserved.get_mut(&pos) {
+        *count -= 1;
+        if *count == 0 {
+            reserved.remove(&pos);
+        }
+    }
+}
+
 pub struct Delivery {
     reserved: TickReservations,
     loaded: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
@@ -128,12 +138,7 @@ impl Drop for Delivery {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert(pos);
             }
-            if let Some(count) = reserved.get_mut(&pos) {
-                *count -= 1;
-                if *count == 0 {
-                    reserved.remove(&pos);
-                }
-            }
+            self::release(&mut reserved, pos);
         };
         for (index, tick) in self.blocks.iter().enumerate() {
             release(index, tick.position.chunk_position());

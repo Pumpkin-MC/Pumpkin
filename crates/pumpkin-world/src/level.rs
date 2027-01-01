@@ -111,6 +111,26 @@ impl LoadedChunkChanges {
         self.revision.fetch_add(1, Ordering::Release);
         self.pending.push(change);
     }
+
+    /// Publishes `chunk` and returns the one it replaced. The revision changes before the map
+    /// lock is released, so no read cache returns the old chunk once the new one is visible.
+    pub(crate) fn publish(
+        &self,
+        loaded: &DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>,
+        pos: Vector2<i32>,
+        chunk: SyncChunk,
+    ) -> Option<SyncChunk> {
+        match loaded.entry(pos) {
+            Entry::Occupied(mut entry) => {
+                self.revision.fetch_add(1, Ordering::Release);
+                Some(entry.insert(chunk))
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(chunk);
+                None
+            }
+        }
+    }
 }
 
 /// Positions in random tick order. Keeping only coordinates lets the level
@@ -330,6 +350,82 @@ struct ChunkReadCache {
     /// loaded chunk even while unloads are held.
     revision: u64,
     entries: [Option<(Vector2<i32>, SyncChunk)>; CHUNK_READ_CACHE_SLOTS],
+    /// Where each entry is reserved against unloading, unless a hold covers the whole level.
+    pins: Option<crate::tick::delivery::TickReservations>,
+}
+
+impl ChunkReadCache {
+    fn new(level: &Level, pins: Option<crate::tick::delivery::TickReservations>) -> Self {
+        Self {
+            level_ptr: std::ptr::from_ref(level) as usize,
+            revision: level.loaded_chunk_changes.revision.load(Ordering::Acquire),
+            entries: std::array::from_fn(|_| None),
+            pins,
+        }
+    }
+
+    /// Runs `f` with this cache installed on the current thread.
+    fn scope<R>(self, f: impl FnOnce() -> R) -> R {
+        let installed = CHUNK_READ_CACHE
+            .try_with(|cell| {
+                cell.try_borrow_mut()
+                    .ok()
+                    .map(|mut slot| slot.replace(self))
+            })
+            .ok()
+            .flatten();
+        let active = installed.is_some();
+        let _guard = ChunkReadCacheGuard {
+            previous: installed.flatten(),
+            active,
+            _not_send: std::marker::PhantomData,
+        };
+        f()
+    }
+
+    /// Stores a chunk read at `revision`. `pins` must be locked since before the chunk was looked
+    /// up if this cache reserves its entries.
+    fn insert(
+        &mut self,
+        revision: u64,
+        slot: usize,
+        pos: Vector2<i32>,
+        chunk: SyncChunk,
+        mut pins: Option<&mut rustc_hash::FxHashMap<Vector2<i32>, usize>>,
+    ) {
+        let outdated = if self.revision == revision {
+            slot..=slot
+        } else {
+            self.revision = revision;
+            0..=CHUNK_READ_CACHE_SLOTS - 1
+        };
+        for entry in &mut self.entries[outdated] {
+            if let Some((old, _)) = entry.take()
+                && let Some(pins) = pins.as_deref_mut()
+            {
+                crate::tick::delivery::release(pins, old);
+            }
+        }
+        if let Some(pins) = pins {
+            *pins.entry(pos).or_default() += 1;
+        }
+        self.entries[slot] = Some((pos, chunk));
+    }
+}
+
+impl Drop for ChunkReadCache {
+    fn drop(&mut self) {
+        let Some(pins) = &self.pins else { return };
+        if self.entries.iter().all(Option::is_none) {
+            return;
+        }
+        let mut pins = pins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (pos, _) in self.entries.iter().flatten() {
+            crate::tick::delivery::release(&mut pins, *pos);
+        }
+    }
 }
 
 thread_local! {
@@ -338,14 +434,14 @@ thread_local! {
 }
 
 /// Scoped thread-local cache guard for [`Level::read_chunk_sync`], private so callers
-/// can only nest caches via [`UnloadHold::with_chunk_read_cache`] in strict LIFO order.
-struct ChunkReadCacheGuard<'a> {
+/// can only nest caches via [`ChunkReadCache::scope`] in strict LIFO order.
+struct ChunkReadCacheGuard {
     previous: Option<ChunkReadCache>,
     active: bool,
-    _not_send: std::marker::PhantomData<(&'a UnloadHold<'a>, *const ())>,
+    _not_send: std::marker::PhantomData<*const ()>,
 }
 
-impl Drop for ChunkReadCacheGuard<'_> {
+impl Drop for ChunkReadCacheGuard {
     fn drop(&mut self) {
         if !self.active {
             return;
@@ -366,32 +462,7 @@ impl UnloadHold<'_> {
     /// Runs `f` with a thread-local 4x4 chunk cache enabled for [`Level::read_chunk_sync`]
     /// on the current thread while this hold prevents chunk unloads.
     pub fn with_chunk_read_cache<R>(&self, f: impl FnOnce() -> R) -> R {
-        let cache = ChunkReadCache {
-            level_ptr: std::ptr::from_ref(self.0) as usize,
-            revision: self.0.loaded_chunk_changes.revision.load(Ordering::Acquire),
-            entries: std::array::from_fn(|_| None),
-        };
-        let installed = CHUNK_READ_CACHE
-            .try_with(|cell| {
-                cell.try_borrow_mut()
-                    .ok()
-                    .map(|mut slot| slot.replace(cache))
-            })
-            .ok()
-            .flatten();
-        let _guard = installed.map_or_else(
-            || ChunkReadCacheGuard {
-                previous: None,
-                active: false,
-                _not_send: std::marker::PhantomData,
-            },
-            |previous| ChunkReadCacheGuard {
-                previous,
-                active: true,
-                _not_send: std::marker::PhantomData,
-            },
-        );
-        f()
+        ChunkReadCache::new(self.0, None).scope(f)
     }
 }
 
@@ -1722,11 +1793,17 @@ impl Level {
         Some(f(&chunk))
     }
 
-    /// Adds a loaded chunk and, if it wasn't loaded yet, announces it through
+    /// Adds or replaces a loaded chunk and announces a new one through
     /// `loaded_chunk_changes`, which also registers its saved ticks.
     pub fn insert_loaded_chunk(&self, pos: Vector2<i32>, chunk: SyncChunk) {
-        if self.loaded_chunks.insert(pos, chunk).is_none() {
+        let published = Arc::as_ptr(&chunk);
+        let previous = self
+            .loaded_chunk_changes
+            .publish(&self.loaded_chunks, pos, chunk);
+        if previous.is_none() {
             self.regions.chunk_changed(pos);
+        }
+        if previous.is_none_or(|previous| Arc::as_ptr(&previous) != published) {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
         }
@@ -2421,6 +2498,12 @@ impl Level {
         UnloadHold(self)
     }
 
+    /// Like [`UnloadHold::with_chunk_read_cache`], but keeps only the cached chunks loaded.
+    /// Batches of different regions can overlap without a gap, and a hold defers every unload.
+    pub fn with_chunk_read_cache<R>(&self, f: impl FnOnce() -> R) -> R {
+        ChunkReadCache::new(self, Some(self.tick_reservations.clone())).scope(f)
+    }
+
     /// Whether a tick dispatch is keeping any chunk loaded.
     pub fn unloads_held(&self) -> bool {
         *self.lock_tick_dispatches() > 0
@@ -2454,12 +2537,17 @@ impl Level {
         let level_ptr = std::ptr::from_ref(self) as usize;
         let slot_idx = ((coordinates.x & 3) | ((coordinates.y & 3) << 2)) as usize;
         let mut f = Some(f);
+        // Stays `None` without a cache for this level, which skips everything below.
+        let mut installed = None;
         let hit = CHUNK_READ_CACHE.with(|cell| {
             let borrow = cell.try_borrow().ok()?;
             let cache = borrow.as_ref()?;
-            if cache.level_ptr != level_ptr
-                || cache.revision != self.loaded_chunk_changes.revision.load(Ordering::Acquire)
-            {
+            if cache.level_ptr != level_ptr {
+                return None;
+            }
+            let revision = self.loaded_chunk_changes.revision.load(Ordering::Acquire);
+            installed = Some((revision, cache.pins.is_some()));
+            if cache.revision != revision {
                 return None;
             }
             let (pos, chunk) = cache.entries[slot_idx].as_ref()?;
@@ -2473,22 +2561,38 @@ impl Level {
             return hit;
         }
         let f = f?;
-        // Read before the lookup, so a chunk replaced in between drops the entry again.
-        let revision = self.loaded_chunk_changes.revision.load(Ordering::Acquire);
+        // Never wait here: an unload holds this lock while it waits for a chunk map lock, which
+        // the caller may hold. Without it the chunk just isn't cached.
+        let mut pins = match installed {
+            Some((_, true)) => match self.tick_reservations.try_lock() {
+                Ok(pins) => Some(pins),
+                Err(std::sync::TryLockError::Poisoned(pins)) => Some(pins.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    installed = None;
+                    None
+                }
+            },
+            _ => None,
+        };
         let guard = self.loaded_chunks.get(coordinates)?;
         let chunk = guard.value();
-        CHUNK_READ_CACHE.with(|cell| {
-            if let Ok(mut borrow) = cell.try_borrow_mut()
-                && let Some(cache) = borrow.as_mut()
-                && cache.level_ptr == level_ptr
-            {
-                if cache.revision != revision {
-                    cache.entries = std::array::from_fn(|_| None);
-                    cache.revision = revision;
+        // The revision is older than the lookup, so a chunk replaced in between drops the entry.
+        if let Some((revision, _)) = installed {
+            CHUNK_READ_CACHE.with(|cell| {
+                if let Ok(mut borrow) = cell.try_borrow_mut()
+                    && let Some(cache) = borrow.as_mut()
+                {
+                    cache.insert(
+                        revision,
+                        slot_idx,
+                        *coordinates,
+                        chunk.clone(),
+                        pins.as_deref_mut(),
+                    );
                 }
-                cache.entries[slot_idx] = Some((*coordinates, chunk.clone()));
-            }
-        });
+            });
+        }
+        drop(pins);
         Some(f(chunk))
     }
 
@@ -2864,6 +2968,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pinning_read_cache_defers_only_the_chunks_it_holds()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        // `near` and `same_slot` share a cache slot, `far` is never read.
+        let [near, same_slot, far] = [0, 4, 9].map(|x| Vector2::new(x, 0));
+        let level = tick_test_level(&folder, &[near, same_slot, far]);
+        let read = |pos| level.read_chunk_sync(&pos, |_| ()).is_some();
+        let defers = |pos| level.unload_gate().defers(pos);
+        level.with_chunk_read_cache(|| {
+            assert!(!defers(near));
+            assert!(read(near) && read(near));
+            assert!(defers(near) && !defers(far));
+            level.with_chunk_read_cache(|| assert!(read(near)));
+            assert!(defers(near), "the outer cache still holds it");
+
+            assert!(read(same_slot));
+            assert!(!defers(near) && defers(same_slot));
+
+            // A change drops all entries, a busy lock only skips caching.
+            level.insert_loaded_chunk(far, ChunkData::empty_sync(far.x, far.y));
+            let gate = level.unload_gate();
+            assert!(read(near));
+            assert!(!gate.defers(near));
+            drop(gate);
+            assert!(read(near));
+            assert!(defers(near) && !defers(same_slot));
+        });
+        assert!(
+            level
+                .tick_reservations
+                .lock()
+                .is_ok_and(|pins| pins.is_empty())
+        );
+        level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn the_chunk_read_cache_notices_a_replaced_chunk()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
@@ -2874,21 +3016,21 @@ mod tests {
             Dimension::OVERWORLD,
         )?;
         let pos = Vector2::new(3, -2);
-        let [old, new] = [(); 2].map(|()| ChunkData::empty_sync(pos.x, pos.y));
+        let [old, new, newer] = [(); 3].map(|()| ChunkData::empty_sync(pos.x, pos.y));
         level.insert_loaded_chunk(pos, old.clone());
         let reads = |chunk: &SyncChunk| {
             level.read_chunk_sync(&pos, |loaded| Arc::ptr_eq(loaded, chunk)) == Some(true)
         };
         level.hold_unloads().with_chunk_read_cache(|| {
             assert!(reads(&old));
-            // Without the notification the cached chunk answers.
-            level.loaded_chunks.insert(pos, new.clone());
-            assert!(reads(&old));
+            // The scheduler announces a replacement only after this.
             level
                 .loaded_chunk_changes
-                .push(LoadedChunkChange::Loaded(pos));
+                .publish(&level.loaded_chunks, pos, new.clone());
             assert!(reads(&new));
-            assert!(reads(&new));
+            level.insert_loaded_chunk(pos, newer.clone());
+            assert!(reads(&newer));
+            assert!(reads(&newer));
         });
         level.shutdown().await;
         Ok(())

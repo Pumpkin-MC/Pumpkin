@@ -225,8 +225,7 @@ impl ChunkTick {
             }
         };
         // Redstone and fluids read the blocks around each tick many times.
-        let unload_hold = world.level.hold_unloads();
-        let apply = || unload_hold.with_chunk_read_cache(apply);
+        let apply = || world.level.with_chunk_read_cache(apply);
         if let Some(phase) = phase {
             phase.run_callbacks(&world.level, apply);
         } else {
@@ -794,8 +793,8 @@ impl World {
                     events,
                     |event| event.pos.chunk_position(),
                     |world, events| {
-                        let unload_hold = world.level.hold_unloads();
-                        unload_hold.with_chunk_read_cache(|| world.apply_block_events(events));
+                        let level = &world.level;
+                        level.with_chunk_read_cache(|| world.apply_block_events(events));
                     },
                 )
                 .await?;
