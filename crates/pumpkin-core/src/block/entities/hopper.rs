@@ -289,8 +289,8 @@ impl HopperBlockEntity {
         if ChestLikeProperties::handles_block_id(block.id) {
             chest_container(world, block, pos, state.id, &entity)
         } else {
-            // TODO vanilla `RandomizableContainerBlockEntity.getItem` unpacks barrels, shulker boxes,
-            // dispensers, droppers, hoppers and crafters. Only chests unpack in `chest_container`.
+            // TODO vanilla `RandomizableContainerBlockEntity.getItem` unpacks shulker boxes,
+            // dispensers, droppers, hoppers and crafters. Chests and barrels already unpack.
             entity.get_container()
         }
     }

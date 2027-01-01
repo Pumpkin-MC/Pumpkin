@@ -19,6 +19,7 @@
 
 use crate::block::blocks::beehive::BeehiveBlock;
 use crate::block::blocks::infested::InfestedBlock;
+use crate::block::entities::barrel::BarrelBlockEntity;
 use crate::block::entities::beacon::BeaconBlockEntity;
 use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::decorated_pot::DecoratedPotBlockEntity;
@@ -7702,9 +7703,12 @@ impl World {
     fn pending_block_entity_nbt(
         block_entity: &dyn BlockEntity,
         block_pos: BlockPos,
-        chunk_data_nbt: Option<&NbtCompound>,
     ) -> Option<NbtCompound> {
-        let chunk_data_nbt = chunk_data_nbt?;
+        // A barrel's inventory and pending loot must come from the same snapshot.
+        if block_entity.resource_location() == BarrelBlockEntity::ID {
+            return Some(block_entity_nbt(block_entity));
+        }
+        let mut full_nbt = block_entity.chunk_data_nbt()?;
         // Spawner and vault client tags omit persistent server data.
         if matches!(
             block_entity.resource_location(),
@@ -7714,7 +7718,6 @@ impl World {
         ) {
             return Some(block_entity_nbt(block_entity));
         }
-        let mut full_nbt = chunk_data_nbt.clone();
         full_nbt.put_string("id", block_entity.resource_location().to_string());
         full_nbt.put_int("x", block_pos.0.x);
         full_nbt.put_int("y", block_pos.0.y);
@@ -7800,12 +7803,7 @@ impl World {
         }
         let block_pos = block_entity.get_position();
         let chunk_pos = block_pos.chunk_position();
-        let block_entity_nbt = block_entity.chunk_data_nbt();
-        let pending_nbt = Self::pending_block_entity_nbt(
-            block_entity.as_ref(),
-            block_pos,
-            block_entity_nbt.as_ref(),
-        );
+        let pending_nbt = Self::pending_block_entity_nbt(block_entity.as_ref(), block_pos);
 
         self.broadcast_block_entity_update(chunk_pos, block_pos, block_entity.as_ref());
 
@@ -8005,12 +8003,7 @@ impl World {
     pub(crate) fn refresh_block_entity_nbt(&self, block_entity: &Arc<dyn BlockEntity>) {
         let block_pos = block_entity.get_position();
         let chunk_pos = block_pos.chunk_position();
-        let block_entity_nbt = block_entity.chunk_data_nbt();
-        if let Some(full_nbt) = Self::pending_block_entity_nbt(
-            block_entity.as_ref(),
-            block_pos,
-            block_entity_nbt.as_ref(),
-        ) {
+        if let Some(full_nbt) = Self::pending_block_entity_nbt(block_entity.as_ref(), block_pos) {
             self.store_block_entity_nbt(block_pos, &full_nbt, Some(block_entity));
         } else {
             self.level.read_chunk_sync(&chunk_pos, |chunk| {
