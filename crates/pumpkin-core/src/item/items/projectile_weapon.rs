@@ -7,6 +7,7 @@ use crate::world::World;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
+use pumpkin_util::math::vector3::Vector3;
 
 /// Abstraction for projectile-firing weapons (Bow, Crossbow), matching vanilla `ProjectileWeaponItem`.
 pub struct ProjectileWeaponItem;
@@ -125,6 +126,7 @@ impl ProjectileWeaponItem {
         is_crit: bool,
         is_creative: bool,
         shot_rotation: fn(f32, f32, f32) -> (f32, f32),
+        shooter_movement: Vector3<f64>,
     ) {
         if projectiles.is_empty() {
             return;
@@ -183,6 +185,8 @@ impl ProjectileWeaponItem {
                     is_creative,
                 );
                 arrow.set_velocity_from_rotation(shot_pitch, shot_yaw, 0.0, power, uncertainty);
+                let velocity = &arrow.get_entity().velocity;
+                velocity.store(velocity.load() + shooter_movement);
                 let arrow_arc: Arc<dyn EntityBase> = Arc::new(arrow);
                 world.spawn_entity(arrow_arc);
             }

@@ -528,6 +528,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:pressure_plate_entity_activation" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/pressure_plate_entity_activation.json"
         )),
+        "pumpkin:projectiles_add_shooter_movement" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/projectiles_add_shooter_movement.json"
+        )),
         "pumpkin:rail_breaks_when_supporting_block_removed" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/rail_breaks_when_supporting_block_removed.json"
         )),
@@ -1216,6 +1219,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:powered_rail_propagation",
         "pumpkin:pressure_plate_and_redstone_wire_break_without_support",
         "pumpkin:pressure_plate_entity_activation",
+        "pumpkin:projectiles_add_shooter_movement",
         "pumpkin:rail_breaks_when_supporting_block_removed",
         "pumpkin:redstone_and_gate_three_torches",
         "pumpkin:redstone_comparator_modes",

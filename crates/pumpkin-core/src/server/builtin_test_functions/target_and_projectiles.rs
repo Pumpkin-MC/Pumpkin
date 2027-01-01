@@ -1,12 +1,26 @@
+use std::sync::atomic::Ordering;
+
 use pumpkin_data::{
     Block,
     block_properties::{
         DispenserLikeProperties, EastRedstone, Facing, NorthRedstone, RedstoneWireLikeProperties,
         SouthRedstone, TargetProperties, WestRedstone,
     },
+    entity::EntityType,
+    item::Item,
+    item_stack::ItemStack,
 };
-use pumpkin_gametest::{GameTestContext, GameTestResult};
-use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
+use pumpkin_util::{
+    GameMode, Hand,
+    math::{position::BlockPos, vector3::Vector3},
+};
+
+use crate::{
+    entity::EntityBase,
+    item::items::{bow::BowItem, crossbow::CrossbowItem},
+    server::server_test_manager::server_world,
+};
 
 pub(super) async fn test_target_block_projectile_hit(test: GameTestContext) -> GameTestResult<()> {
     test.set_dimensions(5, 4, 5).await?;
@@ -172,5 +186,94 @@ pub(super) async fn test_shulker_bullet_damage_and_levitation(
             helper.assert_true(speed == 1, "rejected damage must preserve the existing effect")
         })
         .then_succeed();
+    Ok(())
+}
+
+/// Vertical movement only counts in the air, and crossbow shots add none at all.
+pub(super) async fn test_projectiles_add_shooter_movement(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 5, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let start = Vector3::new(2.5, 1.0, 1.5);
+    let destination = test.absolute_vec(Vector3::new(2.5, 1.5, 2.5));
+    let movement = destination - test.absolute_vec(start);
+    let simulated_player = test
+        .spawn_simulated_player("Thrower", start, GameMode::Survival)
+        .await?;
+    simulated_player.move_to(destination).await?;
+
+    let world = server_world(&test)?;
+    let server = world
+        .server
+        .upgrade()
+        .ok_or_else(|| GameTestError::World("Server stopped".to_string()))?;
+    let player = world
+        .get_player_by_id(simulated_player.entity_id())
+        .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?;
+    // Aim straight up, so any sideways speed comes from the shooter.
+    player.get_entity().set_rotation(0.0, -90.0);
+
+    let shoot = |item: &'static Item, projectile: &'static EntityType, on_ground: bool| {
+        player
+            .get_entity()
+            .on_ground
+            .store(on_ground, Ordering::Relaxed);
+        let mut stack = ItemStack::new(1, item);
+        if item.id == Item::CROSSBOW.id {
+            CrossbowItem::load_mob_default_projectiles(&mut stack);
+        }
+        simulated_player.set_held_item(Hand::Right, stack)?;
+        if item.id == Item::BOW.id {
+            BowItem::fire_arrow(&player, 1.0, &ItemStack::new(1, &Item::ARROW));
+        } else if let Some(behaviour) = server.item_registry.get_pumpkin_item(item.id) {
+            behaviour.normal_use_with_hand(item, &player, 0.0, -90.0, Hand::Right);
+        }
+
+        let search = player.get_entity().bounding_box.load().expand_all(3.0);
+        let shot = world
+            .get_entities_of_type_at_box(&search, |entity_type| entity_type == projectile)
+            .pop()
+            .ok_or_else(|| GameTestError::World(format!("{} shot nothing", item.registry_key)))?;
+        let velocity = shot.get_entity().velocity.load();
+        shot.get_entity().remove();
+        Ok::<_, GameTestError>(velocity)
+    };
+
+    for (item, projectile, expected) in [
+        (&Item::SNOWBALL, &EntityType::SNOWBALL, movement),
+        (&Item::EGG, &EntityType::EGG, movement),
+        (&Item::ENDER_PEARL, &EntityType::ENDER_PEARL, movement),
+        (
+            &Item::EXPERIENCE_BOTTLE,
+            &EntityType::EXPERIENCE_BOTTLE,
+            movement,
+        ),
+        (&Item::SPLASH_POTION, &EntityType::SPLASH_POTION, movement),
+        (
+            &Item::LINGERING_POTION,
+            &EntityType::LINGERING_POTION,
+            movement,
+        ),
+        (&Item::ICE_BALL, &EntityType::ICE_BALL, movement),
+        (&Item::WIND_CHARGE, &EntityType::WIND_CHARGE, movement),
+        (&Item::BOW, &EntityType::ARROW, movement),
+        (&Item::CROSSBOW, &EntityType::ARROW, Vector3::default()),
+    ] {
+        let in_air = shoot(item, projectile, false)?;
+        let on_ground = shoot(item, projectile, true)?;
+        let rise = in_air.y - on_ground.y;
+        test.assert_true(
+            (in_air - expected).horizontal_length() < 0.2
+                && (on_ground - expected).horizontal_length() < 0.2
+                && (rise - expected.y).abs() < 0.2,
+            format!(
+                "{} got {in_air:?} in the air and {on_ground:?} on the ground from {expected:?}",
+                item.registry_key
+            ),
+        )?;
+    }
+
+    test.succeed();
     Ok(())
 }

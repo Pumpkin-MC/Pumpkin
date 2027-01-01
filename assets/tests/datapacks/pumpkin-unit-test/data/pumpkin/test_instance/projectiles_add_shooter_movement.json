@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:projectiles_add_shooter_movement",
+  "max_ticks": 20,
+  "setup_ticks": 0
+}
