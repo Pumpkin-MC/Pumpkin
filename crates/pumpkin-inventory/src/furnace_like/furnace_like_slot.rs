@@ -8,7 +8,10 @@
 
 use std::sync::{Arc, atomic::AtomicU8};
 
-use crate::{inventory::Inventory, window_property::ExperienceContainer};
+use crate::{
+    crafting::recipe_provider::RecipeProvider, inventory::Inventory,
+    window_property::ExperienceContainer,
+};
 use pumpkin_data::{
     data_component_impl::CookingFuelImpl, item::Item, statistic::StatisticCategory,
 };
@@ -101,6 +104,7 @@ impl Slot for FurnaceLikeSlot {
 pub struct FurnaceOutputSlot {
     pub inventory: Arc<dyn Inventory>,
     pub experience_container: Arc<dyn ExperienceContainer>,
+    pub recipe_provider: Arc<dyn RecipeProvider>,
     pub id: AtomicU8,
 }
 
@@ -110,13 +114,16 @@ impl FurnaceOutputSlot {
     /// # Arguments
     /// - `inventory` - The furnace's inventory
     /// - `experience_container` - Container that tracks accumulated experience
+    /// - `recipe_provider` - Knows the experience each recipe gives
     pub fn new(
         inventory: Arc<dyn Inventory>,
         experience_container: Arc<dyn ExperienceContainer>,
+        recipe_provider: Arc<dyn RecipeProvider>,
     ) -> Self {
         Self {
             inventory,
             experience_container,
+            recipe_provider,
             id: AtomicU8::new(0),
         }
     }
@@ -149,7 +156,9 @@ impl Slot for FurnaceOutputSlot {
             stack.item_count as i32,
         );
         // Extract accumulated experience and award to player
-        let experience = self.experience_container.extract_experience();
+        let experience = self
+            .experience_container
+            .extract_experience(self.recipe_provider.as_ref());
         debug!("FurnaceOutputSlot: extracted experience = {experience}");
         if experience > 0 {
             debug!("FurnaceOutputSlot: awarding {experience} xp to player");

@@ -25,6 +25,7 @@ use crate::block::entities::decorated_pot::DecoratedPotBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::potent_sulfur::PotentSulfurBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt};
+use crate::server::recipe::built_in_cooking_recipe;
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
 use dashmap::DashMap;
@@ -124,12 +125,13 @@ use pumpkin_data::dimension::Dimension;
 use pumpkin_data::entity::MobCategory;
 use pumpkin_data::fluid::FluidState;
 use pumpkin_data::noise_settings::NoiseSettings;
+use pumpkin_data::recipes::CookingRecipeKind;
 use pumpkin_data::{
     Block, BlockStateId, entity::EntityType, fluid::Fluid, item_stack::ItemStack, world::WorldEvent,
 };
 use pumpkin_data::{BlockDirection, BlockState, translation};
 use pumpkin_inventory::Clearable;
-use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
+use pumpkin_inventory::crafting::recipe_provider::{GenericCookingRecipe, RecipeProvider};
 use pumpkin_inventory::screen_handler::InventoryPlayer;
 use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
 use pumpkin_protocol::bedrock::client::set_actor_data::{
@@ -7563,6 +7565,17 @@ impl World {
                 })
             })
             .map_or(BlockEntityLookup::Unloaded, BlockEntityLookup::Loaded)
+    }
+
+    pub fn get_cooking_recipe(
+        &self,
+        item: &pumpkin_data::item::Item,
+        kind: CookingRecipeKind,
+    ) -> Option<GenericCookingRecipe> {
+        match self.server.upgrade() {
+            Some(server) => server.recipe_manager.get_cooking_recipe(item, kind),
+            None => built_in_cooking_recipe(item, kind),
+        }
     }
 
     pub fn get_block_entity(&self, block_pos: &BlockPos) -> Option<Arc<dyn BlockEntity>> {

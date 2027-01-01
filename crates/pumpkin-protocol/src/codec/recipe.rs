@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use pumpkin_data::recipes::RecipeCategoryTypes;
 
 use pumpkin_data::item::Item;
@@ -13,16 +15,11 @@ pub enum OwnedRecipeIngredient {
 impl OwnedRecipeIngredient {
     #[must_use]
     pub fn match_item(&self, item: &Item) -> bool {
+        let is_item = |id: &str| id.strip_prefix("minecraft:").unwrap_or(id) == item.registry_key;
         match self {
-            Self::Simple(id) => {
-                let name = format!("minecraft:{}", item.registry_key);
-                name == *id
-            }
+            Self::Simple(id) => is_item(id),
             Self::Tagged(tag) => item.is_tagged_with(tag).unwrap_or(false),
-            Self::OneOf(ids) => {
-                let name = format!("minecraft:{}", item.registry_key);
-                ids.contains(&name)
-            }
+            Self::OneOf(ids) => ids.iter().any(|id| is_item(id)),
         }
     }
 }
@@ -67,10 +64,10 @@ pub struct OwnedCookingRecipe {
 
 #[derive(Clone, Debug)]
 pub enum OwnedCookingRecipeType {
-    Blasting(OwnedCookingRecipe),
-    Smelting(OwnedCookingRecipe),
-    Smoking(OwnedCookingRecipe),
-    CampfireCooking(OwnedCookingRecipe),
+    Blasting(Arc<OwnedCookingRecipe>),
+    Smelting(Arc<OwnedCookingRecipe>),
+    Smoking(Arc<OwnedCookingRecipe>),
+    CampfireCooking(Arc<OwnedCookingRecipe>),
 }
 
 #[derive(Clone, Debug)]

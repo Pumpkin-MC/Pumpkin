@@ -15,6 +15,8 @@
 //!
 //! See the Minecraft wiki for property ID mappings.
 
+use crate::crafting::recipe_provider::RecipeProvider;
+
 /// Trait for types that can be converted to window property IDs.
 pub trait WindowPropertyTrait {
     /// Converts this property to its protocol ID.
@@ -151,5 +153,5 @@ pub trait PropertyDelegate: Sync + Send {
 /// Trait for extracting smelting experience from cooking block entities.
 pub trait ExperienceContainer: Send + Sync {
     /// Extract and reset accumulated experience, returning the total as an integer
-    fn extract_experience(&self) -> i32;
+    fn extract_experience(&self, recipes: &dyn RecipeProvider) -> i32;
 }

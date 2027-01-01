@@ -5,6 +5,7 @@ use pumpkin_protocol::codec::recipe::{
     OwnedSmithingTrimRecipe, OwnedSpecialCraftingRecipe, OwnedStonecutterRecipe,
 };
 use serde_json::Value;
+use std::sync::Arc;
 
 pub fn parse_recipe(namespace: &str, name: &str, json_str: &str) -> Option<DynamicRecipe> {
     let value: Value = serde_json::from_str(json_str).ok()?;
@@ -224,7 +225,7 @@ fn parse_cooking(
     recipe_id: String,
     value: &Value,
     default_cooking_time: i32,
-) -> Option<OwnedCookingRecipe> {
+) -> Option<Arc<OwnedCookingRecipe>> {
     let ingredient = parse_ingredient(value.get("ingredient")?)?;
     let result = parse_result(value.get("result")?)?;
     let category = parse_category(value.get("category"));
@@ -241,7 +242,7 @@ fn parse_cooking(
         .and_then(Value::as_f64)
         .map_or(0.0, |e| e as f32);
 
-    Some(OwnedCookingRecipe {
+    Some(Arc::new(OwnedCookingRecipe {
         recipe_id,
         category,
         group,
@@ -249,7 +250,7 @@ fn parse_cooking(
         cooking_time,
         experience,
         result,
-    })
+    }))
 }
 
 fn parse_brewing(recipe_id: String, value: &Value) -> Option<OwnedBrewingRecipe> {
