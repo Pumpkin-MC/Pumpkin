@@ -188,6 +188,8 @@ impl SynchedEntityData {
                     && buf.len() > before_len
                 {
                     has_any = true;
+                } else {
+                    buf.truncate(before_len);
                 }
             }
         }
@@ -235,6 +237,8 @@ impl SynchedEntityData {
                     && buf.len() > before_len
                 {
                     has_any = true;
+                } else {
+                    buf.truncate(before_len);
                 }
             }
         }
@@ -304,6 +308,41 @@ mod test {
         assert!(
             data.pack_dirty_for_version(&JavaMinecraftVersion::V_26_3)
                 .is_some()
+        );
+    }
+
+    #[derive(Clone)]
+    struct PartialFailure;
+
+    impl MetadataSerializer for PartialFailure {
+        fn write_metadata(
+            &self,
+            writer: &mut impl std::io::Write,
+            _version: &JavaMinecraftVersion,
+        ) -> Result<(), WritingError> {
+            writer.write_all(&[0xDE, 0xAD])?;
+            Err(WritingError::Message("simulated write failure".into()))
+        }
+    }
+
+    /// A serializer that writes bytes before returning an error must not corrupt the packet.
+    #[test]
+    fn failed_metadata_entry_is_rolled_back() {
+        let data = SynchedEntityData::new();
+        data.set(PLAYER_MODE_CUSTOMISATION, 0x7Fu8);
+        data.set(
+            pumpkin_data::tracked_data::living_entity::DATA_HEALTH_ID,
+            PartialFailure,
+        );
+
+        let expected = Box::<[u8]>::from([16, 0, 0x7F, 255]);
+        assert_eq!(
+            data.pack_dirty_for_version(&JavaMinecraftVersion::V_26_4_1),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            data.get_non_default_values_for_version(&JavaMinecraftVersion::V_26_4_1),
+            Some(expected)
         );
     }
 }

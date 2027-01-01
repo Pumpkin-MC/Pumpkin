@@ -6517,6 +6517,58 @@ mod tests {
 
         assert_eq!(bytes, [10, 17, 1, 28, 0xff, 0xcd, 0x5c, 0xab]);
     }
+
+    #[test]
+    fn infested_and_regeneration_particle_metadata_preserves_both_entries() {
+        let infested = Effect {
+            effect_type: &StatusEffect::INFESTED,
+            duration: 200,
+            amplifier: 0,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+            blend: false,
+        };
+        let regeneration = Effect {
+            effect_type: &StatusEffect::REGENERATION,
+            duration: 200,
+            amplifier: 0,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+            blend: false,
+        };
+        let metadata = pumpkin_protocol::java::client::play::Metadata::new(
+            tracked_data::living_entity::EFFECT_PARTICLES,
+            EffectParticles(vec![
+                EffectParticle::from_effect(&infested),
+                EffectParticle::from_effect(&regeneration),
+            ]),
+        );
+        let mut bytes = Vec::new();
+
+        metadata
+            .write(
+                &mut bytes,
+                &pumpkin_util::version::JavaMinecraftVersion::V_26_4_1,
+            )
+            .unwrap();
+
+        assert_eq!(
+            bytes,
+            [
+                10,
+                17,
+                2,
+                Particle::Infested as u8,
+                Particle::EntityEffect as u8,
+                0xff,
+                0xcd,
+                0x5c,
+                0xab,
+            ]
+        );
+    }
 }
 
 #[cfg(test)]
