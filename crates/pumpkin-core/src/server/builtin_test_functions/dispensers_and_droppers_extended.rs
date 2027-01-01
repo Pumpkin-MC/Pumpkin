@@ -353,8 +353,14 @@ pub(super) async fn test_dropper_transfers_into_hopper_and_barrel(
     let d2 = BlockPos::new(1, 1, 3);
     let barrel = BlockPos::new(2, 1, 3);
 
-    test.set_block(&d1, east_dispenser_id(&Block::DROPPER))
+    let dropper = test
+        .world()
+        .rotate_block_state(
+            east_dispenser_id(&Block::DROPPER),
+            test.placement().rotation(),
+        )
         .await?;
+    test.set_block(&d1, dropper).await?;
     let mut h_props = HopperLikeProperties::default(&Block::HOPPER);
     h_props.enabled = false;
     test.set_block(&hopper, h_props.to_state_id(&Block::HOPPER))
@@ -362,8 +368,7 @@ pub(super) async fn test_dropper_transfers_into_hopper_and_barrel(
     test.set_container_item(&d1, 0, "minecraft:iron_ingot", 2)
         .await?;
 
-    test.set_block(&d2, east_dispenser_id(&Block::DROPPER))
-        .await?;
+    test.set_block(&d2, dropper).await?;
     test.set_block_default(&barrel, &Block::BARREL).await?;
     test.set_container_item(&d2, 0, "minecraft:copper_ingot", 2)
         .await?;

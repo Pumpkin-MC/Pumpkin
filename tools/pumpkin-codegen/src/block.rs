@@ -658,6 +658,9 @@ pub struct BlockState {
     pub visual_shapes: Vec<u16>,
     /// Indices into the global shapes array for outline (selection) shape segments.
     pub outline_shapes: Vec<u16>,
+    /// Indices into the global shapes array for interaction shape segments.
+    #[serde(default)]
+    pub interaction_shapes: Vec<u16>,
     /// Opacity value for light propagation, if non-full.
     pub opacity: Option<u8>,
     /// Per-state override into the global sound type array; inherits `Block::sound_type` when absent.
@@ -1377,6 +1380,7 @@ pub fn build() -> TokenStream {
     let mut suffocation_predicate_arms = Vec::new();
 
     let mut visual_overrides = BTreeMap::<Vec<u16>, Vec<u16>>::new();
+    let mut interaction_overrides = BTreeMap::<Vec<u16>, Vec<u16>>::new();
     let mut raw_id_from_state_id_array = Vec::new();
     let mut type_from_raw_id_array = Vec::new();
     let mut flat_states = Vec::new();
@@ -1532,6 +1536,12 @@ pub fn build() -> TokenStream {
                     .or_default()
                     .push(state.id.0);
             }
+            if !state.interaction_shapes.is_empty() {
+                interaction_overrides
+                    .entry(state.interaction_shapes.clone())
+                    .or_default()
+                    .push(state.id.0);
+            }
             if state.has_random_ticks() {
                 let state_id = LitInt::new(&state.id.0.to_string(), Span::call_site());
                 random_tick_states.push(state_id);
@@ -1659,6 +1669,9 @@ pub fn build() -> TokenStream {
         .map(|entity_type| LitStr::new(entity_type, Span::call_site()));
 
     let visual_arms = visual_overrides.iter().map(|(shapes, states)| {
+        quote! { #(#states)|* => &[#(#shapes),*], }
+    });
+    let interaction_arms = interaction_overrides.iter().map(|(shapes, states)| {
         quote! { #(#states)|* => &[#(#shapes),*], }
     });
     let raw_id_from_state_id_ordered = fill_array(raw_id_from_state_id_array);
@@ -1866,6 +1879,13 @@ pub fn build() -> TokenStream {
                 match self.id.as_u16() {
                     #(#visual_arms)*
                     _ => self.collision_shapes,
+                }
+            }
+
+            pub(crate) fn interaction_shapes(&self) -> &'static [u16] {
+                match self.id.as_u16() {
+                    #(#interaction_arms)*
+                    _ => &[],
                 }
             }
 

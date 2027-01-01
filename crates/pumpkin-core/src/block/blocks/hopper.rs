@@ -2,17 +2,20 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use crate::block::blocks::redstone::block_receives_redstone_power;
+use crate::block::entities::BlockEntity;
+use crate::block::entities::hopper::{HopperBlockEntity, SUCK_AABB};
 use crate::block::{
-    GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, OnNeighborUpdateArgs, OnPlaceArgs,
-    PathComputationType, PlacedArgs,
+    GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, OnEntityCollisionArgs,
+    OnNeighborUpdateArgs, OnPlaceArgs, PathComputationType, PlacedArgs,
 };
 use crate::block::{
     registry::BlockActionResult,
     {BlockBehaviour, NormalUseArgs},
 };
+use crate::entity::player::Player;
 use crate::world::World;
 
-use pumpkin_data::block_properties::FacingHopper;
+use pumpkin_data::block_properties::{FacingHopper, HopperLikeProperties};
 use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId, translation};
 use pumpkin_inventory::Inventory;
 use pumpkin_inventory::generic_container_screen_handler::create_hopper;
@@ -25,7 +28,10 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::text::TextComponent;
 use pumpkin_world::world::BlockFlags;
 
-struct HopperBlockScreenFactory(Arc<dyn Inventory>);
+struct HopperBlockScreenFactory {
+    inventory: Arc<dyn Inventory>,
+    world: Arc<World>,
+}
 
 impl ScreenHandlerFactory for HopperBlockScreenFactory {
     fn create_screen_handler(
@@ -34,7 +40,15 @@ impl ScreenHandlerFactory for HopperBlockScreenFactory {
         player_inventory: &Arc<PlayerInventory>,
         player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler> {
-        let concrete_handler = create_hopper(sync_id, player_inventory, self.0.clone(), player);
+        if let Some(hopper) = self.inventory.as_any().downcast_ref::<HopperBlockEntity>() {
+            if hopper.has_loot_table() && player.is_spectator() {
+                return None;
+            }
+            let concrete_player = player.as_any().downcast_ref::<Player>();
+            hopper.unpack_loot_table_for(&self.world, concrete_player);
+        }
+        let concrete_handler =
+            create_hopper(sync_id, player_inventory, self.inventory.clone(), player);
         let concrete_arc = Arc::new(Mutex::new(concrete_handler));
 
         Some(concrete_arc as SharedScreenHandler)
@@ -51,12 +65,12 @@ impl ScreenHandlerFactory for HopperBlockScreenFactory {
 #[pumpkin_block("minecraft:hopper")]
 pub struct HopperBlock;
 
-type HopperLikeProperties = pumpkin_data::block_properties::HopperLikeProperties;
-
-// TODO vanilla `HopperBlock.entityInside`: an item entity touching `SUCK_AABB` is pulled in right away
-// (through `tryMoveItems`, so the cooldown still applies), not only on the hopper's own transfer tick.
 impl BlockBehaviour for HopperBlock {
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
+        let is_hopper = args
+            .world
+            .get_block_entity(args.position)
+            .is_some_and(|entity| entity.as_any().is::<HopperBlockEntity>());
         if let Some(factory) = self.get_screen_handler_factory(GetScreenHandlerFactoryArgs {
             server: args.server,
             world: args.world,
@@ -64,13 +78,15 @@ impl BlockBehaviour for HopperBlock {
             position: args.position,
             player: args.player,
         }) {
+            args.player
+                .open_handled_screen(factory.as_ref(), Some(*args.position));
+        }
+        if is_hopper {
             args.player.increment_stat(
                 pumpkin_data::statistic::StatisticCategory::Custom,
                 pumpkin_data::statistic::CustomStatistic::InspectHopper as i32,
                 1,
             );
-            args.player
-                .open_handled_screen(factory.as_ref(), Some(*args.position));
         }
 
         BlockActionResult::Success
@@ -82,7 +98,10 @@ impl BlockBehaviour for HopperBlock {
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
         let block_entity = args.world.get_block_entity(args.position)?;
         let inventory = block_entity.get_inventory()?;
-        Some(Box::new(HopperBlockScreenFactory(inventory)))
+        Some(Box::new(HopperBlockScreenFactory {
+            inventory,
+            world: args.world.clone(),
+        }))
     }
 
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
@@ -116,6 +135,39 @@ impl BlockBehaviour for HopperBlock {
             args.world.get_block_state_id(args.position),
             args.block,
         );
+    }
+
+    fn on_entity_collision(&self, args: OnEntityCollisionArgs<'_>) {
+        let Some(item_entity) = args.entity.get_item_entity() else {
+            return;
+        };
+        if !args
+            .entity
+            .get_entity()
+            .bounding_box
+            .load()
+            .intersects(&SUCK_AABB.at_pos(*args.position))
+        {
+            return;
+        }
+        if item_entity
+            .get_item_stack()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+        {
+            return;
+        }
+        let Some(entity) = args.world.get_block_entity(args.position) else {
+            return;
+        };
+        let Some(hopper) = entity.as_any().downcast_ref::<HopperBlockEntity>() else {
+            return;
+        };
+        let properties = HopperLikeProperties::from_state_id(args.state.id);
+        hopper.try_move_items(properties, args.world, || {
+            hopper.pickup_item_entity_action(args.world, item_entity)
+        });
     }
 
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {

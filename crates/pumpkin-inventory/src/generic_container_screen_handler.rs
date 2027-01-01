@@ -218,6 +218,10 @@ impl ScreenHandler for GenericContainerScreenHandler {
         &mut self.behaviour
     }
 
+    fn can_use(&self, player: &dyn InventoryPlayer) -> bool {
+        self.inventory.still_valid_for(player)
+    }
+
     fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
         let items = self.take_cursor_items();
         if std::mem::take(&mut self.viewer_registered) {
@@ -234,22 +238,23 @@ impl ScreenHandler for GenericContainerScreenHandler {
         let mut stack_left = ItemStack::EMPTY.clone();
         // Assuming bounds check passed for slot_index by caller or within quick_move spec
         let slot = self.get_behaviour().slots[slot_index as usize].clone();
+        let container_slots = i32::from(self.rows * self.columns);
 
         if slot.has_stack() {
             let mut slot_stack = slot.get_stack();
             stack_left = slot_stack.clone();
 
-            if slot_index < i32::from(self.rows * 9) {
+            if slot_index < container_slots {
                 // Move from inventory to player area (end)
                 if !self.insert_item(
                     &mut slot_stack,
-                    (self.rows * 9).into(),
+                    container_slots,
                     self.get_behaviour().slots.len() as i32,
                     true,
                 ) {
                     return ItemStack::EMPTY.clone();
                 }
-            } else if !self.insert_item(&mut slot_stack, 0, (self.rows * 9).into(), false) {
+            } else if !self.insert_item(&mut slot_stack, 0, container_slots, false) {
                 // Move from player area to inventory (start)
                 return ItemStack::EMPTY.clone();
             }

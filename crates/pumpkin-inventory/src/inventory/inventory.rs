@@ -152,6 +152,11 @@ pub trait Inventory: Send + Sync + Clearable {
         true
     }
 
+    /// Vanilla `Container.stillValid`: block containers check the live block entity and distance.
+    fn still_valid_for(&self, _player: &dyn crate::screen_handler::InventoryPlayer) -> bool {
+        true
+    }
+
     fn as_any(&self) -> &dyn Any;
 }
 

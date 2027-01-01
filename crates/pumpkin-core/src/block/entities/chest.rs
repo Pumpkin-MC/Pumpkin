@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex as StdMutex, RwLock, atomic::AtomicBool};
 
+use pumpkin_data::data_component_impl::ContainerLootImpl;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_util::math::position::BlockPos;
 
@@ -17,11 +18,8 @@ pub struct ChestBlockEntity {
     // Viewer
     viewers: ViewerCountTracker,
 
-    /// Pending loot-table key (e.g. `"minecraft:chests/simple_dungeon"`).
-    /// Set during world generation; cleared when items are generated on first open.
-    pub loot_table: StdMutex<Option<String>>,
-    /// Seed used for deterministic loot generation, paired with `loot_table`.
-    pub loot_table_seed: i64,
+    pub loot_table: StdMutex<Option<ContainerLootImpl>>,
+    pub loot_gate: crate::world::loot::LootUnpackGate,
     pub metadata: crate::block::entities::ContainerMetadata,
 }
 

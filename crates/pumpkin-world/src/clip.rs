@@ -391,6 +391,15 @@ fn check_block(
         }
     };
 
+    // Vanilla `BlockGetter.clipWithInteractionOverride`: a closer interaction shape only
+    // overrides the reported direction of the normal shape hit.
+    let block_hit = block_hit.map(|(bt, bdir, bpos, binside)| {
+        match clip_block_shapes(state.get_block_interaction_shapes(), block_pos, from, to) {
+            Some((it, idir, _, _)) if it < bt => (bt, idir, bpos, binside),
+            _ => (bt, bdir, bpos, binside),
+        }
+    });
+
     let fluid_hit = clip_fluid(state, block_pos, from, to, context.fluid);
 
     match (block_hit, fluid_hit) {
