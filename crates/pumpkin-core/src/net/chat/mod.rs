@@ -389,12 +389,11 @@ impl OutgoingChatMessage {
                             }
 
                             session.messages_received += 1;
+                            // The client caches the history first, then the message itself.
+                            cache.cache_signatures(&message.signed_body.last_seen);
                             if let Some(signature) = &message.signature {
                                 cache.add_seen_signature(signature);
                                 cache.last_seen_validator.add_pending(signature);
-                            }
-                            if player.gameprofile.id != message.sender() {
-                                cache.cache_signatures(&message.signed_body.last_seen);
                             }
                             cache.last_seen_validator.tracked_messages_count()
                         };
