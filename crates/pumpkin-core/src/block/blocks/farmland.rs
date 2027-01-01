@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use crate::block::{
     BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnLandedUponArgs, OnPlaceArgs,
-    OnScheduledTickArgs, PathComputationType, RandomTickArgs,
+    OnScheduledTickArgs, PathComputationType, RandomTickArgs, push_entities_up,
 };
+use crate::entity::EntityBase;
 use crate::plugin::api::events::block::farmland_trample::FarmlandTrampleEvent;
 use crate::world::World;
 use pumpkin_data::block_properties::FarmlandLikeProperties;
@@ -25,13 +26,8 @@ pub struct FarmlandBlock;
 
 impl BlockBehaviour for FarmlandBlock {
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
-        // TODO: push up entities
         if !can_place_at(args.world.as_ref(), args.position) {
-            args.world.set_block_state(
-                args.position,
-                Block::DIRT.default_state.id,
-                BlockFlags::NOTIFY_ALL,
-            );
+            turn_to_base_block(None, args.state_id.to_state(), args.world, args.position);
         }
     }
 
@@ -60,15 +56,9 @@ impl BlockBehaviour for FarmlandBlock {
     fn on_landed_upon(&self, args: OnLandedUponArgs<'_>) {
         if args.entity.get_living_entity().is_some() {
             let entity = args.entity.get_entity();
-            let pos = entity.get_supporting_block_pos().unwrap_or_else(|| {
-                let entity_pos = entity.pos.load();
-                BlockPos(Vector3::new(
-                    entity_pos.x.floor() as i32,
-                    (entity_pos.y - 0.2).floor() as i32,
-                    entity_pos.z.floor() as i32,
-                ))
-            });
-            if args.world.get_block(&pos) == &Block::FARMLAND
+            let pos = entity.get_on_pos_legacy();
+            let (block, state) = args.world.get_block_and_state(&pos);
+            if block == &Block::FARMLAND
                 && f64::from(rand::rng().random::<f32>()) < args.fall_distance - 0.5
             {
                 let can_trample = args.entity.get_player().map_or_else(
@@ -77,7 +67,7 @@ impl BlockBehaviour for FarmlandBlock {
                 );
                 let dim = entity.entity_dimension.load();
                 if can_trample
-                    && dim.width * dim.width * dim.height > 0.512
+                    && dim.width * dim.width * dim.height > 0.512_f32
                     && args
                         .world
                         .fire_block_event(
@@ -87,11 +77,7 @@ impl BlockBehaviour for FarmlandBlock {
                         )
                         .is_some()
                 {
-                    args.world.set_block_state(
-                        &pos,
-                        Block::DIRT.default_state.id,
-                        BlockFlags::NOTIFY_ALL,
-                    );
+                    turn_to_base_block(Some(args.entity), state, args.world, &pos);
                 }
             }
         }
@@ -125,17 +111,8 @@ impl BlockBehaviour for FarmlandBlock {
                 );
             }
         } else if props.moisture == 0 {
-            if !args
-                .world
-                .get_block(&args.position.up())
-                .has_tag(&tag::Block::MINECRAFT_MAINTAINS_FARMLAND)
-            {
-                //TODO push entities up
-                args.world.set_block_state(
-                    args.position,
-                    Block::DIRT.default_state.id,
-                    BlockFlags::NOTIFY_ALL,
-                );
+            if !should_maintain_farmland(args.world.as_ref(), args.position) {
+                turn_to_base_block(None, args.state_id.to_state(), args.world, args.position);
             }
         } else {
             let event =
@@ -164,13 +141,28 @@ impl BlockBehaviour for FarmlandBlock {
     }
 }
 
+fn turn_to_base_block(
+    source_entity: Option<&dyn EntityBase>,
+    state: &BlockState,
+    world: &Arc<World>,
+    pos: &BlockPos,
+) {
+    let new_state = Block::DIRT.default_state;
+    push_entities_up(world, state, new_state, pos);
+    world.set_block_state(pos, new_state.id, BlockFlags::NOTIFY_ALL);
+    world.block_change_event(source_entity, pos, new_state);
+}
+
+fn should_maintain_farmland(world: &dyn BlockAccessor, block_pos: &BlockPos) -> bool {
+    world
+        .get_block(&block_pos.up())
+        .has_tag(&tag::Block::MINECRAFT_MAINTAINS_FARMLAND)
+}
+
 fn can_place_at(world: &dyn BlockAccessor, block_pos: &BlockPos) -> bool {
     let above_pos = block_pos.up();
     let state = world.get_block_state(&above_pos);
-    !state.is_solid()
-        || world
-            .get_block(&above_pos)
-            .has_tag(&tag::Block::MINECRAFT_MAINTAINS_FARMLAND)
+    !state.is_solid() || should_maintain_farmland(world, block_pos)
 }
 
 fn is_water_nearby(world: &Arc<World>, block_pos: &BlockPos) -> bool {
