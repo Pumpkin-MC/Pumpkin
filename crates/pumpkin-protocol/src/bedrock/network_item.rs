@@ -330,7 +330,12 @@ impl NetworkItemDescriptor {
         } else {
             (-1i16).write(&mut buf)?;
             (1i8).write(&mut buf)?;
-            self.nbt_data.clone().write_to_writer_bedrock_le(&mut buf)?;
+            let nbt = self
+                .nbt_data
+                .clone()
+                .try_write_bedrock_le()
+                .map_err(Error::other)?;
+            buf.write_all(&nbt)?;
         }
         write_user_data_strings(&mut buf, &self.place_on_blocks)?;
         write_user_data_strings(&mut buf, &self.destroy_blocks)?;
@@ -563,18 +568,25 @@ impl From<&ItemStack> for NetworkItemStackDescriptor {
                 Self::default(),
                 |mapping| {
                     let nbt = item_stack_to_bedrock_nbt(stack);
-                    let extra_data = if nbt.is_empty() {
-                        // Empty NBT followed by empty can-place and can-destroy lists.
-                        vec![0; 10]
+                    let encoded_nbt = if nbt.is_empty() {
+                        None
                     } else {
-                        let mut buf = Vec::new();
-                        let _ = (-1i16).write(&mut buf);
-                        let _ = (1i8).write(&mut buf);
-                        let _ = nbt.write_to_writer_bedrock_le(&mut buf);
-                        let _ = (0i32).write(&mut buf);
-                        let _ = (0i32).write(&mut buf);
-                        buf
+                        // Drop the metadata rather than send a truncated document.
+                        nbt.try_write_bedrock_le().ok()
                     };
+                    let extra_data = encoded_nbt.map_or_else(
+                        // Empty NBT followed by empty can-place and can-destroy lists.
+                        || vec![0; 10],
+                        |nbt| {
+                            let mut buf = Vec::new();
+                            let _ = (-1i16).write(&mut buf);
+                            let _ = (1i8).write(&mut buf);
+                            buf.extend_from_slice(&nbt);
+                            let _ = (0i32).write(&mut buf);
+                            let _ = (0i32).write(&mut buf);
+                            buf
+                        },
+                    );
 
                     Self {
                         id: mapping.bedrock_item.id,

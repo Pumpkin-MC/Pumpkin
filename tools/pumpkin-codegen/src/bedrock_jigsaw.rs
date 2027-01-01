@@ -8,9 +8,9 @@ use proc_macro2::{Literal, TokenStream};
 use pumpkin_nbt::{
     BYTE_ARRAY_ID, BYTE_ID, COMPOUND_ID, DOUBLE_ID, END_ID, FLOAT_ID, INT_ARRAY_ID, INT_ID,
     LIST_ID, LONG_ARRAY_ID, LONG_ID, Nbt, SHORT_ID, STRING_ID,
-    deserializer::{NbtReadHelper, NbtReadHelperBedrock, NbtReadHelperJava},
+    deserializer::{NbtReadHelper, NbtReadHelperBedrockNetwork, NbtReadHelperJava},
     nbt_compress::read_gzip_compound_tag,
-    serializer::{NbtWriteHelper, NbtWriteHelperBedrock},
+    serializer::{NbtWriteHelper, NbtWriteHelperBedrockNetwork},
 };
 use quote::quote;
 
@@ -174,7 +174,7 @@ pub fn build() -> TokenStream {
     let mut reader = NbtReadHelperJava::new(&mut src_cursor);
     let mut payload = Vec::new();
     {
-        let mut writer = NbtWriteHelperBedrock::new(&mut payload);
+        let mut writer = NbtWriteHelperBedrockNetwork::new(&mut payload);
         let root_type = reader.get_u8().expect("Failed to read root NBT tag ID");
         assert_eq!(
             root_type, COMPOUND_ID,
@@ -197,7 +197,7 @@ pub fn build() -> TokenStream {
 
     // Verify the transcoded Bedrock Network NBT decodes cleanly with zero trailing bytes.
     let mut verify_cursor = Cursor::new(payload.as_slice());
-    let mut verify_reader = NbtReadHelperBedrock::new(&mut verify_cursor);
+    let mut verify_reader = NbtReadHelperBedrockNetwork::new(&mut verify_cursor);
     let _ = Nbt::read(&mut verify_reader)
         .expect("Transcoded jigsaw_structure_data Bedrock NBT failed verification");
     assert_eq!(

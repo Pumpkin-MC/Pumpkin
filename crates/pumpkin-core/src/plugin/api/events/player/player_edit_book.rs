@@ -7,6 +7,7 @@ use crate::entity::player::Player;
 /// An event that occurs when a player edits or signs a book.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerEditBookEvent {
     /// The player editing the book.
     pub player: Arc<Player>,
@@ -15,9 +16,11 @@ pub struct PlayerEditBookEvent {
     pub slot: u32,
 
     /// The book pages.
+    #[event(writable)]
     pub pages: Vec<String>,
 
     /// The book title, if signing.
+    #[event(writable)]
     pub title: Option<String>,
 
     /// Whether the book is being signed.

@@ -1,12 +1,15 @@
 use super::BlockEntity;
+use crate::world::generation_cache::WorldGenerationCache;
 use pumpkin_data::Block;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
-use pumpkin_util::random::xoroshiro128::Xoroshiro;
-use pumpkin_util::random::{RandomGenerator, RandomImpl};
-use pumpkin_world::world::BlockFlags;
+use pumpkin_util::random::{RandomGenerator, legacy_rand::LegacyRand};
+use pumpkin_world::generation::feature::features::{
+    end_gateway::EndGatewayFeature, end_island::EndIslandFeature,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::world::World;
@@ -14,6 +17,8 @@ use crate::world::World;
 pub struct EndGatewayBlockEntity {
     pub position: BlockPos,
     pub age: Mutex<i64>,
+    dirty: AtomicBool,
+    comparator_dirty: AtomicBool,
     pub teleport_cooldown: Mutex<i32>,
     pub exact_teleport: Mutex<bool>,
     pub exit_portal: Mutex<Option<BlockPos>>,
@@ -32,24 +37,32 @@ impl BlockEntity for EndGatewayBlockEntity {
     where
         Self: Sized,
     {
-        let age = nbt.get_long("Age").unwrap_or(0);
-        let exact_teleport = nbt.get_bool("ExactTeleport").unwrap_or(false);
+        let age = nbt
+            .get_long("Age")
+            .or_else(|| nbt.get_numeric_double("Age").map(|n| n.floor() as i64))
+            .unwrap_or(0);
+        let exact_teleport = nbt
+            .get_numeric_byte("ExactTeleport")
+            .is_some_and(|n| n != 0);
         let exit_portal = nbt
             .get_int_array("exit_portal")
             .and_then(|arr| (arr.len() == 3).then(|| BlockPos::new(arr[0], arr[1], arr[2])))
             .or_else(|| {
-                nbt.get_compound("exit_portal")
-                    .or_else(|| nbt.get_compound("ExitPortal"))
-                    .map(|c| {
-                        BlockPos::new(
-                            c.get_int("X").or_else(|| c.get_int("x")).unwrap_or(0),
-                            c.get_int("Y").or_else(|| c.get_int("y")).unwrap_or(0),
-                            c.get_int("Z").or_else(|| c.get_int("z")).unwrap_or(0),
-                        )
-                    })
-            });
+                // Older Pumpkin worlds wrote gateway exits as compounds.
+                let c = nbt
+                    .get_compound("exit_portal")
+                    .or_else(|| nbt.get_compound("ExitPortal"))?;
+                Some(BlockPos::new(
+                    c.get_numeric_int("X").or_else(|| c.get_numeric_int("x"))?,
+                    c.get_numeric_int("Y").or_else(|| c.get_numeric_int("y"))?,
+                    c.get_numeric_int("Z").or_else(|| c.get_numeric_int("z"))?,
+                ))
+            })
+            .filter(|pos| World::is_valid(*pos));
         Self {
             position,
+            dirty: AtomicBool::new(false),
+            comparator_dirty: AtomicBool::new(false),
             age: Mutex::new(age),
             teleport_cooldown: Mutex::new(0),
             exact_teleport: Mutex::new(exact_teleport),
@@ -78,34 +91,59 @@ impl BlockEntity for EndGatewayBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        nbt.put_long("Age", *self.age.try_lock().ok()?);
-        if let Ok(exact_teleport) = self.exact_teleport.try_lock()
-            && *exact_teleport
-        {
-            nbt.put_bool("ExactTeleport", true);
-        }
-        if let Ok(exit_portal) = self.exit_portal.try_lock()
-            && let Some(ref exit) = *exit_portal
-        {
-            nbt.put(
-                "exit_portal",
-                pumpkin_nbt::tag::NbtTag::IntArray(vec![exit.0.x, exit.0.y, exit.0.z]),
-            );
-        }
+        self.write_nbt(&mut nbt);
         Some(nbt)
     }
 
+    fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::Relaxed)
+    }
+
+    fn clear_dirty(&self) {
+        self.dirty.store(false, Ordering::Relaxed);
+    }
+
+    fn is_comparator_dirty(&self) -> bool {
+        self.comparator_dirty.load(Ordering::Relaxed)
+    }
+
+    fn clear_comparator_dirty(&self) {
+        self.comparator_dirty.store(false, Ordering::Relaxed);
+    }
+
+    fn has_unsaved_changes(&self, saved: &NbtCompound) -> bool {
+        self.is_dirty() || saved.get_long("Age") != self.age.lock().ok().map(|age| *age)
+    }
+
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
-        let cooling_down = self.is_cooling_down();
-        if let Ok(mut age) = self.age.lock() {
-            *age += 1;
-            if cooling_down {
-                if let Ok(mut cooldown) = self.teleport_cooldown.lock() {
-                    *cooldown -= 1;
-                }
-            } else if *age % Self::ATTENTION_INTERVAL == 0 {
-                self.trigger_cooldown(world, self.position);
+        let age = {
+            let mut age = self
+                .age
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *age = age.wrapping_add(1);
+            *age
+        };
+        let previous = {
+            let mut cooldown = self
+                .teleport_cooldown
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let before = *cooldown;
+            if before > 0 {
+                *cooldown -= 1;
             }
+            before
+        };
+        if previous == 0 && age % Self::ATTENTION_INTERVAL == 0 {
+            self.trigger_cooldown(world, self.position);
+        }
+        if age == Self::SPAWN_TIME || previous == 1 {
+            self.set_changed();
         }
     }
 
@@ -154,6 +192,8 @@ impl EndGatewayBlockEntity {
     pub const fn new(position: BlockPos) -> Self {
         Self {
             position,
+            dirty: AtomicBool::new(false),
+            comparator_dirty: AtomicBool::new(false),
             age: Mutex::new(0),
             teleport_cooldown: Mutex::new(0),
             exact_teleport: Mutex::new(false),
@@ -183,22 +223,17 @@ impl EndGatewayBlockEntity {
         1.0 - ((cd as f32 - a) / Self::COOLDOWN_TIME as f32).clamp(0.0, 1.0)
     }
 
+    fn set_changed(&self) {
+        self.dirty.store(true, Ordering::Relaxed);
+        self.comparator_dirty.store(true, Ordering::Relaxed);
+    }
+
     pub fn trigger_cooldown(&self, world: &World, pos: BlockPos) {
         if let Ok(mut cd) = self.teleport_cooldown.lock() {
             *cd = Self::COOLDOWN_TIME;
         }
+        self.set_changed();
         world.add_synced_block_event(pos, &Block::END_GATEWAY, Self::EVENT_COOLDOWN, 0);
-    }
-
-    pub fn beam_animation_tick(&self) {
-        if let Ok(mut age) = self.age.lock() {
-            *age += 1;
-        }
-        if self.is_cooling_down()
-            && let Ok(mut cd) = self.teleport_cooldown.lock()
-        {
-            *cd -= 1;
-        }
     }
 
     pub fn trigger_event(&self, b0: u8, _b1: u8) -> bool {
@@ -218,138 +253,101 @@ impl EndGatewayBlockEntity {
         }
         if let Ok(mut exit) = self.exit_portal.lock() {
             *exit = Some(exact_position);
+            self.set_changed();
         }
     }
 
-    #[must_use]
-    pub fn get_portal_position(
-        &self,
-        current_level: &Arc<World>,
-        portal_entry_pos: BlockPos,
-    ) -> Option<Vector3<f64>> {
-        let exit_portal_opt = self.exit_portal.lock().ok().and_then(|opt| *opt);
-        if exit_portal_opt.is_none()
-            && current_level.dimension == pumpkin_data::dimension::Dimension::THE_END
-        {
-            let exit_portal_pos =
-                Self::find_or_create_valid_teleport_pos(current_level, portal_entry_pos);
-            let exit_portal_pos = BlockPos::new(
-                exit_portal_pos.0.x,
-                exit_portal_pos.0.y + Self::GATEWAY_HEIGHT_ABOVE_SURFACE,
-                exit_portal_pos.0.z,
-            );
-            tracing::debug!("Creating portal at {:?}", exit_portal_pos);
-            Self::spawn_gateway_portal(current_level, exit_portal_pos, portal_entry_pos);
-            let exact = self.exact_teleport.lock().is_ok_and(|g| *g);
-            self.set_exit_position(exit_portal_pos, exact);
-        }
+    const EXIT_SEARCH_RADIUS: i32 = 5;
+    const ISLAND_SEARCH_RADIUS: i32 = 16;
+    const GATEWAY_DISTANCE: f64 = 1024.0;
+    const SEARCH_STEPS: usize = 16;
+    const ISLAND_Y: i32 = 75;
 
-        let exit_portal = self.exit_portal.lock().ok().and_then(|opt| *opt)?;
-        let exact = self.exact_teleport.lock().is_ok_and(|g| *g);
-        let pos = if exact {
-            exit_portal
+    pub(crate) async fn prepare_exit(world: &Arc<World>, entry: BlockPos) -> Option<GatewayExit> {
+        let gateway = Arc::downcast::<Self>(world.get_block_entity(&entry)?).ok()?;
+        let known = *gateway.exit_portal.lock().ok()?;
+        let (center, radius, island) = if let Some(exit) = known {
+            (
+                exit,
+                if *gateway.exact_teleport.lock().ok()? {
+                    0
+                } else {
+                    Self::EXIT_SEARCH_RADIUS
+                },
+                false,
+            )
         } else {
-            Self::find_exit_position(current_level, exit_portal)
-        };
-        Some(Vector3::new(
-            pos.0.x as f64 + 0.5,
-            pos.0.y as f64,
-            pos.0.z as f64 + 0.5,
-        ))
-    }
-
-    fn find_exit_position(level: &World, exit_portal: BlockPos) -> BlockPos {
-        let search_center = BlockPos::new(exit_portal.0.x, exit_portal.0.y + 2, exit_portal.0.z);
-        let tallest = Self::find_tallest_block(level, search_center, 5, false);
-        tracing::debug!(
-            "Best exit position for portal at {:?} is {:?}",
-            exit_portal,
-            tallest
-        );
-        BlockPos::new(tallest.0.x, tallest.0.y + 1, tallest.0.z)
-    }
-
-    fn find_or_create_valid_teleport_pos(
-        level: &Arc<World>,
-        end_gateway_pos: BlockPos,
-    ) -> BlockPos {
-        let exit_portal_xz = Self::find_exit_portal_xz_pos_tentative(level, end_gateway_pos);
-        let chunk_x = (exit_portal_xz.x / 16.0).floor() as i32;
-        let chunk_z = (exit_portal_xz.z / 16.0).floor() as i32;
-
-        let exit_portal_pos = Self::find_valid_spawn_in_chunk(level, chunk_x, chunk_z);
-        let exit_portal_pos = exit_portal_pos.map_or_else(
-            || {
-                let new_exit_portal_pos = BlockPos::new(
-                    (exit_portal_xz.x + 0.5).floor() as i32,
-                    75,
-                    (exit_portal_xz.z + 0.5).floor() as i32,
-                );
-                tracing::debug!(
-                    "Failed to find a suitable block to teleport to, spawning an island on {:?}",
-                    new_exit_portal_pos
-                );
-                Self::spawn_end_island(level, new_exit_portal_pos);
-                new_exit_portal_pos
-            },
-            |pos| {
-                tracing::debug!("Found suitable block to teleport to: {:?}", pos);
-                pos
-            },
-        );
-
-        Self::find_tallest_block(level, exit_portal_pos, 16, true)
-    }
-
-    fn find_exit_portal_xz_pos_tentative(level: &World, end_gateway_pos: BlockPos) -> Vector3<f64> {
-        let mut dir = Vector3::new(end_gateway_pos.0.x as f64, 0.0, end_gateway_pos.0.z as f64);
-        let len = dir.x.hypot(dir.z);
-        if len > 0.0 {
-            dir.x /= len;
-            dir.z /= len;
-        } else {
-            dir.x = 1.0;
-        }
-
-        let mut exit_portal_xz = Vector3::new(dir.x * 1024.0, 0.0, dir.z * 1024.0);
-
-        let mut chunk_limit = 16;
-        while !Self::is_chunk_empty(level, exit_portal_xz) && chunk_limit > 0 {
-            chunk_limit -= 1;
-            exit_portal_xz.x -= dir.x * 16.0;
-            exit_portal_xz.z -= dir.z * 16.0;
-        }
-
-        let mut forward_limit = 16;
-        while Self::is_chunk_empty(level, exit_portal_xz) && forward_limit > 0 {
-            forward_limit -= 1;
-            exit_portal_xz.x += dir.x * 16.0;
-            exit_portal_xz.z += dir.z * 16.0;
-        }
-
-        exit_portal_xz
-    }
-
-    fn is_chunk_empty(level: &World, xz_pos: Vector3<f64>) -> bool {
-        let chunk_x = (xz_pos.x / 16.0).floor() as i32;
-        let chunk_z = (xz_pos.z / 16.0).floor() as i32;
-        let chunk_pos = Vector2::new(chunk_x, chunk_z);
-        level
-            .level
-            .read_chunk_sync(&chunk_pos, |chunk| {
-                let sections = chunk
-                    .section
-                    .block_sections
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                sections.iter().all(|s| match s {
-                    pumpkin_world::chunk::palette::BlockPalette::Homogeneous(id) => {
-                        pumpkin_data::block_properties::is_air(*id)
+            if world.dimension != pumpkin_data::dimension::Dimension::THE_END {
+                return None;
+            }
+            let dir = Vector3::new(f64::from(entry.0.x), 0.0, f64::from(entry.0.z)).normalize();
+            let mut point = dir * Self::GATEWAY_DISTANCE;
+            for (empty, step) in [(false, -16.0), (true, 16.0)] {
+                for _ in 0..Self::SEARCH_STEPS {
+                    let chunk = BlockPos::floored_v(point).chunk_position();
+                    if world
+                        .level
+                        .try_get_or_fetch_chunk(chunk, |data| {
+                            Self::highest_section(data, world.dimension.min_y).is_none()
+                        })
+                        .await?
+                        != empty
+                    {
+                        break;
                     }
-                    pumpkin_world::chunk::palette::BlockPalette::Heterogeneous(_) => false,
+                    point += dir * step;
+                }
+            }
+            let chunk = BlockPos::floored_v(point).chunk_position();
+            let candidate = world
+                .level
+                .try_get_or_fetch_chunk(chunk, |data| {
+                    Self::highest_section(data, world.dimension.min_y)
+                        .and_then(|top| Self::find_valid_spawn_in_chunk(data, top))
                 })
-            })
-            .unwrap_or(true)
+                .await?;
+            let center = candidate.unwrap_or_else(|| {
+                BlockPos::new(
+                    (point.x + 0.5).floor() as i32,
+                    Self::ISLAND_Y,
+                    (point.z + 0.5).floor() as i32,
+                )
+            });
+            (
+                center,
+                Self::ISLAND_SEARCH_RADIUS + Self::EXIT_SEARCH_RADIUS,
+                candidate.is_none(),
+            )
+        };
+        let start = center.add(-radius, 0, -radius).chunk_position();
+        let end = center.add(radius, 0, radius).chunk_position();
+        for x in start.x..=end.x {
+            for z in start.y..=end.y {
+                world
+                    .level
+                    .try_get_or_fetch_chunk(Vector2::new(x, z), |_| ())
+                    .await?;
+            }
+        }
+        Some(GatewayExit {
+            radius,
+            gateway,
+            center,
+            island,
+            known,
+        })
+    }
+
+    fn highest_section(chunk: &pumpkin_world::chunk::ChunkData, min_y: i32) -> Option<i32> {
+        let sections = chunk
+            .section
+            .block_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sections
+            .iter()
+            .rposition(|section| section.non_air_block_count() != 0)
+            .map(|index| min_y + (index as i32 + 1) * 16 - 1)
     }
 
     fn find_tallest_block(
@@ -385,116 +383,225 @@ impl EndGatewayBlockEntity {
         tallest.unwrap_or(around)
     }
 
-    fn find_valid_spawn_in_chunk(level: &World, chunk_x: i32, chunk_z: i32) -> Option<BlockPos> {
-        let min_x = chunk_x * 16;
-        let max_x = min_x + 15;
-        let min_z = chunk_z * 16;
-        let max_z = min_z + 15;
-        let min_y = 30;
-        let max_y = level.dimension.min_y + level.dimension.height - 1;
-
-        let mut closest: Option<BlockPos> = None;
-        let mut closest_dist = 0.0f64;
-
-        for x in min_x..=max_x {
-            for z in min_z..=max_z {
-                for y in min_y..=max_y {
-                    let pos = BlockPos::new(x, y, z);
-                    let (block, _state) = level.get_block_and_state(&pos);
-                    if block == &Block::END_STONE {
-                        let above = BlockPos::new(x, y + 1, z);
-                        let above2 = BlockPos::new(x, y + 2, z);
-                        let above_state = level.get_block_state(&above);
-                        let above2_state = level.get_block_state(&above2);
-                        if !above_state.is_full_cube() && !above2_state.is_full_cube() {
-                            let dist = (x * x + z * z) as f64;
-                            if closest.is_none() || dist < closest_dist {
-                                closest = Some(pos);
-                                closest_dist = dist;
-                            }
-                        }
+    fn find_valid_spawn_in_chunk(
+        chunk: &pumpkin_world::chunk::ChunkData,
+        max_y: i32,
+    ) -> Option<BlockPos> {
+        const MIN_SPAWN_Y: i32 = 30;
+        let mut closest = None;
+        let mut best_distance = f64::INFINITY;
+        for z in 0..16 {
+            for y in MIN_SPAWN_Y..=max_y {
+                for x in 0..16 {
+                    let state = |height| chunk.section.get_block_absolute_y(x, height, z);
+                    if state(y) != Some(Block::END_STONE.default_state.id)
+                        || [y + 1, y + 2].into_iter().any(|height| {
+                            state(height).is_some_and(|id| id.to_state().is_full_cube())
+                        })
+                    {
+                        continue;
+                    }
+                    let pos = BlockPos::new(chunk.x * 16 + x as i32, y, chunk.z * 16 + z as i32);
+                    let distance = pos.dist_to_center_sqr(0.0, 0.0, 0.0);
+                    if distance < best_distance {
+                        closest = Some(pos);
+                        best_distance = distance;
                     }
                 }
             }
         }
-
         closest
     }
+}
 
-    fn spawn_end_island(world: &Arc<World>, pos: BlockPos) {
-        let seed = (pos.0.x as u64) ^ ((pos.0.z as u64) << 32) ^ (pos.0.y as u64);
-        let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(seed));
-        let mut size = random.next_bounded_i32(3) as f32 + 4.0;
-        let mut dy = 0i32;
-        while size > 0.5 {
-            let start = size.copysign(-1.0).floor() as i32;
-            let end = size.ceil() as i32;
-            let radius_sq = (size + 1.0) * (size + 1.0);
+pub(crate) struct GatewayExit {
+    radius: i32,
+    gateway: Arc<EndGatewayBlockEntity>,
+    center: BlockPos,
+    island: bool,
+    known: Option<BlockPos>,
+}
 
-            for dx in start..=end {
-                for dz in start..=end {
-                    if (dx * dx + dz * dz) as f32 <= radius_sq {
-                        let target = BlockPos::new(pos.0.x + dx, pos.0.y + dy, pos.0.z + dz);
-                        world.set_block_state(
-                            &target,
-                            Block::END_STONE.default_state.id,
-                            BlockFlags::NOTIFY_ALL,
-                        );
-                    }
-                }
-            }
-
-            size -= random.next_bounded_i32(2) as f32 + 0.5;
-            dy -= 1;
+impl GatewayExit {
+    // Revalidate after asynchronous generation, then place features on the world tick.
+    pub(crate) fn resolve(self, world: &Arc<World>) -> Option<Vector3<f64>> {
+        let (x, z) = (self.center.0.x, self.center.0.z);
+        if !world.has_chunks_at(
+            x - self.radius,
+            z - self.radius,
+            x + self.radius,
+            z + self.radius,
+        ) {
+            return None;
         }
+        let gateway = self.gateway;
+        let entry = gateway.position;
+        let live =
+            Arc::downcast::<EndGatewayBlockEntity>(world.get_live_block_entity(&entry)?).ok()?;
+        if !Arc::ptr_eq(&live, &gateway) || *gateway.exit_portal.lock().ok()? != self.known {
+            return None;
+        }
+        let exact = *gateway.exact_teleport.lock().ok()?;
+        let exit = if let Some(exit) = self.known {
+            exit
+        } else {
+            if self.island {
+                let mut cache = WorldGenerationCache::new(world.clone(), &self.center);
+                let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(
+                    self.center.as_long().cast_unsigned(),
+                ));
+                EndIslandFeature::place(&mut cache, &mut random, self.center);
+                cache.apply();
+            }
+            let top = EndGatewayBlockEntity::find_tallest_block(
+                world,
+                self.center,
+                EndGatewayBlockEntity::ISLAND_SEARCH_RADIUS,
+                true,
+            );
+            let exit = top.add(0, EndGatewayBlockEntity::GATEWAY_HEIGHT_ABOVE_SURFACE, 0);
+            let mut cache = WorldGenerationCache::new(world.clone(), &exit);
+            EndGatewayFeature::known_exit(entry, false).generate(&mut cache, exit);
+            cache.apply();
+            gateway.set_exit_position(exit, exact);
+            exit
+        };
+        let pos = if exact {
+            exit
+        } else {
+            EndGatewayBlockEntity::find_tallest_block(
+                world,
+                exit.add(0, 2, 0),
+                EndGatewayBlockEntity::EXIT_SEARCH_RADIUS,
+                false,
+            )
+            .add(0, 1, 0)
+        };
+        Some(pos.to_f64())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TestServer;
+    use pumpkin_nbt::tag::NbtTag;
+
+    #[test]
+    fn gateway_exit_bounds_and_transient_cooldown() {
+        let mut tag = NbtCompound::new();
+        tag.put("exit_portal", NbtTag::IntArray(vec![30_000_000, 70, 0]));
+        let gateway = EndGatewayBlockEntity::from_nbt(&tag, BlockPos::ZERO);
+        let mut saved = NbtCompound::new();
+        gateway.write_nbt(&mut saved);
+        assert!(saved.get("exit_portal").is_none());
+        assert!(saved.get("ExactTeleport").is_none());
+
+        gateway.set_exit_position(BlockPos::new(-30_000_000, 70, 0), true);
+        gateway.trigger_event(1, 0);
+        gateway.write_nbt(&mut saved);
+        let restored = EndGatewayBlockEntity::from_nbt(&saved, BlockPos::ZERO);
+        assert!(!restored.is_cooling_down());
+        let update = restored.update_packet_nbt();
+        assert_eq!(
+            update
+                .as_ref()
+                .and_then(|tag| tag.get_bool("ExactTeleport")),
+            Some(true)
+        );
+        assert_eq!(
+            update.as_ref().and_then(|tag| tag.get("exit_portal")),
+            Some(&NbtTag::IntArray(vec![-30_000_000, 70, 0]))
+        );
     }
 
-    fn spawn_gateway_portal(world: &Arc<World>, portal_pos: BlockPos, exit_pos: BlockPos) {
-        let origin = portal_pos;
-        for dx in -1i32..=1 {
-            for dy in -2i32..=2 {
-                for dz in -1i32..=1 {
-                    let same_x = dx == 0;
-                    let same_y = dy == 0;
-                    let same_z = dz == 0;
-                    let end = dy.abs() == 2;
-                    let target = BlockPos::new(origin.0.x + dx, origin.0.y + dy, origin.0.z + dz);
+    #[tokio::test]
+    async fn end_gateway_in_empty_chunks_builds_an_island_and_links_back()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
-                    if same_x && same_y && same_z {
-                        world.set_block_state(
-                            &target,
-                            Block::END_GATEWAY.default_state.id,
-                            BlockFlags::NOTIFY_LISTENERS,
-                        );
-                        let return_gateway = Arc::new(Self {
-                            position: target,
-                            age: Mutex::new(0),
-                            teleport_cooldown: Mutex::new(0),
-                            exact_teleport: Mutex::new(false),
-                            exit_portal: Mutex::new(Some(exit_pos)),
-                        });
-                        world.add_block_entity(return_gateway);
-                    } else if same_y {
-                        world.set_block_state(
-                            &target,
-                            Block::AIR.default_state.id,
-                            BlockFlags::NOTIFY_LISTENERS,
-                        );
-                    } else if (end && same_x && same_z) || ((same_x || same_z) && !end) {
-                        world.set_block_state(
-                            &target,
-                            Block::BEDROCK.default_state.id,
-                            BlockFlags::NOTIFY_LISTENERS,
-                        );
-                    } else {
-                        world.set_block_state(
-                            &target,
-                            Block::AIR.default_state.id,
-                            BlockFlags::NOTIFY_LISTENERS,
-                        );
-                    }
-                }
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world_in_dimension(
+            &folder,
+            Dimension::THE_END.clone(),
+        );
+        let entry = BlockPos::new(100, 80, 0);
+        let load = |x, z| {
+            world
+                .level
+                .loaded_chunks
+                .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+        };
+        load(6, 0);
+        // Empty terrain from 1024 to 1280 along +X, plus the exit search area.
+        for x in 64..78 {
+            load(x, 0);
+        }
+        for x in 78..=81 {
+            for z in -2..=1 {
+                load(x, z);
             }
         }
+        world.set_block_state(
+            &entry,
+            Block::END_GATEWAY.default_state.id,
+            BlockFlags::empty(),
+        );
+        let mut first = None;
+        for _ in 0..2 {
+            let position = EndGatewayBlockEntity::prepare_exit(&world, entry)
+                .await
+                .and_then(|exit| exit.resolve(&world))
+                .ok_or("missing gateway exit")?;
+            assert_eq!(position.y, 76.0);
+            assert_eq!(
+                world.get_block(&BlockPos::floored_v(position).down()),
+                &Block::END_STONE
+            );
+            assert_eq!(*first.get_or_insert(position), position);
+        }
+        let gateway = |pos| {
+            world
+                .get_block_entity(&pos)
+                .and_then(|be| Arc::downcast::<EndGatewayBlockEntity>(be).ok())
+        };
+        let source = gateway(entry).ok_or("missing source")?;
+        let exit = source
+            .exit_portal
+            .lock()
+            .ok()
+            .and_then(|pos| *pos)
+            .ok_or("missing link")?;
+        assert_eq!(exit.0.y, 85);
+        let target = gateway(exit).ok_or("missing return gateway")?;
+        assert_eq!(
+            target.exit_portal.lock().ok().and_then(|pos| *pos),
+            Some(entry)
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn gateway_attention_flash_expires_after_forty_ticks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let mut tag = NbtCompound::new();
+        tag.put_long("Age", 2399);
+        let gateway = EndGatewayBlockEntity::from_nbt(&tag, BlockPos::ZERO);
+        gateway.tick(&world);
+        assert!(gateway.is_dirty());
+        gateway.clear_dirty();
+        for _ in 0..39 {
+            gateway.tick(&world);
+        }
+        assert!(gateway.is_cooling_down());
+        assert!(!gateway.is_dirty());
+        gateway.tick(&world);
+        assert!(!gateway.is_cooling_down());
+        assert!(gateway.is_dirty());
+        Ok(())
     }
 }

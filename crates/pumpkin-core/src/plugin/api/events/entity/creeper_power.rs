@@ -3,6 +3,7 @@ use pumpkin_macros::{Event, cancellable};
 /// An event that occurs when a creeper is powered.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct CreeperPowerEvent {
     /// Creeper entity ID.
     pub entity_id: i32,

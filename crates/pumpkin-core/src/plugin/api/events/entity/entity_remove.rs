@@ -3,10 +3,12 @@ use pumpkin_macros::{Event, cancellable};
 /// An event that occurs when an entity is removed from the world.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct EntityRemoveEvent {
     /// Entity ID.
     pub entity_id: i32,
     /// Removal cause.
+    #[event(writable)]
     pub cause: String,
 }
 

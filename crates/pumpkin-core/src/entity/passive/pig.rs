@@ -399,17 +399,16 @@ impl ItemSteerable for PigEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
+    use crate::test_support::TestWorld;
     use pumpkin_util::math::vector3::Vector3;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[tokio::test]
     async fn read_nbt_syncs_variant_and_sound_variant() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let world = TestWorld::new();
         let pig = PigEntity::new(Entity::new(
-            world,
+            world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
             &EntityType::PIG,
         ));

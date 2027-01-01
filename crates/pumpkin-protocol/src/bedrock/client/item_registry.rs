@@ -25,7 +25,7 @@ pub struct ItemData {
     /// Format version of the item schema.
     pub item_version: VarInt,
 
-    // Normally would be `Nbt`, but for simplicity elsewhere, this is preserialized (via `Nbt::write_bedrock`)
+    // Normally would be `Nbt`, but for simplicity elsewhere, this is preserialized (via `Nbt::write_bedrock_network`)
     /// Pre-serialized Bedrock NBT compound representing the item components.
     #[serial(no_prefix)]
     pub component_data: Vec<u8>,

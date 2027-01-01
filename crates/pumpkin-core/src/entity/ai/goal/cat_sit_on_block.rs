@@ -1,8 +1,8 @@
 use std::sync::Weak;
 
-use pumpkin_data::Block;
-use pumpkin_data::block_properties::{BedPart, FurnaceLikeProperties, WhiteBedLikeProperties};
+use pumpkin_data::block_properties::{BedPart, FurnaceLikeProperties};
 use pumpkin_data::tag::{self, Taggable};
+use pumpkin_data::{Block, Property, PropertyKey};
 use pumpkin_util::math::position::BlockPos;
 
 use super::move_to_target_pos::{MoveToTargetPos, MoveToTargetPosGoal};
@@ -41,10 +41,9 @@ impl MoveToTargetPos for CatSitOnBlockTarget {
         if block == &Block::FURNACE {
             return FurnaceLikeProperties::from_state_id(state.id).lit;
         }
-        if block.has_tag(&tag::Block::MINECRAFT_BEDS) {
-            return WhiteBedLikeProperties::from_state_id(state.id).part != BedPart::Head;
-        }
-        true
+        !block.has_tag(&tag::Block::MINECRAFT_BEDS)
+            || block.get_property(state.id, PropertyKey::Part)
+                != Some(Property::Part(BedPart::Head))
     }
 }
 
@@ -106,5 +105,54 @@ impl Goal for CatSitOnBlockGoal {
 
     fn controls(&self) -> Controls {
         self.move_to_target_pos_goal.controls()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{ChangedTags, TestWorld, runs_alone};
+    use pumpkin_data::tag::RegistryKey;
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+    #[tokio::test]
+    async fn cats_avoid_the_head_of_a_tagged_bed() {
+        if !runs_alone() {
+            return;
+        }
+        let world = TestWorld::new();
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        let head = |bed: &Block| {
+            bed.with_property(bed.default_state.id, Property::Part(BedPart::Head))
+                .unwrap()
+        };
+        let sits_on = |state_id| {
+            world.set_block_state(&pos, state_id, BlockFlags::empty());
+            TARGET.is_target_pos(&world, pos)
+        };
+        assert!(sits_on(Block::WHITE_BED.default_state.id));
+        assert!(!sits_on(head(&Block::WHITE_BED)));
+
+        let sit_on = [&Block::WHITE_BED, &Block::STRAW_BED, &Block::STONE];
+        let _tags = ChangedTags::load(
+            RegistryKey::Block,
+            &[
+                (
+                    &tag::Block::MINECRAFT_CATS_CAN_SIT_ON,
+                    &sit_on.map(|block| block.id.as_u16()),
+                ),
+                (
+                    &tag::Block::MINECRAFT_BEDS,
+                    &[Block::STRAW_BED.id.as_u16(), Block::STONE.id.as_u16()],
+                ),
+            ],
+        );
+        assert!(sits_on(head(&Block::WHITE_BED)));
+        assert!(!sits_on(head(&Block::STRAW_BED)));
+        assert!(sits_on(Block::STONE.default_state.id));
     }
 }

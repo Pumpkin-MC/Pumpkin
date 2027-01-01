@@ -1,5 +1,5 @@
 use pumpkin_data::{
-    Block, BlockDirection, BlockState, BlockStateId, Enchantment,
+    Block, BlockDirection, BlockState, BlockStateId, Enchantment, Property, PropertyKey,
     block_properties::CampfireLikeProperties,
     damage::DamageType,
     data_component_impl::EquipmentSlot,
@@ -21,12 +21,11 @@ use crate::{
     block::{
         BlockBehaviour, BlockIsReplacing, GetInsideCollisionShapeArgs,
         GetStateForNeighborUpdateArgs, OnEntityCollisionArgs, OnPlaceArgs, OnProjectileHitArgs,
-        PathComputationType, PlacedArgs, UseWithItemArgs, registry::BlockActionResult,
+        PathComputationType, UseWithItemArgs, registry::BlockActionResult,
     },
     entity::EntityBase,
 };
 use pumpkin_world::world::BlockFlags;
-use std::sync::Arc;
 
 #[pumpkin_block_from_tag("minecraft:campfires")]
 pub struct CampfireBlock;
@@ -37,10 +36,9 @@ impl CampfireBlock {
     #[must_use]
     pub fn is_lit_campfire(block: &Block, state_id: BlockStateId) -> bool {
         block.has_tag(&tag::Block::MINECRAFT_CAMPFIRES)
-            && CampfireLikeProperties::from_state_id(state_id).lit
+            && block.get_property(state_id, PropertyKey::Lit) == Some(Property::Lit(true))
     }
 
-    /// Vanilla `CampfireBlock.isSmokeyPos`.
     #[must_use]
     pub fn is_smokey_pos(world: &World, pos: &BlockPos) -> bool {
         let virtual_post = BoundingBox::new(
@@ -53,8 +51,9 @@ impl CampfireBlock {
             if Self::is_lit_campfire(block, state.id) {
                 return true;
             }
+            // Intentionally pass the hive's `pos` for shape offset rather than `check_pos`.
             let smoke_blocked = state
-                .get_block_collision_shapes_at(&check_pos)
+                .get_block_collision_shapes_at(pos)
                 .any(|shape| shape.intersects(&virtual_post));
             if smoke_blocked {
                 let below_pos = check_pos.down();
@@ -67,11 +66,6 @@ impl CampfireBlock {
 }
 
 impl BlockBehaviour for CampfireBlock {
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let entity = CampfireBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(entity));
-    }
-
     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
         if let Some(block_entity) = args.world.get_block_entity(args.position)
             && let Some(campfire) = block_entity.as_any().downcast_ref::<CampfireBlockEntity>()
@@ -99,14 +93,15 @@ impl BlockBehaviour for CampfireBlock {
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = recipe.cookingtime;
                 drop(stored);
 
+                args.world.block_change_event(
+                    Some(args.player.as_ref()),
+                    args.position,
+                    args.world.get_block_state(args.position),
+                );
                 args.player.increment_stat(
                     pumpkin_data::statistic::StatisticCategory::Custom,
                     pumpkin_data::statistic::CustomStatistic::InteractWithCampfire as i32,
                     1,
-                );
-                args.world.emit_game_event(
-                    GameEvent::BlockChange.name(),
-                    args.position.to_centered_f64(),
                 );
                 args.world.update_block_entity(&block_entity);
                 return BlockActionResult::SuccessServer;
@@ -125,8 +120,9 @@ impl BlockBehaviour for CampfireBlock {
         {
             args.world
                 .sync_world_event(WorldEvent::SoundExtinguishFire, *args.position, 0);
-            args.world.emit_game_event(
-                GameEvent::BlockChange.name(),
+            args.world.game_event(
+                Some(args.player.as_ref()),
+                GameEvent::BlockChange,
                 args.position.to_centered_f64(),
             );
             props.lit = false;

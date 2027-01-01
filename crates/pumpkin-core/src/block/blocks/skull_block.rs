@@ -1,31 +1,15 @@
 use crate::block::blocks::redstone::block_receives_redstone_power;
-use crate::block::entities::skull::SkullBlockEntity;
 use crate::block::{
-    BlockBehaviour, BlockIsReplacing, BlockMetadata, OnNeighborUpdateArgs, OnPlaceArgs,
-    PathComputationType, PlacedArgs,
+    BlockBehaviour, BlockMetadata, OnNeighborUpdateArgs, OnPlaceArgs, PathComputationType,
 };
 use crate::entity::EntityBase;
 use pumpkin_data::block_properties::{
-    Facing, SkeletonSkullLikeProperties, SkeletonWallSkullLikeProperties,
+    SkeletonSkullLikeProperties, SkeletonWallSkullLikeProperties,
 };
-use pumpkin_data::{Block, BlockDirection, BlockId, BlockState, BlockStateId, FacingExt};
+use pumpkin_data::{Block, BlockDirection, BlockId, BlockState, BlockStateId};
 use pumpkin_world::world::BlockFlags;
-use std::sync::Arc;
 
 pub struct SkullBlock;
-
-const fn is_wall_skull(block: &Block) -> bool {
-    matches!(
-        block.id,
-        BlockId::SKELETON_WALL_SKULL
-            | BlockId::WITHER_SKELETON_WALL_SKULL
-            | BlockId::PLAYER_WALL_HEAD
-            | BlockId::ZOMBIE_WALL_HEAD
-            | BlockId::CREEPER_WALL_HEAD
-            | BlockId::PIGLIN_WALL_HEAD
-            | BlockId::DRAGON_WALL_HEAD
-    )
-}
 
 const fn get_wall_skull_block(standing_block: &Block) -> &Block {
     match standing_block.id {
@@ -61,94 +45,47 @@ impl BlockMetadata for SkullBlock {
 }
 
 impl BlockBehaviour for SkullBlock {
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let entity = SkullBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(entity));
-    }
-
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
         let powered = block_receives_redstone_power(args.world, args.position);
 
-        if args.direction == BlockDirection::Down
-            && !args
-                .world
-                .get_block_state(&args.position.down())
-                .replaceable()
+        let directions = super::vine::get_nearest_looking_directions(
+            args.player,
+            *args.position == args.place_context.clicked_pos,
+            args.place_context.clicked_face,
+        );
+        // StandingAndWallBlockItem tries the same wall state at every horizontal slot.
+        if directions.iter().find(|dir| **dir != BlockDirection::Up) != Some(&BlockDirection::Down)
+            && let Some(facing) = directions.into_iter().find_map(|dir| {
+                let facing = dir.opposite().to_horizontal_facing()?;
+                let support = args.position.offset(dir.to_offset());
+                let (block, state) = args.world.get_block_and_state_id(&support);
+                (!crate::block::placement::can_replace_with_other_block(
+                    block,
+                    BlockState::from_id(state),
+                ))
+                .then_some(facing)
+            })
         {
-            let mut props = SkeletonSkullLikeProperties::default(args.block);
-            props.rotation = args.player.get_entity().get_rotation_16();
-            props.powered = powered;
-            return props.to_state_id(args.block);
+            return SkeletonWallSkullLikeProperties { facing, powered }
+                .to_state_id(get_wall_skull_block(args.block));
         }
-
-        let mut directions = args.player.get_entity().get_entity_facing_order();
-        if args.replacing == BlockIsReplacing::None {
-            let face = args.direction.to_facing();
-            let mut i = 0;
-            while i < directions.len() && directions[i] != face {
-                i += 1;
-            }
-            if i > 0 {
-                directions.copy_within(0..i, 1);
-                directions[0] = face;
-            }
+        SkeletonSkullLikeProperties {
+            powered,
+            rotation: args.player.get_entity().get_rotation_16(),
         }
-
-        for dir in directions {
-            if dir == Facing::Down {
-                if !args
-                    .world
-                    .get_block_state(&args.position.down())
-                    .replaceable()
-                {
-                    let mut props = SkeletonSkullLikeProperties::default(args.block);
-                    props.rotation = args.player.get_entity().get_rotation_16();
-                    props.powered = powered;
-                    return props.to_state_id(args.block);
-                }
-            } else if dir != Facing::Up {
-                let support_pos = args.position.offset(dir.to_block_direction().to_offset());
-                if !args.world.get_block_state(&support_pos).replaceable()
-                    && let Some(facing) = dir.opposite().to_horizontal_facing()
-                {
-                    let wall_block = get_wall_skull_block(args.block);
-                    let mut props = SkeletonWallSkullLikeProperties::default(wall_block);
-                    props.facing = facing;
-                    props.powered = powered;
-                    return props.to_state_id(wall_block);
-                }
-            }
-        }
-
-        let mut props = SkeletonSkullLikeProperties::default(args.block);
-        props.rotation = args.player.get_entity().get_rotation_16();
-        props.powered = powered;
-        props.to_state_id(args.block)
+        .to_state_id(args.block)
     }
 
     fn on_neighbor_update(&self, args: OnNeighborUpdateArgs<'_>) {
-        let state = args.world.get_block_state(args.position);
-        let is_receiving_power = block_receives_redstone_power(args.world, args.position);
-        if is_wall_skull(args.block) {
-            let mut props = SkeletonWallSkullLikeProperties::from_state_id(state.id);
-            if props.powered != is_receiving_power {
-                props.powered = is_receiving_power;
-                args.world.set_block_state(
-                    args.position,
-                    props.to_state_id(args.block),
-                    BlockFlags::NOTIFY_LISTENERS,
-                );
-            }
-        } else {
-            let mut props = SkeletonSkullLikeProperties::from_state_id(state.id);
-            if props.powered != is_receiving_power {
-                props.powered = is_receiving_power;
-                args.world.set_block_state(
-                    args.position,
-                    props.to_state_id(args.block),
-                    BlockFlags::NOTIFY_LISTENERS,
-                );
-            }
+        let state = args.world.get_block_state_id(args.position);
+        let powered = block_receives_redstone_power(args.world, args.position);
+        if let Some(updated) = args
+            .block
+            .with_property(state, pumpkin_data::Property::Powered(powered))
+            && state != updated
+        {
+            args.world
+                .set_block_state(args.position, updated, BlockFlags::NOTIFY_LISTENERS);
         }
     }
 

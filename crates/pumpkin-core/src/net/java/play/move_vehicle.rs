@@ -12,6 +12,7 @@ impl JavaClient {
         player: &Arc<Player>,
         packet: &SMoveVehicle,
         server: &Server,
+        regions: &mut crate::world::PacketRegions<'_>,
     ) {
         // A movement packet was received this tick — tracked for SClientTickEnd zeroing.
         self.received_movement_this_tick
@@ -55,12 +56,7 @@ impl JavaClient {
             return;
         }
 
-        let last_pos = entity.pos.load();
-        let pos = Vector3::new(
-            Player::clamp_horizontal(packet.x),
-            Player::clamp_vertical(packet.y),
-            Player::clamp_horizontal(packet.z),
-        );
+        let pos = Player::clamp_client_position(Vector3::new(packet.x, packet.y, packet.z));
         let vehicle_entity = vehicle.get_entity();
         let old_pos = vehicle_entity.pos.load();
         let moved_dist = self
@@ -76,6 +72,10 @@ impl JavaClient {
             self.send_vehicle_position(vehicle_entity);
             return;
         }
+        if !regions.block(BlockPos::floored_v(pos)) {
+            return;
+        }
+        let last_pos = entity.pos.load();
         let old_y = old_pos.y;
         vehicle_entity.set_pos(pos);
         // Vanilla `handlePlayerKnownMovement`: the driver moves as its vehicle did.

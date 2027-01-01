@@ -25,6 +25,9 @@ pub struct LoggingConfig {
     /// Whether to enable coloured log output.
     #[toml(default = Self::default().color)]
     pub color: bool,
+    /// Whether to show the Pumpkin banner on startup. It needs a terminal with colors.
+    #[toml(default = Self::default().banner)]
+    pub banner: bool,
     /// Whether to include timestamps in log entries.
     #[toml(default = Self::default().timestamp)]
     pub timestamp: bool,
@@ -45,6 +48,7 @@ impl Default for LoggingConfig {
             thread_ids: false,
             target: false,
             color: true,
+            banner: true,
             timestamp: true,
             timestamp_format: "[hour]:[minute]:[second]".to_string(),
             file: "latest.log".to_string(),

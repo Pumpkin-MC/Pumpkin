@@ -6,6 +6,7 @@ use std::sync::Arc;
 /// An event that occurs when a player picks up an arrow.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct PlayerPickupArrowEvent {
     /// The player.
     pub player: Arc<Player>,

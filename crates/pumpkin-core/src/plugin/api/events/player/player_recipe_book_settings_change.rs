@@ -6,14 +6,18 @@ use std::sync::Arc;
 /// An event that occurs when a player changes recipe book settings.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerRecipeBookSettingsChangeEvent {
     /// The player.
     pub player: Arc<Player>,
     /// Recipe book type (crafting, furnace, etc.).
+    #[event(writable)]
     pub book_type: String,
     /// Whether book is open.
+    #[event(writable)]
     pub is_open: bool,
     /// Whether filter is active.
+    #[event(writable)]
     pub is_filtering: bool,
 }
 

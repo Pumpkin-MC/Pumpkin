@@ -365,18 +365,39 @@ fn remove_fluid_pickup(
             let drained_state_id = block
                 .set_waterlogged(target_state_id, false)
                 .unwrap_or(target_state_id);
-            let removed = world
-                .set_block_state_if(
+            world.set_block_state_if(
+                &block_pos,
+                drained_state_id,
+                BlockFlags::NOTIFY_ALL,
+                |state_id| state_id == target_state_id,
+            )?;
+            if tag::Block::MINECRAFT_ALL_SIGNS
+                .built_in_ids()
+                .contains(&block.id.as_u16())
+            {
+                // SimpleWaterloggedBlock checks survival after the water is gone.
+                if !world.block_registry.can_place_at(
+                    None,
+                    Some(world),
+                    world.as_ref(),
+                    None,
+                    block,
+                    BlockState::from_id(target_state_id),
                     &block_pos,
-                    drained_state_id,
-                    BlockFlags::NOTIFY_ALL,
-                    |state_id| state_id == target_state_id,
-                )
-                .is_some();
-            if removed {
+                    None,
+                    None,
+                ) {
+                    let _ = world.break_block_if_state(
+                        &block_pos,
+                        drained_state_id,
+                        BlockFlags::NOTIFY_ALL,
+                        None,
+                    );
+                }
+            } else {
                 world.schedule_fluid_tick(&Fluid::WATER, block_pos, 5, TickPriority::Normal);
             }
-            removed
+            true
         }
     };
     removed.then_some(pickup.item())
@@ -487,7 +508,18 @@ fn try_place_powder_snow(
         SoundCategory::Blocks,
         &target_pos.to_f64(),
     );
-    world.emit_game_event(GameEvent::FluidPlace.name(), target_pos.to_f64());
+    if let Some(player) = player {
+        world.emit_game_event_with_context(
+            GameEvent::BlockPlace.name(),
+            target_pos.to_centered_f64(),
+            &crate::world::game_event::GameEventContext::new(
+                Some(player),
+                Some(Block::POWDER_SNOW.default_state),
+            ),
+        );
+    } else {
+        world.game_event(None, GameEvent::FluidPlace, target_pos.to_centered_f64());
+    }
     Some(target_pos)
 }
 
@@ -553,7 +585,7 @@ fn try_place_liquid(
     }
 
     if can_waterlog_target {
-        let state_id = if target_block.has_tag(&tag::Block::MINECRAFT_CAMPFIRES) {
+        let state_id = if target_block.has_built_in_tag(&tag::Block::MINECRAFT_CAMPFIRES) {
             let mut props = pumpkin_data::block_properties::CampfireLikeProperties::from_state_id(
                 target_state.id,
             );
@@ -568,7 +600,7 @@ fn try_place_liquid(
             }
             props.waterlogged = true;
             props.to_state_id(target_block)
-        } else if target_block.has_tag(&tag::Block::MINECRAFT_CANDLES) {
+        } else if target_block.has_built_in_tag(&tag::Block::MINECRAFT_CANDLES) {
             let mut props = pumpkin_data::block_properties::CandleLikeProperties::from_state_id(
                 target_state.id,
             );
@@ -616,30 +648,12 @@ fn finish_empty_filled_bucket(
 ) {
     let item = bucket_stack.item;
     let evaporated = bucket_evaporates(item, world, &place_pos);
-    if item.id == Item::SULFUR_CUBE_BUCKET.id {
-        world.play_sound(
-            get_empty_sound(item),
-            SoundCategory::Neutral,
-            &place_pos.to_f64(),
-        );
-    } else if item.id != Item::POWDER_SNOW_BUCKET.id && !evaporated {
-        let sound_category = if get_mob_for_bucket(item).is_some() {
-            SoundCategory::Neutral
-        } else {
-            SoundCategory::Blocks
-        };
-
-        world.play_sound(get_empty_sound(item), sound_category, &place_pos.to_f64());
-        world.emit_game_event(GameEvent::FluidPlace.name(), place_pos.to_f64());
-    } else if get_mob_for_bucket(item).is_some() && evaporated {
-        world.play_sound(
-            get_empty_sound(item),
-            SoundCategory::Neutral,
-            &place_pos.to_f64(),
-        );
-    }
-
     if let Some((entity_type, _)) = get_mob_for_bucket(item) {
+        world.play_sound(
+            get_empty_sound(item),
+            SoundCategory::Neutral,
+            &place_pos.to_f64(),
+        );
         let spawn_coord = Vector3::new(
             f64::from(place_pos.0.x) + 0.5,
             f64::from(place_pos.0.y),
@@ -655,19 +669,38 @@ fn finish_empty_filled_bucket(
             );
             apply_mob_bucket_components(bucket_stack, mob.as_ref(), player);
             let player_arc = player.and_then(|p| world.get_player_by_uuid(p.gameprofile.id));
-            if world.spawn_creature(
+            if !world.spawn_creature(
                 mob.clone(),
                 crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason::Bucket,
                 player_arc,
-            ) && let Some(fish) = mob.get_mob().and_then(|mob| mob.as_fish())
-            {
+            ) {
+                return;
+            }
+            if let Some(fish) = mob.get_mob().and_then(|mob| mob.as_fish()) {
                 fish.play_ambient_sound();
             }
         } else {
             apply_mob_bucket_components(bucket_stack, mob.as_ref(), player);
-            world.spawn_entity(mob);
+            if !world.spawn_entity(mob) {
+                return;
+            }
         }
-        world.emit_game_event(GameEvent::EntityPlace.name(), place_pos.to_f64());
+        world.game_event(
+            player.map(|p| p as &dyn EntityBase),
+            GameEvent::EntityPlace,
+            place_pos.to_centered_f64(),
+        );
+    } else if item.id != Item::POWDER_SNOW_BUCKET.id && !evaporated {
+        world.play_sound(
+            get_empty_sound(item),
+            SoundCategory::Blocks,
+            &place_pos.to_f64(),
+        );
+        world.game_event(
+            player.map(|p| p as &dyn EntityBase),
+            GameEvent::FluidPlace,
+            place_pos.to_centered_f64(),
+        );
     }
 }
 
@@ -754,7 +787,11 @@ impl ItemBehaviour for EmptyBucketItem {
             SoundCategory::Blocks,
             &block_pos.to_f64(),
         );
-        world.emit_game_event(GameEvent::FluidPickup.name(), block_pos.to_f64());
+        world.game_event(
+            Some(player),
+            GameEvent::FluidPickup,
+            block_pos.to_centered_f64(),
+        );
         player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
 
         give_player_bucket_item(player, hand, filled_item);
@@ -884,5 +921,71 @@ impl ItemBehaviour for MilkBucketItem {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TestServer;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_world::chunk::ChunkData;
+
+    #[tokio::test]
+    async fn sign_bucket_pickup_rechecks_support() -> Result<(), Box<dyn std::error::Error>> {
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(5, 64, 5);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        for (sign, support) in [
+            (&Block::OAK_SIGN, pos.down()),
+            (&Block::BIRCH_WALL_SIGN, pos.add(0, 0, 1)),
+            (&Block::POPLAR_HANGING_SIGN, pos.up()),
+            (&Block::WARPED_WALL_HANGING_SIGN, pos.add(1, 0, 0)),
+        ] {
+            world.set_block_state(&support, Block::STONE.default_state.id, BlockFlags::empty());
+            world.set_block_state(&pos, sign.default_state.id, BlockFlags::empty());
+            let fill = || {
+                try_place_liquid(
+                    &world,
+                    &Item::WATER_BUCKET,
+                    pos,
+                    BlockDirection::Up,
+                    false,
+                    None,
+                )
+            };
+            assert_eq!(fill(), Some(pos));
+            assert!(world.get_block_state_id(&pos).is_waterlogged());
+            assert_eq!(try_pickup_fluid_at(&world, pos), Some(&Item::WATER_BUCKET));
+            assert_eq!(world.get_block_state_id(&pos), sign.default_state.id);
+            assert_eq!(fill(), Some(pos));
+            // Suppress shape updates so pickup sees an unsupported sign.
+            world.set_block_state(
+                &support,
+                Block::AIR.default_state.id,
+                BlockFlags::UPDATE_KNOWN_SHAPE,
+            );
+            assert!(world.get_block_state_id(&pos).is_waterlogged());
+            assert_eq!(try_pickup_fluid_at(&world, pos), Some(&Item::WATER_BUCKET));
+            if sign == &Block::WARPED_WALL_HANGING_SIGN {
+                assert_eq!(world.get_block_state_id(&pos), sign.default_state.id);
+            } else {
+                assert!(world.get_block_state(&pos).is_air(), "{}", sign.name);
+            }
+        }
+        let edge = BlockPos::new(5, 64, 15);
+        let wall = &Block::OAK_WALL_SIGN;
+        let wet = wall
+            .set_waterlogged(wall.default_state.id, true)
+            .ok_or("missing waterlogged state")?;
+        world.set_block_state(&edge, wet, BlockFlags::UPDATE_KNOWN_SHAPE);
+        assert!(!world.is_loaded(&edge.add(0, 0, 1)));
+        assert_eq!(try_pickup_fluid_at(&world, edge), Some(&Item::WATER_BUCKET));
+        assert_eq!(world.get_block_state_id(&edge), wall.default_state.id);
+        Ok(())
     }
 }

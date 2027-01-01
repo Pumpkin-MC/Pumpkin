@@ -1,9 +1,7 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use crate::block::entities::{
-    PropertyDelegate, furnace::FurnaceBlockEntity, furnace_like_block_entity::ExperienceContainer,
-};
+use crate::block::entities::{PropertyDelegate, furnace_like_block_entity::ExperienceContainer};
 use pumpkin_data::{
     BlockStateId, block_properties::FurnaceLikeProperties, screen::WindowType, translation,
 };
@@ -18,7 +16,7 @@ use pumpkin_macros::pumpkin_block;
 use crate::{
     block::{
         BlockBehaviour, BrokenArgs, GetComparatorOutputArgs, GetScreenHandlerFactoryArgs,
-        NormalUseArgs, OnPlaceArgs, PlacedArgs, registry::BlockActionResult,
+        NormalUseArgs, OnPlaceArgs, registry::BlockActionResult,
     },
     entity::experience_orb::ExperienceOrbEntity,
 };
@@ -120,11 +118,6 @@ impl BlockBehaviour for FurnaceBlock {
             .opposite();
 
         props.to_state_id(args.block)
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let furnace_block_entity = FurnaceBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(furnace_block_entity));
     }
 
     fn broken(&self, args: BrokenArgs<'_>) {

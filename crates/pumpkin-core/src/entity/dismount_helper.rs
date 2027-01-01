@@ -12,6 +12,11 @@ use crate::entity::{Entity, EntityBase};
 use crate::world::World;
 use crate::world::natural_spawner::is_block_dangerous;
 
+pub(crate) fn look_at_yaw(position: Vector3<f64>, block: &BlockPos) -> f32 {
+    let direction = (block.to_f64() - position).normalize();
+    pumpkin_util::math::wrap_degrees(direction.z.atan2(direction.x).to_degrees() as f32 - 90.0)
+}
+
 pub fn find_safe_dismount_location(
     entity_type: &'static EntityType,
     world: &World,
@@ -100,7 +105,7 @@ fn non_climbable_shape_max_y(world: &World, pos: &BlockPos) -> Option<f64> {
     if block.has_tag(&BlockTag::MINECRAFT_CLIMBABLE) {
         return None;
     }
-    if block.has_tag(&BlockTag::MINECRAFT_TRAPDOORS)
+    if block.has_built_in_tag(&BlockTag::MINECRAFT_TRAPDOORS)
         && TrapdoorProperties::from_state_id(state.id).open
     {
         return None;

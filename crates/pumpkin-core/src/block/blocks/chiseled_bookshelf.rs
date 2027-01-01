@@ -5,11 +5,11 @@ use pumpkin_macros::pumpkin_block;
 use crate::block::entities::chiseled_bookshelf::ChiseledBookshelfBlockEntity;
 use crate::{
     block::{
-        BlockBehaviour, GetComparatorOutputArgs, NormalUseArgs, OnPlaceArgs, PlacedArgs,
+        BlockBehaviour, GetComparatorOutputArgs, NormalUseArgs, OnPlaceArgs, OnStateReplacedArgs,
         UseWithItemArgs, registry::BlockActionResult,
     },
     entity::{EntityBase, player::Player},
-    world::World,
+    world::{World, game_event::GameEventContext},
 };
 use pumpkin_data::{
     BlockStateId,
@@ -19,11 +19,9 @@ use pumpkin_data::{
     item_stack::ItemStack,
     sound::{Sound, SoundCategory},
     statistic::StatisticCategory,
-    tag,
-    tag::Taggable,
 };
-use pumpkin_inventory::screen_handler::InventoryPlayer;
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_inventory::{Inventory, screen_handler::InventoryPlayer};
+use pumpkin_util::{Hand, math::position::BlockPos};
 
 #[pumpkin_block("minecraft:chiseled_bookshelf")]
 pub struct ChiseledBookshelfBlock;
@@ -44,98 +42,91 @@ impl BlockBehaviour for ChiseledBookshelfBlock {
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
+        let Some(entity) = args.world.get_block_entity(args.position) else {
+            return BlockActionResult::Pass;
+        };
+        let Some(bookshelf) = entity
+            .as_any()
+            .downcast_ref::<ChiseledBookshelfBlockEntity>()
+        else {
+            return BlockActionResult::Pass;
+        };
         let state = args.world.get_block_state(args.position);
         let properties = ChiseledBookshelfLikeProperties::from_state_id(state.id);
-
-        if let Some(slot) = args
+        let Some(slot) = args
             .hit
             .get_hit_slot(properties.facing, Self::ROWS, Self::COLUMNS)
-        {
-            if Self::is_slot_used(properties, slot) {
-                if let Some(block_entity) = args.world.get_block_entity(args.position)
-                    && let Some(block_entity) = block_entity
-                        .as_any()
-                        .downcast_ref::<ChiseledBookshelfBlockEntity>()
-                {
-                    Self::try_remove_book(
-                        args.world,
-                        args.player,
-                        args.position,
-                        block_entity,
-                        properties,
-                        slot,
-                    );
-                    return BlockActionResult::Success;
-                }
-            } else {
-                return BlockActionResult::Consume;
-            }
+        else {
+            return BlockActionResult::Pass;
+        };
+        if !Self::is_slot_used(properties, slot) {
+            return BlockActionResult::Consume;
         }
-        BlockActionResult::Pass
+        Self::remove_book(args.world, args.player, args.position, bookshelf, slot);
+        BlockActionResult::Success
     }
 
     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
-        let state = args.world.get_block_state(args.position);
-        let properties = ChiseledBookshelfLikeProperties::from_state_id(state.id);
-
-        if !args
-            .item_stack
-            .get_item()
-            .has_tag(&tag::Item::MINECRAFT_BOOKSHELF_BOOKS)
-        {
+        let Some(entity) = args.world.get_block_entity(args.position) else {
+            return BlockActionResult::Pass;
+        };
+        let Some(bookshelf) = entity
+            .as_any()
+            .downcast_ref::<ChiseledBookshelfBlockEntity>()
+        else {
+            return BlockActionResult::Pass;
+        };
+        if !ChiseledBookshelfBlockEntity::accepts_item_type(args.item_stack) {
             return BlockActionResult::PassToDefaultBlockAction;
         }
-        if let Some(slot) = args
+        let state = args.world.get_block_state(args.position);
+        let properties = ChiseledBookshelfLikeProperties::from_state_id(state.id);
+        let Some(slot) = args
             .hit
             .get_hit_slot(properties.facing, Self::ROWS, Self::COLUMNS)
-        {
-            if Self::is_slot_used(properties, slot) {
-                return BlockActionResult::PassToDefaultBlockAction;
-            } else if let Some(block_entity) = args.world.get_block_entity(args.position)
-                && let Some(block_entity) = block_entity
-                    .as_any()
-                    .downcast_ref::<ChiseledBookshelfBlockEntity>()
-            {
-                Self::try_add_book(
-                    args.world,
-                    args.player,
-                    args.position,
-                    block_entity,
-                    properties,
-                    slot,
-                    args.item_stack,
-                );
-                return BlockActionResult::Success;
-            }
+        else {
+            return BlockActionResult::Pass;
+        };
+        if Self::is_slot_used(properties, slot) {
+            return BlockActionResult::PassToDefaultBlockAction;
         }
-
-        BlockActionResult::Pass
+        Self::add_book(
+            args.world,
+            args.player,
+            args.position,
+            bookshelf,
+            slot,
+            args.item_stack,
+        );
+        BlockActionResult::Success
     }
 
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let block_entity = ChiseledBookshelfBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(block_entity));
+    fn on_state_replaced(&self, args: OnStateReplacedArgs<'_>) {
+        args.world
+            .update_neighbour_for_output_signal(args.position, args.block);
     }
 
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {
-        if let Some(block_entity) = args.world.get_block_entity(args.position)
-            && let Some(block_entity) = block_entity
-                .as_any()
-                .downcast_ref::<ChiseledBookshelfBlockEntity>()
-        {
-            return Some((block_entity.last_interacted_slot.load(Ordering::Relaxed) + 1) as u8);
-        }
-        None
+        let signal = args
+            .world
+            .get_block_entity(args.position)
+            .and_then(|entity| {
+                let bookshelf = entity
+                    .as_any()
+                    .downcast_ref::<ChiseledBookshelfBlockEntity>()?;
+                let slot = bookshelf.last_interacted_slot.load(Ordering::Relaxed);
+                u8::try_from(slot.wrapping_add(1)).ok()
+            });
+        Some(signal.unwrap_or(0))
     }
 }
 
 impl ChiseledBookshelfBlock {
-    fn try_add_book(
+    fn add_book(
         world: &Arc<World>,
         player: &Player,
         position: &BlockPos,
         entity: &ChiseledBookshelfBlockEntity,
-        properties: ChiseledBookshelfLikeProperties,
         slot: usize,
         item: &mut ItemStack,
     ) {
@@ -148,21 +139,19 @@ impl ChiseledBookshelfBlock {
             Sound::BlockChiseledBookshelfInsert
         };
 
-        entity.set_book(slot, item.split_unless_creative(player.gamemode.load(), 1));
-        entity.update_state(properties, world, slot);
+        entity.set_stack(slot, item.split_unless_creative(player.gamemode.load(), 1));
 
         world.play_sound(sound, SoundCategory::Blocks, &position.to_centered_f64());
     }
 
-    fn try_remove_book(
+    fn remove_book(
         world: &Arc<World>,
-        player: &Arc<Player>,
+        player: &Player,
         position: &BlockPos,
         entity: &ChiseledBookshelfBlockEntity,
-        properties: ChiseledBookshelfLikeProperties,
         slot: usize,
     ) {
-        let mut stack = entity.remove_book(slot, 1);
+        let mut stack = entity.remove_stack_specific(slot, 1);
 
         let sound = if stack.get_item() == &Item::ENCHANTED_BOOK {
             Sound::BlockChiseledBookshelfPickupEnchanted
@@ -170,16 +159,19 @@ impl ChiseledBookshelfBlock {
             Sound::BlockChiseledBookshelfPickup
         };
 
-        if player.get_inventory().insert_stack_anywhere(&mut stack) {
+        world.play_sound(sound, SoundCategory::Blocks, &position.to_centered_f64());
+        if player.inventory().insert_stack_anywhere(&mut stack) {
             player.sync_inventory_to_client();
         }
-        if !stack.is_empty() {
-            player.drop_item(stack);
+        if !stack.is_empty() && !player.has_infinite_materials() {
+            player.swing_hand(Hand::Right, true);
+            player.drop_or_refund(stack);
         }
-        entity.update_state(properties, world, slot);
-
-        world.play_sound(sound, SoundCategory::Blocks, &position.to_centered_f64());
-        world.emit_game_event(GameEvent::BlockChange.name(), position.to_centered_f64());
+        world.emit_game_event_with_context(
+            GameEvent::BlockChange.name(),
+            position.to_centered_f64(),
+            &GameEventContext::new(Some(player), None),
+        );
     }
 
     const fn is_slot_used(properties: ChiseledBookshelfLikeProperties, slot: usize) -> bool {
@@ -192,5 +184,76 @@ impl ChiseledBookshelfBlock {
             5 => properties.slot_5_occupied,
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        entity::ai::test_support,
+        plugin::{
+            BoxFuture, EventRwHandler,
+            api::events::{EventPriority, entity::item_spawn::ItemSpawnEvent},
+        },
+        server::Server,
+    };
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_inventory::player::player_inventory::PlayerInventory;
+    use pumpkin_nbt::compound::NbtCompound;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_book_drop_refunds_only_the_remainder_after_reload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        struct ReplaceBook(Arc<ChiseledBookshelfBlockEntity>);
+        impl EventRwHandler<ItemSpawnEvent> for ReplaceBook {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut ItemSpawnEvent,
+            ) -> BoxFuture<'a, ()> {
+                if event.item_name == Item::BOOK.registry_key {
+                    self.0
+                        .set_stack(0, ItemStack::new(1, &Item::ENCHANTED_BOOK));
+                    event.cancelled = true;
+                }
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Reader")?;
+        let pos = BlockPos::new(8, 64, 8);
+        let shelf = Arc::new(ChiseledBookshelfBlockEntity::new(pos));
+        server.plugin_manager.register_blocking(
+            Arc::new(ReplaceBook(shelf.clone())),
+            EventPriority::Normal,
+            None,
+        );
+        shelf.set_stack(0, ItemStack::new(3, &Item::BOOK));
+        player
+            .inventory()
+            .set_stack(0, ItemStack::new(63, &Item::BOOK));
+        for slot in 1..PlayerInventory::MAIN_SIZE {
+            player
+                .inventory()
+                .set_stack(slot, ItemStack::new(64, &Item::STONE));
+        }
+        ChiseledBookshelfBlock::remove_book(&world, &player, &pos, &shelf, 0);
+        assert_eq!(player.inventory().count_item(&Item::BOOK), 64);
+        assert_eq!(shelf.get_stack(0).get_item(), &Item::ENCHANTED_BOOK);
+
+        let mut tag = NbtCompound::new();
+        player.write_custom_nbt(&mut tag);
+        let (reloaded, _peer) = test_support::java_sound_recipient(&server, &world, "Reloaded")?;
+        reloaded.read_custom_nbt(&tag);
+        reloaded.inventory().remove_stack(1);
+        for _ in 0..40 {
+            reloaded.tick(&server);
+        }
+        assert_eq!(reloaded.inventory().count_item(&Item::BOOK), 66);
+        Ok(())
     }
 }
