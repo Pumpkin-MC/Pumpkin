@@ -835,8 +835,119 @@ impl Index {
     }
 }
 
+// Positions change before bounds. Count starts and finishes separately because moves can overlap.
+#[derive(Default)]
+struct PlayerMoves {
+    started: AtomicU64,
+    finished: AtomicU64,
+}
+
+impl PlayerMoves {
+    fn stable_revision(&self) -> Option<u64> {
+        let finished = self.finished.load(Ordering::Acquire);
+        (self.started.load(Ordering::Acquire) == finished).then_some(finished)
+    }
+}
+
+struct PlayerMoveGuard<'a>(&'a PlayerMoves);
+
+impl Drop for PlayerMoveGuard<'_> {
+    fn drop(&mut self) {
+        self.0.finished.fetch_add(1, Ordering::Release);
+    }
+}
+
+// Cache intersections per cell so distant groups can reuse their own results.
+#[derive(Default)]
+struct PlayerCell {
+    members: Vec<usize>,
+    overlap: Mutex<Option<Arc<PlayerOverlap>>>,
+}
+
+struct PlayerOverlap {
+    area: BoundingBox,
+    revision: u64,
+    slots: Box<[usize]>,
+    common_xz: AtomicCell<Option<(u64, u64, [f64; 2])>>,
+}
+
+enum PlayerSlots {
+    Local(Vec<usize>),
+    Shared(Arc<PlayerOverlap>),
+}
+
+impl PlayerSlots {
+    fn slice(&self) -> &[usize] {
+        match self {
+            Self::Local(slots) => slots,
+            Self::Shared(overlap) => &overlap.slots,
+        }
+    }
+}
+
+pub struct PlayerRefs<'a> {
+    players: &'a [Arc<Player>],
+    moves: &'a PlayerMoves,
+    slots: PlayerSlots,
+}
+
+impl PlayerRefs<'_> {
+    pub(crate) fn share_horizontal_position(
+        &self,
+        pos: Vector3<f64>,
+        plugin_generation: Option<u64>,
+    ) -> bool {
+        let target = [pos.x, pos.z];
+        let scan = || {
+            self.iter().all(|player| {
+                let other = player.position();
+                [other.x, other.z] == target
+            })
+        };
+        let Some(generation) = plugin_generation else {
+            return scan();
+        };
+        let PlayerSlots::Shared(overlap) = &self.slots else {
+            return scan();
+        };
+        let Some(revision) = self.moves.stable_revision() else {
+            return scan();
+        };
+        if let Some((seen, cached_generation, xz)) = overlap.common_xz.load()
+            && seen == revision
+            && cached_generation == generation
+        {
+            return xz == target;
+        }
+        if !scan() {
+            return false;
+        }
+        // A player who changed dimensions now reports moves to a different index.
+        if self.iter().all(|player| {
+            std::ptr::eq(
+                self.moves,
+                &raw const player.get_entity().world.load().entity_index.moves,
+            )
+        }) && self.moves.stable_revision() == Some(revision)
+        {
+            overlap
+                .common_xz
+                .store(Some((revision, generation, target)));
+        }
+        true
+    }
+
+    pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = &Arc<Player>> {
+        self.slots
+            .slice()
+            .iter()
+            .map(move |&slot| &self.players[slot])
+    }
+}
+
 #[derive(Default)]
 struct PlayerIndex {
+    revision: AtomicU64,
     positions: Option<PlayerPositions>,
     registry: Weak<PlayerRegistry>,
     slots: FxHashMap<i32, usize>,
@@ -844,9 +955,9 @@ struct PlayerIndex {
     fine_ranges: Vec<Option<ColumnRange>>,
     coarse_ranges: Vec<Option<ColumnRange>>,
     bounds: Vec<AtomicCell<BoundingBox>>,
-    fine_cells: FxHashMap<Column, Vec<usize>>,
+    fine_cells: FxHashMap<Column, PlayerCell>,
     fine_oversized: Vec<usize>,
-    coarse_cells: FxHashMap<Column, Vec<usize>>,
+    coarse_cells: FxHashMap<Column, PlayerCell>,
     coarse_oversized: Vec<usize>,
     watched_regions: FxHashMap<Column, Vec<usize>>,
     watched_region_of: Vec<Column>,
@@ -972,14 +1083,14 @@ impl PlayerIndex {
     }
 
     fn insert_into(
-        cells: &mut FxHashMap<Column, Vec<usize>>,
+        cells: &mut FxHashMap<Column, PlayerCell>,
         oversized: &mut Vec<usize>,
         slot: usize,
         range: Option<ColumnRange>,
     ) {
         if let Some(range) = range {
             for cell in range.columns() {
-                cells.entry(cell).or_default().push(slot);
+                cells.entry(cell).or_default().members.push(slot);
             }
         } else {
             oversized.push(slot);
@@ -987,7 +1098,7 @@ impl PlayerIndex {
     }
 
     fn remove_from(
-        cells: &mut FxHashMap<Column, Vec<usize>>,
+        cells: &mut FxHashMap<Column, PlayerCell>,
         oversized: &mut Vec<usize>,
         slot: usize,
         previous: Option<ColumnRange>,
@@ -995,8 +1106,10 @@ impl PlayerIndex {
         if let Some(previous) = previous {
             for cell in previous.columns() {
                 if let std::collections::hash_map::Entry::Occupied(mut entry) = cells.entry(cell) {
-                    entry.get_mut().retain(|member| *member != slot);
-                    if entry.get().is_empty() {
+                    let old = entry.get_mut();
+                    old.overlap = Mutex::default();
+                    old.members.retain(|member| *member != slot);
+                    if old.members.is_empty() {
                         entry.remove();
                     }
                 }
@@ -1024,7 +1137,7 @@ impl PlayerIndex {
         {
             positions.update(slot, players[slot].get_entity().pos.load());
         }
-        self.bounds[slot].store(*area);
+        self.set_bounds(slot, *area);
         let next_fine = Self::fine_range(area);
         let prev_fine = self.fine_ranges[slot];
         if prev_fine != next_fine {
@@ -1061,17 +1174,64 @@ impl PlayerIndex {
         }
     }
 
+    fn set_bounds(&self, slot: usize, area: BoundingBox) {
+        self.bounds[slot].store(area);
+        // Moving within a cell can still change which players overlap.
+        if self.bounds.len() >= MIN_PLAYERS_TO_SORT {
+            self.revision.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    fn intersecting_slots(&self, area: BoundingBox) -> PlayerSlots {
+        let revision = self.revision.load(Ordering::Acquire);
+        let cell = Self::fine_range(&area).and_then(|range| self.fine_cells.get(&range.min));
+        if self.bounds.len() >= MIN_PLAYERS_TO_SORT
+            && let Some(cell) = cell
+            && let Ok(cached) = cell.overlap.try_lock()
+            && let Some(previous) = cached.as_ref()
+            && previous.revision == revision
+            && previous.area.min == area.min
+            && previous.area.max == area.max
+        {
+            return PlayerSlots::Shared(previous.clone());
+        }
+
+        let mut slots = self.candidates(&area);
+        slots.retain(|&slot| self.intersects(slot, &area));
+        // Limit the cache to the cell's size. A single large box can cover the entire roster.
+        if slots.len() >= MIN_PLAYERS_TO_SORT
+            && let Some(cell) = cell
+            && slots.len() <= cell.members.len()
+            && self.revision.load(Ordering::Acquire) == revision
+            && let Ok(mut cached) = cell.overlap.try_lock()
+        {
+            let overlap = Arc::new(PlayerOverlap {
+                area,
+                revision,
+                slots: slots.into_boxed_slice(),
+                common_xz: AtomicCell::new(None),
+            });
+            *cached = Some(overlap.clone());
+            return PlayerSlots::Shared(overlap);
+        }
+        PlayerSlots::Local(slots)
+    }
+
     fn intersects(&self, slot: usize, area: &BoundingBox) -> bool {
         area.intersects(&self.bounds[slot].load())
     }
 
     fn collect_from_grid(
-        cells: &FxHashMap<Column, Vec<usize>>,
+        &self,
+        cells: &FxHashMap<Column, PlayerCell>,
         oversized: &[usize],
         range: ColumnRange,
     ) -> Vec<usize> {
+        const WORD_BITS: usize = u64::BITS as usize;
         if oversized.is_empty() && range.count() == 1 {
-            let mut slots = cells.get(&range.min).cloned().unwrap_or_default();
+            let mut slots = cells
+                .get(&range.min)
+                .map_or_else(Vec::new, |cell| cell.members.clone());
             if slots.len() > 1 {
                 slots.sort_unstable();
             }
@@ -1080,19 +1240,35 @@ impl PlayerIndex {
         let mut slots: Vec<usize> = oversized.to_vec();
         if range.count() <= cells.len() as u64 {
             for cell in range.columns() {
-                if let Some(members) = cells.get(&cell) {
-                    slots.extend(members.iter().copied());
+                if let Some(bucket) = cells.get(&cell) {
+                    slots.extend_from_slice(&bucket.members);
                 }
             }
         } else {
-            for (&cell, members) in cells {
+            for (&cell, bucket) in cells {
                 if range.contains(cell) {
-                    slots.extend(members.iter().copied());
+                    slots.extend_from_slice(&bucket.members);
                 }
             }
         }
-        slots.sort_unstable();
-        slots.dedup();
+        // A bit per slot removes duplicates and preserves roster order without sorting.
+        let words = self.bounds.len().div_ceil(WORD_BITS);
+        if slots.len() >= MIN_PLAYERS_TO_SORT.max(words) {
+            let mut seen = vec![0u64; words];
+            for &slot in &slots {
+                seen[slot / WORD_BITS] |= 1 << (slot % WORD_BITS);
+            }
+            slots.clear();
+            for (word, mut bits) in seen.into_iter().enumerate() {
+                while bits != 0 {
+                    slots.push(word * WORD_BITS + bits.trailing_zeros() as usize);
+                    bits &= bits - 1;
+                }
+            }
+        } else {
+            slots.sort_unstable();
+            slots.dedup();
+        }
         slots
     }
 
@@ -1101,13 +1277,13 @@ impl PlayerIndex {
             ColumnRange::of_xz(min_x, max_x, min_z, max_z, PLAYER_FINE_CELL_SIZE)
             && fine_range.count() <= SMALL_QUERY_CELL_LIMIT
         {
-            return Self::collect_from_grid(&self.fine_cells, &self.fine_oversized, fine_range);
+            return self.collect_from_grid(&self.fine_cells, &self.fine_oversized, fine_range);
         }
         let Some(range) = ColumnRange::of_xz(min_x, max_x, min_z, max_z, PLAYER_COARSE_CELL_SIZE)
         else {
             return (0..self.bounds.len()).collect();
         };
-        Self::collect_from_grid(&self.coarse_cells, &self.coarse_oversized, range)
+        self.collect_from_grid(&self.coarse_cells, &self.coarse_oversized, range)
     }
 
     fn candidates(&self, area: &BoundingBox) -> Vec<usize> {
@@ -1138,6 +1314,7 @@ pub struct EntityIndex {
     regions: Arc<RegionDirectory>,
     inner: RwLock<Index>,
     players: RwLock<PlayerIndex>,
+    moves: PlayerMoves,
     pending_uuids: Mutex<FxHashSet<Uuid>>,
 }
 
@@ -1147,6 +1324,7 @@ impl EntityIndex {
             regions,
             inner: RwLock::default(),
             players: RwLock::default(),
+            moves: PlayerMoves::default(),
             pending_uuids: Mutex::default(),
         }
     }
@@ -1456,16 +1634,30 @@ impl EntityIndex {
         registry: &'a Arc<PlayerRegistry>,
         area: BoundingBox,
     ) -> impl Iterator<Item = Arc<Player>> + use<'a> {
+        let slots = self.player_refs(registry, area).slots;
+        (0..slots.slice().len()).map(move |i| registry[slots.slice()[i]].clone())
+    }
+
+    pub(crate) fn begin_player_move(&self) -> impl Drop + '_ {
+        self.moves.started.fetch_add(1, Ordering::AcqRel);
+        PlayerMoveGuard(&self.moves)
+    }
+
+    pub(crate) fn player_refs<'a>(
+        &'a self,
+        registry: &'a Arc<PlayerRegistry>,
+        area: BoundingBox,
+    ) -> PlayerRefs<'a> {
         let slots = if registry.is_empty() {
-            Vec::new()
+            PlayerSlots::Local(Vec::new())
         } else {
-            self.with_players(registry, |index| {
-                let mut slots = index.candidates(&area);
-                slots.retain(|&slot| index.intersects(slot, &area));
-                slots
-            })
+            self.with_players(registry, |index| index.intersecting_slots(area))
         };
-        slots.into_iter().map(move |slot| registry[slot].clone())
+        PlayerRefs {
+            players: registry,
+            moves: &self.moves,
+            slots,
+        }
     }
 
     /// Calls `visit` for every player whose coarse XZ cell overlaps `[min_x..=max_x, min_z..=max_z]`.
@@ -1652,7 +1844,7 @@ impl EntityIndex {
                     && index.coarse_ranges[slot] == next_coarse
                     && index.update_position_in_cell(slot) =>
             {
-                index.bounds[slot].store(area);
+                index.set_bounds(slot, area);
                 bounds.store(area);
                 return;
             }
@@ -1682,6 +1874,75 @@ mod tests {
             .iter()
             .map(|entity| entity.get_entity().entity_id)
             .collect()
+    }
+
+    #[tokio::test]
+    async fn crowded_box_queries_keep_order_and_refresh_after_a_move_inside_one_cell()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::dimension::Dimension;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let mut players = Vec::new();
+        // These players span two cells and more than one mask word.
+        for i in 0usize..68 {
+            let (player, peer) =
+                test_support::java_sound_recipient(&server, &world, &format!("Overlap{i}"))?;
+            let x = if i <= 64 && i.is_multiple_of(2) {
+                1.0
+            } else {
+                9.0
+            };
+            player.get_entity().set_pos(Vector3::new(x, 65.0, 4.0));
+            players.push((player, peer));
+        }
+        let roster = world.players.load_full();
+        let area = players[0].0.get_entity().bounding_box.load();
+        let ids =
+            |matches: Vec<Arc<Player>>| matches.iter().map(|p| p.entity_id()).collect::<Vec<_>>();
+        let expected: Vec<_> = players[..=64]
+            .iter()
+            .step_by(2)
+            .map(|(p, _)| p.entity_id())
+            .collect();
+        let initial = world.entity_index.player_refs(&roster, area);
+        let other_area = players[1].0.get_entity().bounding_box.load();
+        let others = world.entity_index.player_refs(&roster, other_area);
+        assert_eq!(others.iter().len(), 35);
+        let repeated = world.entity_index.player_refs(&roster, area);
+        assert!(std::ptr::eq(initial.slots.slice(), repeated.slots.slice()));
+        assert_eq!(ids(world.get_players_at_box(&area)), expected);
+        let start = players[0].0.position();
+        assert!(initial.share_horizontal_position(start, Some(0)));
+        assert!(repeated.share_horizontal_position(start, Some(0)));
+        let direct = &players[2].0.get_entity().pos;
+        direct.store(start + Vector3::new(0.25, 0.0, 0.0));
+        assert!(!repeated.share_horizontal_position(start, None));
+        direct.store(start);
+        players[2]
+            .0
+            .get_entity()
+            .set_pos(start + Vector3::new(0.125, 0.0, 0.0));
+        assert!(!repeated.share_horizontal_position(start, Some(0)));
+        assert_eq!(ids(world.get_players_at_box(&area)), expected);
+        players[0]
+            .0
+            .get_entity()
+            .set_pos(Vector3::new(2.0, 65.0, 4.0));
+        assert_eq!(ids(world.get_players_at_box(&area)), expected[1..]);
+        let reversed = Arc::new(roster.iter().rev().cloned().collect());
+        assert!(
+            world
+                .entity_index
+                .query_players(&reversed, area)
+                .map(|p| p.entity_id())
+                .eq(expected[1..].iter().rev().copied())
+        );
+        assert!(initial.iter().map(|p| p.entity_id()).eq(expected));
+        server.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]
@@ -1723,6 +1984,54 @@ mod tests {
         second.get_entity().set_pos(Vector3::new(0.0, 64.0, -4.5));
         first.gamemode.store(GameMode::Spectator);
         assert_eq!(world.nearest_player_distance_sq(center), Some(0.25));
+
+        for (player, _) in &players {
+            player.get_entity().set_pos(center);
+        }
+        players[2]
+            .0
+            .get_entity()
+            .set_pos(center + Vector3::new(1.0, 0.0, 0.0));
+        let matches = world.get_players_at_box(&first.get_entity().bounding_box.load());
+        let expected = players[..2]
+            .iter()
+            .chain(&players[3..])
+            .map(|(p, _)| p.entity_id());
+        assert!(matches.iter().map(|p| p.entity_id()).eq(expected));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn player_pushes_see_direct_position_writes_after_plugin_unload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::dimension::Dimension;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let mut players = Vec::new();
+        for i in 0..MIN_PLAYERS_TO_SORT {
+            players.push(test_support::java_sound_recipient(
+                &server,
+                &world,
+                &format!("Overlap{i}"),
+            )?);
+        }
+        let pusher = &players[0].0;
+        pusher.abilities.lock().unwrap().invulnerable = true;
+        pusher.push_entities();
+
+        server.plugin_manager.load_test_plugin(&server).await?;
+        let target = players[1].0.get_entity();
+        target
+            .pos
+            .store(pusher.position() + Vector3::new(0.25, 0.0, 0.0));
+        server.plugin_manager.unload_plugin("regional").await?;
+        assert!(!server.plugin_manager.has_loaded_plugins());
+        pusher.push_entities();
+        assert!(target.push_impulse.load().x > 0.0);
         server.shutdown().await;
         Ok(())
     }

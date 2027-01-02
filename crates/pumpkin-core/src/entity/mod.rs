@@ -317,41 +317,53 @@ pub const fn entity_type_to_bedrock_identifier(entity_type: &EntityType) -> &'st
 
 /// The default [`EntityBase::push`], for overrides that extend it.
 pub(crate) fn push_entity<T: EntityBase + ?Sized>(this: &T, entity: &dyn EntityBase) {
-    if this.get_mob().is_some_and(|mob| !mob.mob_can_push()) {
-        return;
-    }
-    // Vanilla `LivingEntity.push`: sleeping entities neither push nor get pushed here.
-    if this.get_living_entity().is_some() && this.get_entity().pose.load() == EntityPose::Sleeping {
-        return;
-    }
-
-    let self_entity = this.get_entity();
-    let other_entity = entity.get_entity();
-
-    if self_entity.no_physics.load(Ordering::Relaxed)
-        || other_entity.no_physics.load(Ordering::Relaxed)
+    if !participates_in_push(this)
+        || entity.get_entity().no_physics.load(Ordering::Relaxed)
+        || this.is_passenger_of_same_vehicle(entity)
     {
         return;
     }
 
-    if this.is_passenger_of_same_vehicle(entity) {
-        return;
+    if let Some(push) = velocity_transfer::entity_push_at(
+        this.get_entity().pos.load(),
+        entity.get_entity().pos.load(),
+    ) {
+        apply_pair_impulse(
+            this,
+            entity,
+            push,
+            || !this.get_entity().has_passengers() && this.is_pushable(),
+            || !entity.get_entity().has_passengers() && entity.is_pushable(),
+        );
     }
+}
 
-    let Some(push) = velocity_transfer::entity_push(
-        &velocity_transfer::Motion::of(self_entity),
-        &velocity_transfer::Motion::of(other_entity),
-    ) else {
-        return;
-    };
+fn participates_in_push<T: EntityBase + ?Sized>(this: &T) -> bool {
+    if this.get_mob().is_some_and(|mob| !mob.mob_can_push()) {
+        return false;
+    }
+    let entity = this.get_entity();
+    if this.get_living_entity().is_some() && entity.pose.load() == EntityPose::Sleeping {
+        return false;
+    }
+    !entity.no_physics.load(Ordering::Relaxed)
+}
 
-    if !self_entity.has_passengers() && this.is_pushable() {
+fn apply_pair_impulse<T: EntityBase + ?Sized>(
+    this: &T,
+    entity: &dyn EntityBase,
+    push: Vector3<f64>,
+    can_push_this: impl FnOnce() -> bool,
+    can_push_other: impl FnOnce() -> bool,
+) {
+    if can_push_this() {
         this.push_by(push * -1.0);
     }
 
     // A Java client runs only the other side's `pushEntities` on its player, so
     // the pusher's own half stays off the Bedrock impulse.
-    if !other_entity.has_passengers() && entity.is_pushable() && entity.apply_push_impulse(push) {
+    let other_entity = entity.get_entity();
+    if can_push_other() && entity.apply_push_impulse(push) {
         other_entity.velocity_dirty.store(true, Ordering::SeqCst);
     }
 }
@@ -2461,6 +2473,10 @@ impl Entity {
         let biome = world.level.get_biome(&block_pos);
         self.current_biome.store(Arc::new(biome));
         self.last_biome_update_pos.store(block_pos);
+        let source = self.bounding_box.is_player.then(|| self.world.load());
+        let _moving = source
+            .as_ref()
+            .map(|world| world.entity_index.begin_player_move());
         self.bounding_box.set_index(&world.entity_index);
         let previous = self.world.swap(world);
         let current = self.world.load();
@@ -2470,7 +2486,11 @@ impl Entity {
         self.update_region_membership(&current, None);
     }
 
-    fn update_region_membership(&self, world: &World, new_bounds: Option<BoundingBox>) {
+    fn update_region_membership(
+        &self,
+        world: &World,
+        movement: Option<(Vector2<i32>, BoundingBox)>,
+    ) {
         // Bounds stores take a read lock from the transfer check through
         // publication. A move must see the complete update or precede it.
         let index = self
@@ -2482,14 +2502,13 @@ impl Entity {
             world
                 .regions()
                 .move_member_with_bounds(self.region_member(), || {
-                    (
-                        self.chunk_pos.load(),
-                        Some(new_bounds.unwrap_or_else(|| self.bounding_box.load())),
-                    )
+                    let (chunk, bounds) = movement
+                        .unwrap_or_else(|| (self.chunk_pos.load(), self.bounding_box.load()));
+                    (chunk, Some(bounds))
                 });
-            // A query at the destination must be able to find the source region
-            // as soon as the spatial index exposes the new bounds.
-            if let Some(bounds) = new_bounds {
+            // Record the source region before queries can see the destination bounds.
+            if let Some((chunk, bounds)) = movement {
+                self.chunk_pos.store(chunk);
                 self.bounding_box.store_in(&world.entity_index, bounds);
             }
         }
@@ -2901,9 +2920,7 @@ impl Entity {
         (position, bounds)
     }
 
-    /// Updates the entity's position, block position, and chunk position.
-    ///
-    /// This function calculates the new position, block position, and chunk position based on the provided coordinates. If any of these values change, the corresponding fields are updated.
+    /// Updates the entity's position, bounds and region membership.
     pub fn set_pos(&self, new_position: Vector3<f64>) {
         let new_position = self.behavior.as_ref().map_or(new_position, |behavior| {
             behavior.position(self, new_position)
@@ -2911,7 +2928,19 @@ impl Entity {
         let old_block_pos = self.block_pos.load();
         let pos = self.pos.load();
         if pos != new_position {
-            self.pos.store(new_position);
+            if self.bounding_box.is_player {
+                // Keep the same index until the new position is visible.
+                let owner = self
+                    .bounding_box
+                    .index
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let index = owner.upgrade();
+                let _moving = index.as_ref().map(|index| index.begin_player_move());
+                self.pos.store(new_position);
+            } else {
+                self.pos.store(new_position);
+            }
             if let Some((end, nodes)) = self.active_path_end.load() {
                 let reach = World::navigation_path_reach(end, new_position, nodes);
                 self.world.load().record_navigation_path_reach(reach);
@@ -2933,8 +2962,7 @@ impl Entity {
                 if chunk == self.chunk_pos.load() {
                     self.bounding_box.store(bounds);
                 } else {
-                    self.chunk_pos.store(chunk);
-                    self.update_region_membership(&world, Some(bounds));
+                    self.update_region_membership(&world, Some((chunk, bounds)));
                 }
             }
             if let Some(behavior) = &self.behavior {
@@ -2985,6 +3013,13 @@ impl Entity {
 
     #[must_use]
     pub fn root_vehicle_id(&self) -> i32 {
+        if self.part_of.is_none() && !self.riding.load(Ordering::Acquire) {
+            return self.entity_id;
+        }
+        self.find_root_vehicle_id()
+    }
+
+    fn find_root_vehicle_id(&self) -> i32 {
         if let Some(parent) = self.parent_entity() {
             return parent.root_vehicle_id();
         }
@@ -8143,6 +8178,47 @@ mod tests {
         assert_eq!(pos.load(), Vector2::new(i32::MIN, i32::MAX));
         pos.store(Vector2::new(-1, 0));
         assert_eq!(pos.load(), Vector2::new(-1, 0));
+    }
+
+    #[tokio::test]
+    async fn a_move_records_its_source_before_publishing_the_destination_chunk()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support::world, passive::cow::CowEntity};
+        use std::time::{Duration, Instant};
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        assert!(world.add_entity_silent(cow.clone()));
+        let entity = cow.get_entity();
+        let before = entity.chunk_pos.load();
+        let mut observed = None;
+        std::thread::scope(|scope| {
+            // Block the move after it locks the bounds and before it updates region membership.
+            world
+                .regions()
+                .move_member_with_bounds(entity.region_member(), || {
+                    scope.spawn(|| entity.set_pos(Vector3::new(2048.5, 64.0, 0.5)));
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while entity.bounding_box.index.try_read().is_ok() {
+                        assert!(
+                            Instant::now() < deadline,
+                            "Move did not reach the directory"
+                        );
+                        std::thread::yield_now();
+                    }
+                    observed = Some(entity.chunk_pos.load());
+                    (before, Some(entity.bounding_box.load()))
+                });
+        });
+        assert_eq!(observed, Some(before));
+        assert_eq!(entity.chunk_pos.load(), Vector2::new(128, 0));
+        world.shutdown().await?;
+        Ok(())
     }
 
     #[tokio::test]

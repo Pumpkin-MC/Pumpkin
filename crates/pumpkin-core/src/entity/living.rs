@@ -34,9 +34,11 @@ use crate::entity::breath::DROWNING_INTERVAL;
 use crate::entity::combat::{CombatRules, CombatTracker, FallLocation, knockback_after_resistance};
 use crate::entity::mob::neutral::find_by_uuid;
 use crate::entity::mob::{Mob, equipment::DEFAULT_EQUIPMENT_DROP_CHANCE};
+use crate::entity::player::Player;
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
 use crate::server::Server;
 use crate::world::loot::LootContextParameters;
+use crate::world::scoreboard::{CollisionRule, Team};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::AttributeModifierSlot;
 use pumpkin_data::attributes::Attributes;
@@ -238,13 +240,30 @@ impl EffectParticle {
     }
 }
 
-pub(crate) fn is_allowed_by_team_rules(
-    own_team: Option<&crate::world::scoreboard::Team>,
-    their_team: Option<&crate::world::scoreboard::Team>,
-) -> bool {
-    use crate::world::scoreboard::CollisionRule;
+pub(crate) fn is_allowed_by_team_rules(own_team: Option<&Team>, their_team: Option<&Team>) -> bool {
+    allows_push(
+        own_team.map(|team| (team.name.as_str(), team.collision_rule)),
+        their_team,
+    )
+}
 
-    let own_rule = own_team.map_or(CollisionRule::Always, |team| team.collision_rule);
+fn push_team(entity: &dyn EntityBase) -> Option<(String, CollisionRule)> {
+    entity.get_player().map_or_else(
+        || {
+            entity
+                .get_team()
+                .map(|team| (team.name, team.collision_rule))
+        },
+        |player| player.with_team(|team| (team.name.clone(), team.collision_rule)),
+    )
+}
+
+fn allows_push(own_team: Option<(&str, CollisionRule)>, their_team: Option<&Team>) -> bool {
+    if own_team.is_none() && their_team.is_none() {
+        return true;
+    }
+
+    let own_rule = own_team.map_or(CollisionRule::Always, |(_, rule)| rule);
     let their_rule = their_team.map_or(CollisionRule::Always, |team| team.collision_rule);
 
     if own_rule == CollisionRule::Never || their_rule == CollisionRule::Never {
@@ -253,7 +272,7 @@ pub(crate) fn is_allowed_by_team_rules(
 
     let same_team = own_team
         .zip(their_team)
-        .is_some_and(|(own, their)| own.name == their.name);
+        .is_some_and(|((name, _), their)| name == their.name);
 
     if (own_rule == CollisionRule::PushOwnTeam || their_rule == CollisionRule::PushOwnTeam)
         && same_team
@@ -263,6 +282,118 @@ pub(crate) fn is_allowed_by_team_rules(
 
     (own_rule != CollisionRule::PushOtherTeams && their_rule != CollisionRule::PushOtherTeams)
         || same_team
+}
+
+struct PlayerPushChecks<'a> {
+    world: &'a crate::world::World,
+    team: Option<(&'a str, CollisionRule)>,
+    // Two players can stand on opposite sides of a block boundary.
+    blocks: std::cell::Cell<[Option<(BlockPos, bool, bool)>; 2]>,
+}
+
+impl PlayerPushChecks<'_> {
+    fn pushable(&self, player: &Player) -> bool {
+        player.pushable_at(|| {
+            let entity = player.get_entity();
+            let pos = entity.block_pos.load();
+            let gliding = entity.fall_flying.load(Relaxed);
+            let current = entity.world.load();
+            if !std::ptr::eq(current.as_ref(), self.world) {
+                return LivingEntity::climbable_at(&current, pos, gliding);
+            }
+            let [first, second] = self.blocks.get();
+            if let Some((at, flying, result)) = first
+                && pos == at
+                && gliding == flying
+            {
+                return result;
+            }
+            if let Some((at, flying, result)) = second
+                && pos == at
+                && gliding == flying
+            {
+                self.blocks.set([second, first]);
+                return result;
+            }
+            let result = LivingEntity::climbable_at(self.world, pos, gliding);
+            self.blocks.set([Some((pos, gliding, result)), first]);
+            result
+        })
+    }
+
+    fn eligible(&self, player: &Player) -> bool {
+        self.pushable(player)
+            && player
+                .with_team(|team| allows_push(self.team, Some(team)))
+                .unwrap_or_else(|| allows_push(self.team, None))
+    }
+
+    fn push_crowd<'a>(
+        &self,
+        pusher: &Player,
+        players: impl ExactSizeIterator<Item = &'a Arc<Player>>,
+        only_cramming: bool,
+        limit: i64,
+        roll: impl FnOnce() -> bool,
+    ) -> (Vec<Arc<dyn EntityBase>>, Option<i64>) {
+        let count = players.len();
+        let mut contacts = players.filter(|p| p.entity_id() != pusher.entity_id());
+        let mut selected: Vec<&Arc<Player>> = Vec::new();
+        if limit > 0 && limit <= count as i64 {
+            selected.reserve((limit as usize).min(32));
+            selected.extend(
+                contacts
+                    .by_ref()
+                    .filter(|p| self.eligible(p))
+                    .take(limit as usize),
+            );
+            if selected.len() == limit as usize
+                && roll()
+                && !pusher.blocks_damage(DamageType::CRAMMING)
+            {
+                // Keep every target because the damage callback can move players before the push.
+                let targets = selected
+                    .into_iter()
+                    .chain(contacts.filter(|p| self.eligible(p)))
+                    .map(|p| p.clone() as Arc<dyn EntityBase>)
+                    .collect();
+                return (targets, Some(limit));
+            }
+        }
+        let source = pusher.get_entity();
+        if only_cramming || source.no_physics.load(Relaxed) {
+            return (Vec::new(), None);
+        }
+        let position = source.pos.load();
+        let root = source.root_vehicle_id();
+        let recoil = std::cell::LazyCell::new(|| !source.has_passengers() && self.pushable(pusher));
+        let push = |target: &Player, selected: bool| {
+            let Some(impulse) =
+                super::velocity_transfer::entity_push_at(target.position(), position)
+            else {
+                return;
+            };
+            if super::participates_in_push(target)
+                && target.root_vehicle_id() != root
+                && (selected || self.eligible(target))
+            {
+                super::apply_pair_impulse(
+                    target,
+                    pusher,
+                    impulse,
+                    || !target.get_entity().has_passengers(),
+                    || *recoil,
+                );
+            }
+        };
+        for target in selected {
+            push(target, true);
+        }
+        for target in contacts {
+            push(target, false);
+        }
+        (Vec::new(), None)
+    }
 }
 
 /// Who an instant effect came from: the potion or cloud, and who threw or placed it.
@@ -2562,49 +2693,109 @@ impl LivingEntity {
         }
     }
 
+    // Defer pushes that depend on where players land after a damage callback.
+    fn push_or_defer(
+        &self,
+        dyn_self: &dyn EntityBase,
+        world: &crate::world::World,
+        cramming_limit: impl FnOnce() -> i64,
+        roll: impl FnOnce() -> bool,
+    ) -> (Vec<Arc<dyn EntityBase>>, Option<i64>) {
+        let area = self.entity.bounding_box.load();
+        let others = world.get_entities_at_box(&area);
+        let registry = world.players.load();
+        let players = world.entity_index.player_refs(&registry, area);
+        #[cfg(debug_assertions)]
+        for player in players.iter() {
+            crate::world::entity_islands::check_reached(player.entity_id());
+        }
+        let count = players.iter().len();
+        if others
+            .iter()
+            .all(|e| e.get_entity().entity_id == self.entity.entity_id)
+            && players
+                .iter()
+                .all(|p| p.entity_id() == self.entity.entity_id)
+        {
+            return (Vec::new(), None);
+        }
+        let own = push_team(dyn_self);
+        let own = own.as_ref().map(|(name, rule)| (name.as_str(), *rule));
+        if matches!(own, Some((_, CollisionRule::Never))) {
+            return (Vec::new(), None);
+        }
+        let checks = PlayerPushChecks {
+            world,
+            team: own,
+            blocks: std::cell::Cell::default(),
+        };
+        if others.is_empty()
+            && count >= 8
+            && let Some(pusher) = dyn_self.cast_any().downcast_ref::<Player>()
+        {
+            // Native plugins can change positions without invalidating the cache.
+            let generation = world
+                .server
+                .upgrade()
+                .and_then(|server| server.plugin_manager.plugin_free_generation());
+            let only_cramming =
+                players.share_horizontal_position(self.entity.pos.load(), generation);
+            if generation.is_some() || only_cramming {
+                return checks.push_crowd(
+                    pusher,
+                    players.iter(),
+                    only_cramming,
+                    cramming_limit(),
+                    roll,
+                );
+            }
+        }
+        let pushable: Vec<_> = others
+            .into_iter()
+            .filter(|entity| {
+                entity.get_entity().entity_id != self.entity.entity_id
+                    && !entity.is_spectator()
+                    && entity.is_pushable()
+                    && allows_push(own, entity.get_team().as_ref())
+            })
+            .chain(
+                players
+                    .iter()
+                    .filter(|player| {
+                        player.entity_id() != self.entity.entity_id && checks.eligible(player)
+                    })
+                    .map(|player| player.clone() as Arc<dyn EntityBase>),
+            )
+            .collect();
+        if pushable.is_empty() {
+            return (pushable, None);
+        }
+        let limit = cramming_limit();
+        let cram = limit > 0 && pushable.len() as i64 >= limit && roll();
+        (pushable, cram.then_some(limit))
+    }
+
     pub(crate) fn push_entities(&self, dyn_self: &dyn EntityBase) {
         if dyn_self.get_mob().is_some_and(|mob| !mob.pushes_entities()) {
             return;
         }
 
         let world = self.entity.world.load();
-        let entity_bb = self.entity.bounding_box.load();
-        let mut own_team: Option<Option<crate::world::scoreboard::Team>> = None;
-
-        let pushable: Vec<Arc<dyn EntityBase>> = world
-            .get_all_at_box(&entity_bb)
-            .into_iter()
-            .filter(|entity| {
-                let entity_ref = entity.get_entity();
-                if entity_ref.entity_id == self.entity.entity_id
-                    || entity.is_spectator()
-                    || !entity.is_pushable()
-                {
-                    return false;
-                }
-                let own = own_team.get_or_insert_with(|| dyn_self.get_team());
-                is_allowed_by_team_rules(own.as_ref(), entity.get_team().as_ref())
-            })
-            .collect();
-
-        if pushable.is_empty() {
-            return;
-        }
-
-        // Entity cramming check
-        let max_cramming = match world.get_game_rule(&GameRule::MaxEntityCramming) {
-            GameRuleValue::Int(value) => value,
-            GameRuleValue::Bool(_) => 0,
-        };
-        if max_cramming > 0
-            && pushable.len() as i64 > max_cramming - 1
-            && rand::random::<u32>().is_multiple_of(4)
-        {
+        let (pushable, cramming) = self.push_or_defer(
+            dyn_self,
+            &world,
+            || match world.get_game_rule(&GameRule::MaxEntityCramming) {
+                GameRuleValue::Int(value) => value,
+                GameRuleValue::Bool(_) => 0,
+            },
+            || rand::random::<u32>().is_multiple_of(4),
+        );
+        if let Some(max_cramming) = cramming {
             let count = pushable
                 .iter()
                 .filter(|entity| !entity.is_passenger())
                 .count();
-            if count as i64 > max_cramming - 1 {
+            if count as i64 >= max_cramming {
                 dyn_self.damage(dyn_self, 6.0, DamageType::CRAMMING);
             }
         }
@@ -2939,11 +3130,13 @@ impl LivingEntity {
     pub fn on_climbable(&self) -> bool {
         let pos = self.entity.block_pos.load();
         let world = self.entity.world.load();
+        Self::climbable_at(&world, pos, self.entity.fall_flying.load(Relaxed))
+    }
+
+    fn climbable_at(world: &crate::world::World, pos: BlockPos, gliding: bool) -> bool {
         let (block, state_id) = world.get_block_and_state_id(&pos);
 
-        if self.entity.fall_flying.load(Relaxed)
-            && block.has_tag(&tag::Block::MINECRAFT_CAN_GLIDE_THROUGH)
-        {
+        if gliding && block.has_tag(&tag::Block::MINECRAFT_CAN_GLIDE_THROUGH) {
             return false;
         }
 
@@ -6325,6 +6518,365 @@ pub fn source_weapon_item(source: Option<&dyn EntityBase>) -> Option<ItemStack> 
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn player_pushes_follow_shared_and_private_team_changes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use crate::world::scoreboard::{NameTagVisibility, ScoreboardBuilder};
+        use pumpkin_data::dimension::Dimension;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (left, _left_peer) = test_support::java_sound_recipient(&server, &world, "Left")?;
+        let (right, _right_peer) = test_support::java_sound_recipient(&server, &world, "Right")?;
+        left.get_entity().set_pos(Vector3::new(0.5, 64.0, 0.5));
+        right.get_entity().set_pos(Vector3::new(0.75, 64.0, 0.5));
+        let team = |name: &str, collision_rule| Team {
+            name: name.into(),
+            display_name: TextComponent::empty(),
+            options: 0,
+            nametag_visibility: NameTagVisibility::Always,
+            collision_rule,
+            death_message_visibility: NameTagVisibility::Always,
+            color: None,
+            player_prefix: TextComponent::empty(),
+            player_suffix: TextComponent::empty(),
+            players: vec!["Left".into(), "Right".into()],
+        };
+        let pushed = || {
+            let before = right.get_entity().velocity.load().x;
+            left.push_entities();
+            right.get_entity().velocity.load().x > before
+        };
+        world
+            .scoreboard
+            .lock()
+            .unwrap()
+            .add_team(&world, team("Red", CollisionRule::PushOwnTeam));
+        assert!(!pushed());
+        let java = right.as_java().ok_or("Missing Java player")?;
+        java.set_scoreboard(Some(
+            ScoreboardBuilder::new()
+                .team(team("Blue", CollisionRule::Always))
+                .build(),
+        ));
+        assert!(pushed());
+        right.gamemode.store(GameMode::Spectator);
+        assert!(!pushed());
+        right.gamemode.store(GameMode::Survival);
+        java.reset_scoreboard();
+        assert!(!pushed());
+        world
+            .scoreboard
+            .lock()
+            .unwrap()
+            .update_team(&world, team("Red", CollisionRule::PushOtherTeams));
+        assert!(pushed());
+        world
+            .scoreboard
+            .lock()
+            .unwrap()
+            .update_team(&world, team("Red", CollisionRule::Never));
+        assert!(!pushed());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shared_climb_checks_respect_flight_and_block_changes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_world::world::BlockFlags;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.level.loaded_chunks.insert(
+            pumpkin_util::math::vector2::Vector2::new(0, 0),
+            pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+        );
+        let mut players = Vec::new();
+        for i in 0..5 {
+            let (player, peer) =
+                test_support::java_sound_recipient(&server, &world, &format!("Climber{i}"))?;
+            player
+                .get_entity()
+                .set_pos(Vector3::new(0.5, if i == 4 { 65.0 } else { 64.0 }, 0.5));
+            players.push((player, peer));
+        }
+        let pusher = players[0].0.as_ref();
+        let select = || {
+            let (targets, _) = pusher
+                .living_entity
+                .push_or_defer(pusher, &world, || 0, || false);
+            targets
+                .iter()
+                .map(|e| e.get_entity().entity_id)
+                .collect::<Vec<_>>()
+        };
+        let flags = BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE;
+        let pos = BlockPos::new(0, 64, 0);
+        world.set_block_state(&pos, pumpkin_data::Block::LADDER.default_state.id, flags);
+        players[2]
+            .0
+            .abilities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .flying = true;
+        assert_eq!(
+            select(),
+            [players[2].0.entity_id(), players[4].0.entity_id()]
+        );
+        world.set_block_state(&pos, pumpkin_data::Block::AIR.default_state.id, flags);
+        assert_eq!(
+            select(),
+            players[1..]
+                .iter()
+                .map(|(p, _)| p.entity_id())
+                .collect::<Vec<_>>()
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn overlapping_players_roll_once_and_keep_all_targets_for_damage()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support, passive::cow::CowEntity};
+        use pumpkin_data::dimension::Dimension;
+        use std::cell::Cell;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let mut players = Vec::new();
+        for i in 0..8 {
+            players.push(test_support::java_sound_recipient(
+                &server,
+                &world,
+                &format!("Pusher{i}"),
+            )?);
+        }
+        let pusher = players[0].0.as_ref();
+        players[1].0.gamemode.store(GameMode::Spectator);
+        let mut contacts: Vec<_> = players
+            .iter()
+            .map(|(player, _)| player.clone() as Arc<dyn EntityBase>)
+            .collect();
+        let rolls = Cell::new(0);
+        let select = |limit, pass| {
+            pusher.living_entity.push_or_defer(
+                pusher,
+                &world,
+                || limit,
+                || {
+                    rolls.set(rolls.get() + 1);
+                    pass
+                },
+            )
+        };
+        for limit in [0, 7] {
+            let (targets, cramming) = select(limit, true);
+            assert!(targets.is_empty());
+            assert_eq!(cramming, None);
+        }
+        assert_eq!(rolls.get(), 0);
+        let (targets, cramming) = select(6, false);
+        assert!(targets.is_empty());
+        assert_eq!(cramming, None);
+        assert_eq!(rolls.get(), 1);
+        let (targets, cramming) = select(2, true);
+        assert_eq!(cramming, Some(2));
+        assert_eq!(rolls.get(), 2);
+        let ids = |entities: &[Arc<dyn EntityBase>]| {
+            entities
+                .iter()
+                .map(|e| e.get_entity().entity_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&targets), ids(&contacts[2..]));
+
+        pusher
+            .abilities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .invulnerable = true;
+        let (targets, cramming) = select(2, true);
+        assert_eq!(rolls.get(), 3);
+        assert!(targets.is_empty() && cramming.is_none());
+        let origin = pusher.position();
+        contacts[7]
+            .get_entity()
+            .set_pos(origin + Vector3::new(0.1, 0.0, 0.0));
+        let (targets, _) = select(2, false);
+        assert!(targets.is_empty());
+        assert!(contacts[7].get_entity().velocity.load().x > 0.0);
+        pusher
+            .abilities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .invulnerable = false;
+        contacts[7].get_entity().set_pos(origin);
+        let cow = CowEntity::new(Entity::new(world.clone(), origin, &EntityType::COW));
+        world.entities.store(Arc::new(vec![cow.clone()]));
+        contacts.insert(2, cow);
+        let (targets, _) = select(2, false);
+        assert_eq!(ids(&targets), ids(&contacts[2..]));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn player_mount_skips_its_rider_and_pushes_others_without_recoil()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::dimension::Dimension;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let mut players = Vec::new();
+        for i in 0..8 {
+            players.push(test_support::java_sound_recipient(
+                &server,
+                &world,
+                &format!("Rider{i}"),
+            )?);
+        }
+        let mount = &players[0].0;
+        let rider = &players[1].0;
+        let other = &players[2].0;
+        assert!(
+            mount
+                .get_entity()
+                .add_passenger_forced(mount.clone(), rider.clone())
+        );
+        let origin = Vector3::new(0.5, 64.0, 0.5);
+        mount.get_entity().set_pos(origin);
+        for (player, _) in &players[1..] {
+            player
+                .get_entity()
+                .set_pos(origin + Vector3::new(0.25, 0.0, 0.0));
+        }
+        mount.push_entities();
+        assert_eq!(mount.get_entity().velocity.load(), Vector3::default());
+        assert_eq!(rider.get_entity().velocity.load(), Vector3::default());
+        let push = other.get_entity().push_impulse.load();
+        assert!(push.x > 0.0);
+
+        other.push_entities();
+        assert_eq!(mount.get_entity().velocity.load(), Vector3::default());
+        assert_eq!(other.get_entity().velocity.load(), push + push);
+        assert_eq!(other.get_entity().push_impulse.load(), push);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mixed_crowd_preserves_pair_order_and_the_receivers_push_impulse()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::dimension::Dimension;
+        use std::cell::Cell;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let mut players = Vec::new();
+        for (i, x) in [0.9, 0.9, 0.905, 1.25, 0.75, 1.1, 0.6, 1.125, 0.65]
+            .into_iter()
+            .enumerate()
+        {
+            let (player, peer) =
+                test_support::java_sound_recipient(&server, &world, &format!("Push{i}"))?;
+            player.get_entity().set_pos(Vector3::new(x, 64.0, 0.5));
+            players.push((player, peer));
+        }
+        let pusher = players[0].0.as_ref();
+        players[4].0.gamemode.store(GameMode::Spectator);
+        players[5].0.get_entity().no_physics.store(true, Relaxed);
+        players[6].0.get_entity().pose.store(EntityPose::Sleeping);
+        let reset = || {
+            for (player, _) in &players {
+                let entity = player.get_entity();
+                entity.velocity.store(Vector3::new(0.25, 0.125, 0.0));
+                entity.push_impulse.store(Vector3::default());
+                entity.velocity_dirty.store(false, SeqCst);
+            }
+        };
+        let state = || {
+            players
+                .iter()
+                .map(|(player, _)| {
+                    let entity = player.get_entity();
+                    (
+                        entity.velocity.load(),
+                        entity.push_impulse.load(),
+                        entity.velocity_dirty.load(SeqCst),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        reset();
+        for index in [3, 7, 8] {
+            players[index].0.push(pusher);
+        }
+        let expected = state();
+        assert_eq!(expected[0].1, Vector3::default());
+        assert!(expected[3].1.x > 0.0 && expected[8].1.x < 0.0);
+        for (limit, pass, invulnerable) in [
+            (0, true, false),
+            (8, true, false),
+            (20, true, false),
+            (2, false, false),
+            (3, false, false),
+            (7, false, false),
+            (2, true, true),
+        ] {
+            reset();
+            pusher.abilities.lock().unwrap().invulnerable = invulnerable;
+            let rolls = Cell::new(0);
+            let (pending, damage) = pusher.living_entity.push_or_defer(
+                pusher,
+                &world,
+                || limit,
+                || {
+                    rolls.set(rolls.get() + 1);
+                    pass
+                },
+            );
+            assert_eq!(rolls.get(), i32::from(matches!(limit, 2 | 3 | 7)));
+            assert!(pending.is_empty() && damage.is_none());
+            assert_eq!(state(), expected);
+        }
+        reset();
+        pusher.abilities.lock().unwrap().invulnerable = false;
+        let (pending, damage) = pusher
+            .living_entity
+            .push_or_defer(pusher, &world, || 2, || true);
+        assert_eq!(damage, Some(2));
+        assert!(state().iter().all(|(_, _, dirty)| !dirty));
+        assert_eq!(
+            pending
+                .iter()
+                .map(|p| p.get_entity().entity_id)
+                .collect::<Vec<_>>(),
+            [1, 2, 3, 5, 6, 7, 8].map(|index| players[index].0.entity_id())
+        );
+        players[1]
+            .0
+            .get_entity()
+            .set_pos(Vector3::new(1.1, 64.0, 0.5));
+        for target in pending {
+            target.push(pusher);
+        }
+        assert!(players[1].0.get_entity().push_impulse.load().x > 0.0);
+        server.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn mounted_shulker_scale_relocates_until_rider_position_is_restored()
     -> Result<(), Box<dyn std::error::Error>> {

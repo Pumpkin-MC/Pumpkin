@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::plugin::api::events::enchantment::{EnchantItemEvent, PrepareItemEnchantEvent};
-use crate::world::scoreboard::{BedrockScoreboard, Scoreboard, criteria::ObjectiveCriterion};
+use crate::world::scoreboard::{BedrockScoreboard, Scoreboard, Team, criteria::ObjectiveCriterion};
 use advancement::PlayerAdvancement;
 use arc_swap::ArcSwap;
 use crossbeam::atomic::AtomicCell;
@@ -2983,6 +2983,14 @@ impl Player {
         if sprinting { 0.025_999_999 } else { 0.02 }
     }
 
+    pub(super) fn pushable_at(&self, climbable: impl FnOnce() -> bool) -> bool {
+        !self.client.spawn_pending()
+            && !self.is_spectator()
+            && self
+                .living_entity
+                .can_be_pushed(!self.is_flying() && climbable())
+    }
+
     pub fn is_flying(&self) -> bool {
         self.abilities.try_lock().is_ok_and(|a| a.flying)
     }
@@ -5522,34 +5530,32 @@ impl Player {
         }
     }
 
-    pub fn get_team(&self) -> Option<crate::world::scoreboard::Team> {
-        let guard = self
-            .custom_scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(CustomScoreboard::Java(sb)) = guard.as_ref()
-            && !sb.get_teams().is_empty()
-            && let Some(team) = sb.get_entity_team(&self.gameprofile.name)
-        {
-            return Some(team.clone());
-        }
-        drop(guard);
-        self.get_shared_team()
+    pub fn get_team(&self) -> Option<Team> {
+        self.with_team(Clone::clone)
     }
 
     pub fn get_team_name(&self) -> Option<String> {
+        self.with_team(|team| team.name.clone())
+    }
+
+    pub(super) fn with_team<T>(&self, read: impl FnOnce(&Team) -> T) -> Option<T> {
         let guard = self
             .custom_scoreboard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(CustomScoreboard::Java(sb)) = guard.as_ref()
-            && !sb.get_teams().is_empty()
-            && let Some(team) = sb.get_entity_team(&self.gameprofile.name)
+        let name = &self.gameprofile.name;
+        if let Some(CustomScoreboard::Java(board)) = guard.as_ref()
+            && let Some(team) = board.get_entity_team(name)
         {
-            return Some(team.name.clone());
+            return Some(read(team));
         }
         drop(guard);
-        self.get_shared_team_name()
+        let world = self.get_entity().world.load();
+        let shared = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        shared.get_entity_team(name).map(read)
     }
 
     pub fn set_compass_target(&self, pos: pumpkin_util::math::position::BlockPos) {
@@ -7237,6 +7243,17 @@ impl Player {
         self.damage_with_context(caller, amount, damage_type, None, None, None)
     }
 
+    pub(super) fn blocks_damage(&self, damage_type: DamageType) -> bool {
+        self.client.spawn_pending()
+            || (self
+                .abilities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .invulnerable
+                && !damage_type
+                    .has_tag(&pumpkin_data::tag::DamageType::MINECRAFT_BYPASSES_INVULNERABILITY))
+    }
+
     pub fn damage_with_context(
         &self,
         caller: &dyn crate::entity::EntityBase,
@@ -7246,17 +7263,7 @@ impl Player {
         source: Option<&dyn crate::entity::EntityBase>,
         cause: Option<&dyn crate::entity::EntityBase>,
     ) -> bool {
-        if self.client.spawn_pending() {
-            return false;
-        }
-        if self
-            .abilities
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .invulnerable
-            && !damage_type
-                .has_tag(&pumpkin_data::tag::DamageType::MINECRAFT_BYPASSES_INVULNERABILITY)
-        {
+        if self.blocks_damage(damage_type) {
             return false;
         }
         // Vanilla `ServerPlayer.isInvulnerableTo`: nothing hurts a player still
@@ -10349,9 +10356,7 @@ impl EntityBase for Player {
 
     fn is_pushable(&self) -> bool {
         // Creative players get pushed too.
-        !self.client.spawn_pending()
-            && !self.is_spectator()
-            && self.living_entity.can_be_pushed(self.on_climbable())
+        self.pushable_at(|| self.living_entity.on_climbable())
     }
 
     fn get_name(&self) -> TextComponent {

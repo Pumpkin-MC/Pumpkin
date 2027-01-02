@@ -65,7 +65,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 30;
+pub const PLUGIN_API_VERSION: u32 = 40;
 
 const PLUGIN_DIR: &str = "./plugins";
 // Older decisions were keyed by a declared name or a separate read of the path.
@@ -1022,11 +1022,6 @@ impl PluginManager {
             )));
         }
 
-        // Claiming the name and inserting the record: two loads of
-        // the same plugin would otherwise both initialize and register handlers
-        let token = self
-            .next_plugin_token
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // `None`: taken off already, or its owner is closed. The owner goes by token, a
         // same-named replacement must not vouch for a retired loader. Looked up under the
         // loaders lock: the owner's record keeps its name until its loader is off
@@ -1052,11 +1047,16 @@ impl PluginManager {
         // section so an unload in between cannot leave it stuck
         let mut states = self.plugin_states.write().await;
         let drain_regions;
+        let token;
         let reserved = {
             let mut plugins = self
                 .plugins
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Changing the token invalidates cached positions across plugin loads.
+            token = self
+                .next_plugin_token
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             drain_regions = server.advanced_config.world.region_tick_scheduler
                 && owner == Some(None)
                 && !plugins.iter().any(|plugin| plugin.is_active);
@@ -2104,11 +2104,18 @@ impl PluginManager {
     }
 
     pub(crate) fn has_loaded_plugins(&self) -> bool {
-        !self
+        self.plugin_free_generation().is_none()
+    }
+
+    pub(crate) fn plugin_free_generation(&self) -> Option<u64> {
+        let plugins = self
             .plugins
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        plugins.is_empty().then(|| {
+            self.next_plugin_token
+                .load(std::sync::atomic::Ordering::Relaxed)
+        })
     }
 
     /// Get list of loaded plugins
