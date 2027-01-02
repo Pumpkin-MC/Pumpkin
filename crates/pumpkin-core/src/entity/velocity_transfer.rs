@@ -74,8 +74,12 @@ impl CartVelocity {
 /// Vanilla `Entity.push(Entity)`: impulse on `other`, its negation goes on `this`.
 #[must_use]
 pub fn entity_push(this: &Motion, other: &Motion) -> Option<Vector3<f64>> {
-    let mut dx = other.pos.x - this.pos.x;
-    let mut dz = other.pos.z - this.pos.z;
+    entity_push_at(this.pos, other.pos)
+}
+
+pub(super) fn entity_push_at(this: Vector3<f64>, other: Vector3<f64>) -> Option<Vector3<f64>> {
+    let mut dx = other.x - this.x;
+    let mut dz = other.z - this.z;
     let distance = dx.abs().max(dz.abs());
     if distance < 0.01 {
         return None;
@@ -168,6 +172,29 @@ pub fn minecart_exchange(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entity_push_depends_only_on_horizontal_separation() {
+        let motion = |x, y, z| Motion {
+            pos: Vector3::new(x, y, z),
+            velocity: Vector3::new(f64::NAN, f64::NAN, f64::NAN),
+        };
+        let source = motion(0.0, 10.0, 0.0);
+        for (target, expected) in [
+            (motion(0.009, 1.0, -0.009), None),
+            (
+                motion(0.25, 99.0, -0.125),
+                Some(Vector3::new(0.5, 0.0, -0.25) * PUSH_STRENGTH),
+            ),
+            (
+                motion(0.0, 0.0, 4.0),
+                Some(Vector3::new(0.0, 0.0, PUSH_STRENGTH)),
+            ),
+        ] {
+            assert_eq!(entity_push_at(source.pos, target.pos), expected);
+            assert_eq!(entity_push(&source, &target), expected);
+        }
+    }
 
     #[test]
     fn carts_align_by_position_not_velocity() {
