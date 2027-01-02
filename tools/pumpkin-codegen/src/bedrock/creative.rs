@@ -76,8 +76,8 @@ pub fn build() -> TokenStream {
             }
         }
     });
-    // TODO: `nbt_b64` and `block_state_b64` are ignored, so all enchanted books are the same plain
-    // item, like the fireworks and banners.
+    // TODO: `nbt_b64` is ignored, so all enchanted books are the same plain item, like the
+    // fireworks and banners. It can become a `NbtInit` like in `recipe.rs`.
     let entries = creative.items.into_iter().map(|item| {
         let item_id = item_id(&item.id);
         let item_aux_value = item.damage;

@@ -1,10 +1,14 @@
 use crate::{
-    bedrock::network_item::NetworkItemDescriptor,
+    bedrock::types::NetworkItemDescriptor,
     codec::{var_int::VarInt, var_uint::VarUInt},
-    serial::PacketWrite,
+    serial::{PacketWrite, write_list},
 };
+use pumpkin_data::bedrock_recipe::{self as vanilla, ItemDescriptor};
 use pumpkin_macros::packet;
-use std::io::{Error, Write};
+use std::{
+    borrow::Borrow,
+    io::{Error, Write},
+};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,31 +56,47 @@ impl ItemDescriptorCount {
     }
 }
 
+const ANY_AUX_VALUE: i32 = 32767;
+
+/// Writes an ingredient. `descriptor` is its kind and name, none for an empty slot.
+fn write_ingredient<W: Write>(
+    writer: &mut W,
+    descriptor: Option<(&str, &str)>,
+    aux_value: i32,
+    count: i32,
+) -> Result<(), Error> {
+    write_list(writer, descriptor.as_slice())?;
+    VarInt(aux_value).write(writer)?;
+    VarInt(count).write(writer)
+}
+
 impl PacketWrite for ItemDescriptorCount {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        match &self.descriptor {
-            RecipeItemDescriptor::Empty => {
-                VarUInt(0).write(writer)?;
-                VarInt(32767).write(writer)?;
-            }
+        let (descriptor, aux_value) = match &self.descriptor {
+            RecipeItemDescriptor::Empty => (None, ANY_AUX_VALUE),
             RecipeItemDescriptor::Item {
                 identifier,
                 metadata_value,
-            } => {
-                VarUInt(1).write(writer)?;
-                "name".write(writer)?;
-                identifier.write(writer)?;
-                VarInt(*metadata_value).write(writer)?;
-            }
+            } => (Some(("name", identifier.as_str())), *metadata_value),
             RecipeItemDescriptor::Tag(identifier) => {
-                VarUInt(1).write(writer)?;
-                "item_tag".write(writer)?;
-                identifier.write(writer)?;
-                VarInt(32767).write(writer)?;
+                (Some(("item_tag", identifier.as_str())), ANY_AUX_VALUE)
             }
-        }
-        VarInt(self.count).write(writer)?;
-        Ok(())
+        };
+        write_ingredient(writer, descriptor, aux_value, self.count)
+    }
+}
+
+impl PacketWrite for vanilla::RecipeIngredient {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        let (descriptor, aux_value) = match self.descriptor {
+            ItemDescriptor::Empty => (None, ANY_AUX_VALUE),
+            ItemDescriptor::ItemName {
+                full_name,
+                aux_value,
+            } => (Some(("name", full_name)), aux_value),
+            ItemDescriptor::ItemTag { item_tag } => (Some(("item_tag", item_tag)), ANY_AUX_VALUE),
+        };
+        write_ingredient(writer, descriptor, aux_value, self.stack_size)
     }
 }
 
@@ -106,44 +126,49 @@ pub struct BedrockShapelessRecipe {
     pub recipe_network_id: VarUInt,
 }
 
+/// Shows every recipe in the recipe book, the server does not track unlocked ones.
+const ALWAYS_UNLOCKED: RecipeUnlockRequirement = RecipeUnlockRequirement { context: 1 };
+
 fn write_bedrock_uuid<W: Write>(uuid: Uuid, writer: &mut W) -> Result<(), Error> {
     let (msb, lsb) = uuid.as_u64_pair();
     writer.write_all(&msb.to_le_bytes())?;
     writer.write_all(&lsb.to_le_bytes())
 }
 
+fn write_outputs<W: Write>(
+    writer: &mut W,
+    outputs: impl ExactSizeIterator<Item = impl Borrow<NetworkItemDescriptor>>,
+) -> Result<(), Error> {
+    VarUInt(outputs.len() as u32).write(writer)?;
+    for output in outputs {
+        output.borrow().write_item_instance(writer)?;
+    }
+    Ok(())
+}
+
 impl PacketWrite for BedrockShapelessRecipe {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         self.recipe_id.write(writer)?;
-
-        // input slice with VarUInt length prefix
-        VarUInt(self.input.len() as u32).write(writer)?;
-        for item in &self.input {
-            item.write(writer)?;
-        }
-
-        // output slice with VarUInt length prefix
-        VarUInt(self.output.len() as u32).write(writer)?;
-        for item in &self.output {
-            item.write_item_instance(writer)?;
-        }
-
-        // uuid
+        write_list(writer, &self.input)?;
+        write_outputs(writer, self.output.iter())?;
         write_bedrock_uuid(self.uuid, writer)?;
-
-        // block
         self.block.write(writer)?;
-
-        // priority
         self.priority.write(writer)?;
+        Some(&self.unlock_requirement).write(writer)?;
+        self.recipe_network_id.write(writer)
+    }
+}
 
-        true.write(writer)?;
-        self.unlock_requirement.write(writer)?;
-
-        // recipe_network_id
-        self.recipe_network_id.write(writer)?;
-
-        Ok(())
+impl PacketWrite for vanilla::ShapelessRecipePayload {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        self.recipe_id.write(writer)?;
+        write_list(writer, self.input)?;
+        write_outputs(writer, self.output.iter().map(NetworkItemDescriptor::from))?;
+        write_bedrock_uuid(Uuid::from_u128(self.uuid), writer)?;
+        self.block.write(writer)?;
+        VarInt(self.priority).write(writer)?;
+        Some(ALWAYS_UNLOCKED).write(writer)?;
+        VarUInt(self.recipe_network_id).write(writer)
     }
 }
 
@@ -167,37 +192,79 @@ impl PacketWrite for BedrockShapedRecipe {
         self.recipe_id.write(writer)?;
         self.width.write(writer)?;
         self.height.write(writer)?;
-
-        VarUInt(self.input.len() as u32).write(writer)?;
-        for item in &self.input {
-            item.write(writer)?;
-        }
-
-        // output slice with VarUInt length prefix
-        VarUInt(self.output.len() as u32).write(writer)?;
-        for item in &self.output {
-            item.write_item_instance(writer)?;
-        }
-
-        // uuid
+        write_list(writer, &self.input)?;
+        write_outputs(writer, self.output.iter())?;
         write_bedrock_uuid(self.uuid, writer)?;
-
-        // block
         self.block.write(writer)?;
-
-        // priority
         self.priority.write(writer)?;
-
-        // assume_symmetry
         self.assume_symmetry.write(writer)?;
+        Some(&self.unlock_requirement).write(writer)?;
+        self.recipe_network_id.write(writer)
+    }
+}
 
-        true.write(writer)?;
-        self.unlock_requirement.write(writer)?;
+impl PacketWrite for vanilla::ShapedRecipePayload {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        self.recipe_id.write(writer)?;
+        VarInt(self.width).write(writer)?;
+        VarInt(self.height).write(writer)?;
+        write_list(writer, self.input)?;
+        write_outputs(writer, self.output.iter().map(NetworkItemDescriptor::from))?;
+        write_bedrock_uuid(Uuid::from_u128(self.uuid), writer)?;
+        self.block.write(writer)?;
+        VarInt(self.priority).write(writer)?;
+        self.assume_symmetry.write(writer)?;
+        Some(ALWAYS_UNLOCKED).write(writer)?;
+        VarUInt(self.recipe_network_id).write(writer)
+    }
+}
 
-        // recipe_network_id
-        self.recipe_network_id.write(writer)?;
+impl PacketWrite for vanilla::MultiRecipePayload {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        write_bedrock_uuid(Uuid::from_u128(self.multi_recipe_uuid), writer)?;
+        VarUInt(self.net_id).write(writer)
+    }
+}
 
-        Ok(())
+impl PacketWrite for vanilla::SmithingTransformRecipePayload {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        self.recipe_id.write(writer)?;
+        self.template_ingredient.write(writer)?;
+        self.base_ingredient.write(writer)?;
+        self.addition_ingredient.write(writer)?;
+        NetworkItemDescriptor::from(&self.result).write_item_instance(writer)?;
+        self.tag.write(writer)?;
+        VarUInt(self.net_id).write(writer)
+    }
+}
+
+impl PacketWrite for vanilla::SmithingTrimRecipePayload {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        self.recipe_id.write(writer)?;
+        self.template_ingredient.write(writer)?;
+        self.base_ingredient.write(writer)?;
+        self.addition_ingredient.write(writer)?;
+        self.tag.write(writer)?;
+        VarUInt(self.net_id).write(writer)
+    }
+}
+
+impl PacketWrite for vanilla::PotionMixDataEntry {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        VarInt(self.from_potion_id).write(writer)?;
+        VarInt(self.from_item_aux).write(writer)?;
+        VarInt(self.reagent_item_id).write(writer)?;
+        VarInt(self.reagent_item_aux).write(writer)?;
+        VarInt(self.to_potion_id).write(writer)?;
+        VarInt(self.to_item_aux).write(writer)
+    }
+}
+
+impl PacketWrite for vanilla::ContainerMixDataEntry {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        VarInt(self.from_item_id).write(writer)?;
+        VarInt(self.reagent_item_id).write(writer)?;
+        VarInt(self.to_item_id).write(writer)
     }
 }
 
@@ -251,33 +318,42 @@ impl PacketWrite for CCraftingData {
             })
             .collect::<Vec<_>>();
 
-        if self.clean_recipes {
-            VarUInt(pumpkin_data::bedrock_recipe::SHAPED_COUNT + shaped.len() as u32)
-                .write(writer)?;
-            writer.write_all(pumpkin_data::bedrock_recipe::SHAPED_RECIPES)?;
-            for recipe in shaped {
-                recipe.write(writer)?;
-            }
-
-            VarUInt(pumpkin_data::bedrock_recipe::SHAPELESS_COUNT + shapeless.len() as u32)
-                .write(writer)?;
-            writer.write_all(pumpkin_data::bedrock_recipe::SHAPELESS_RECIPES)?;
-            for recipe in shapeless {
-                recipe.write(writer)?;
-            }
-
-            writer.write_all(pumpkin_data::bedrock_recipe::TAIL_SECTIONS)?;
+        // An update only adds recipes, the vanilla ones are already known.
+        let (vanilla_shaped, vanilla_shapeless) = if self.clean_recipes {
+            (vanilla::SHAPED_RECIPES, vanilla::SHAPELESS_RECIPES)
         } else {
-            VarUInt(shaped.len() as u32).write(writer)?;
-            for recipe in shaped {
-                recipe.write(writer)?;
-            }
+            (&[][..], &[][..])
+        };
 
-            VarUInt(shapeless.len() as u32).write(writer)?;
-            for recipe in shapeless {
-                recipe.write(writer)?;
-            }
+        VarUInt((vanilla_shaped.len() + shaped.len()) as u32).write(writer)?;
+        for recipe in vanilla_shaped {
+            recipe.write(writer)?;
+        }
+        for recipe in shaped {
+            recipe.write(writer)?;
+        }
 
+        VarUInt((vanilla_shapeless.len() + shapeless.len()) as u32).write(writer)?;
+        for recipe in vanilla_shapeless {
+            recipe.write(writer)?;
+        }
+        for recipe in shapeless {
+            recipe.write(writer)?;
+        }
+
+        if self.clean_recipes {
+            write_list(writer, vanilla::MULTI_RECIPES)?;
+            write_list(writer, vanilla::USER_DATA_SHAPELESS_RECIPES)?;
+            // Shapeless and shaped chemistry recipes.
+            VarUInt(0).write(writer)?;
+            VarUInt(0).write(writer)?;
+            write_list(writer, vanilla::SMITHING_TRANSFORM_RECIPES)?;
+            write_list(writer, vanilla::SMITHING_TRIM_RECIPES)?;
+            write_list(writer, vanilla::POTION_MIXES)?;
+            write_list(writer, vanilla::CONTAINER_MIXES)?;
+            // Material reducers.
+            VarUInt(0).write(writer)?;
+        } else {
             // Multi, user, chemistry, smithing, potion, container and material arrays.
             for _ in 0..9 {
                 VarUInt(0).write(writer)?;
@@ -298,7 +374,7 @@ mod tests {
     use uuid::Uuid;
 
     use crate::{
-        bedrock::network_item::NetworkItemDescriptor,
+        bedrock::types::NetworkItemDescriptor,
         codec::{var_int::VarInt, var_uint::VarUInt},
         serial::{PacketRead, PacketWrite},
     };
@@ -459,7 +535,10 @@ mod tests {
 
     fn assert_tail_sections(cursor: &mut Cursor<&[u8]>, expected_next_net_id: u32) {
         let multi_len = VarUInt::read(cursor).unwrap().0;
-        assert_eq!(multi_len, pumpkin_data::bedrock_recipe::MULTI_COUNT);
+        assert_eq!(
+            multi_len,
+            pumpkin_data::bedrock_recipe::MULTI_RECIPES.len() as u32
+        );
         let mut multi_uuids = Vec::new();
         for _ in 0..multi_len {
             multi_uuids.push(read_bedrock_uuid(cursor));
@@ -472,7 +551,7 @@ mod tests {
         let user_data_len = VarUInt::read(cursor).unwrap().0;
         assert_eq!(
             user_data_len,
-            pumpkin_data::bedrock_recipe::USER_DATA_SHAPELESS_COUNT
+            pumpkin_data::bedrock_recipe::USER_DATA_SHAPELESS_RECIPES.len() as u32
         );
         for _ in 0..user_data_len {
             let _ = read_shapeless(cursor);
@@ -484,7 +563,7 @@ mod tests {
         let smithing_transform_len = VarUInt::read(cursor).unwrap().0;
         assert_eq!(
             smithing_transform_len,
-            pumpkin_data::bedrock_recipe::SMITHING_TRANSFORM_COUNT
+            pumpkin_data::bedrock_recipe::SMITHING_TRANSFORM_RECIPES.len() as u32
         );
         for _ in 0..smithing_transform_len {
             let _id = read_str(cursor);
@@ -499,7 +578,7 @@ mod tests {
         let smithing_trim_len = VarUInt::read(cursor).unwrap().0;
         assert_eq!(
             smithing_trim_len,
-            pumpkin_data::bedrock_recipe::SMITHING_TRIM_COUNT
+            pumpkin_data::bedrock_recipe::SMITHING_TRIM_RECIPES.len() as u32
         );
         let mut max_static_net_id = 0;
         for _ in 0..smithing_trim_len {
@@ -515,7 +594,7 @@ mod tests {
         let potion_mix_len = VarUInt::read(cursor).unwrap().0;
         assert_eq!(
             potion_mix_len,
-            pumpkin_data::bedrock_recipe::POTION_MIX_COUNT
+            pumpkin_data::bedrock_recipe::POTION_MIXES.len() as u32
         );
         for _ in 0..(potion_mix_len * 6) {
             let _ = VarInt::read(cursor).unwrap().0;
@@ -524,7 +603,7 @@ mod tests {
         let container_mix_len = VarUInt::read(cursor).unwrap().0;
         assert_eq!(
             container_mix_len,
-            pumpkin_data::bedrock_recipe::CONTAINER_MIX_COUNT
+            pumpkin_data::bedrock_recipe::CONTAINER_MIXES.len() as u32
         );
         for _ in 0..(container_mix_len * 3) {
             let _ = VarInt::read(cursor).unwrap().0;
@@ -546,7 +625,10 @@ mod tests {
         let mut cursor = Cursor::new(encoded.as_slice());
 
         let shaped_len = VarUInt::read(&mut cursor).unwrap().0;
-        assert_eq!(shaped_len, pumpkin_data::bedrock_recipe::SHAPED_COUNT + 1);
+        assert_eq!(
+            shaped_len,
+            pumpkin_data::bedrock_recipe::SHAPED_RECIPES.len() as u32 + 1
+        );
         let mut last_shaped_id = 0;
         for _ in 0..shaped_len {
             last_shaped_id = read_shaped(&mut cursor);
@@ -556,7 +638,7 @@ mod tests {
         let shapeless_len = VarUInt::read(&mut cursor).unwrap().0;
         assert_eq!(
             shapeless_len,
-            pumpkin_data::bedrock_recipe::SHAPELESS_COUNT + 1
+            pumpkin_data::bedrock_recipe::SHAPELESS_RECIPES.len() as u32 + 1
         );
         let mut last_shapeless_id = 0;
         for _ in 0..shapeless_len {

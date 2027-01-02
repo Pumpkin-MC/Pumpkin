@@ -1,105 +1,15 @@
 use crate::assets::{read_gzip, read_json};
 use std::{
     collections::{BTreeMap, HashMap},
-    io::{Cursor, Error, ErrorKind, Write},
+    io::Cursor,
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use proc_macro2::{Literal, TokenStream};
-use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperBedrockLe};
+use pumpkin_nbt::{Nbt, NbtCompound, deserializer::NbtReadHelperBedrockLe, tag::NbtTag};
 use quote::quote;
 use serde::Deserialize;
 use uuid::Uuid;
-
-// TODO: generate data instead of packet bytes, like `biome.rs`.
-trait PacketWrite {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error>;
-}
-
-impl PacketWrite for u8 {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        writer.write_all(&[*self])
-    }
-}
-
-impl PacketWrite for u16 {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        writer.write_all(&self.to_le_bytes())
-    }
-}
-
-impl PacketWrite for i16 {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        writer.write_all(&self.to_le_bytes())
-    }
-}
-
-impl PacketWrite for i32 {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        writer.write_all(&self.to_le_bytes())
-    }
-}
-
-impl PacketWrite for i64 {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        writer.write_all(&self.to_le_bytes())
-    }
-}
-
-impl PacketWrite for bool {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        writer.write_all(&[u8::from(*self)])
-    }
-}
-
-impl PacketWrite for str {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        VarUInt(
-            u32::try_from(self.len())
-                .map_err(|_| Error::new(ErrorKind::InvalidData, "recipe string is too long"))?,
-        )
-        .write(writer)?;
-        writer.write_all(self.as_bytes())
-    }
-}
-
-struct VarUInt(u32);
-
-impl PacketWrite for VarUInt {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        let mut value = self.0;
-        loop {
-            let mut byte = (value & 0x7f) as u8;
-            value >>= 7;
-            if value != 0 {
-                byte |= 0x80;
-            }
-            writer.write_all(&[byte])?;
-            if value == 0 {
-                return Ok(());
-            }
-        }
-    }
-}
-
-struct VarInt(i32);
-
-impl PacketWrite for VarInt {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        let zigzag = ((self.0 << 1) ^ (self.0 >> 31)) as u32;
-        VarUInt(zigzag).write(writer)
-    }
-}
-
-struct UuidLe(Uuid);
-
-impl PacketWrite for UuidLe {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        let (msb, lsb) = self.0.as_u64_pair();
-        writer.write_all(&msb.to_le_bytes())?;
-        writer.write_all(&lsb.to_le_bytes())
-    }
-}
 
 fn parse_le_nbt(bytes: &[u8]) -> Nbt {
     let mut cursor = Cursor::new(bytes);
@@ -186,8 +96,9 @@ struct ShapelessRecipeJson {
     output: Vec<OutputItemJson>,
     block: String,
     priority: i32,
-    #[serde(default)]
-    unlock_context: Option<String>,
+    /// Not generated: the server unlocks every recipe.
+    #[serde(default, rename = "unlockContext")]
+    _unlock_context: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -202,8 +113,9 @@ struct ShapedRecipeJson {
     block: String,
     priority: i32,
     assume_symmetry: bool,
-    #[serde(default)]
-    unlock_context: Option<String>,
+    /// Not generated: the server unlocks every recipe.
+    #[serde(default, rename = "unlockContext")]
+    _unlock_context: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -260,186 +172,210 @@ struct ContainerMixJson {
     output_id: String,
 }
 
-struct StonecutterMeta {
-    network_id: u32,
-    output_item_id: i16,
-    output_aux_value: u32,
-    output_count: u16,
+/// The Bedrock items a recipe can name.
+struct Items {
+    runtime_ids: HashMap<String, i16>,
+    block_runtime_ids: HashMap<String, i32>,
 }
 
-fn write_empty_ingredient<W: Write>(writer: &mut W) -> Result<(), Error> {
-    VarUInt(0).write(writer)?;
-    VarInt(32767).write(writer)?;
-    VarInt(0).write(writer)
+impl Items {
+    fn runtime_id(&self, id: &str) -> i16 {
+        *self
+            .runtime_ids
+            .get(id)
+            .unwrap_or_else(|| panic!("Missing runtime item state for {id}"))
+    }
+
+    fn output(&self, item: &OutputItemJson) -> TokenStream {
+        let id = self.runtime_id(&item.id);
+        assert_eq!(
+            id, item.legacy_id,
+            "Recipe output legacyId mismatch for {}",
+            item.id
+        );
+        assert_ne!(id, 0, "Recipe without an output item");
+        let block_runtime_id = self.block_runtime_ids.get(&item.id).unwrap_or_else(|| {
+            panic!("Missing creative item block runtime lookup for {}", item.id)
+        });
+        let OutputItemJson { count, damage, .. } = item;
+        let nbt = item.nbt_b64.as_ref().map(|nbt| {
+            let bytes = STANDARD
+                .decode(nbt)
+                .expect("Failed to decode recipe output nbt_b64");
+            nbt_tokens(&parse_le_nbt(&bytes))
+        });
+        match nbt {
+            Some(nbt) => quote! { output_nbt(#id, #count, #damage, #block_runtime_id, #nbt) },
+            None => quote! { output(#id, #count, #damage, #block_runtime_id) },
+        }
+    }
+
+    fn outputs(&self, items: &[OutputItemJson]) -> TokenStream {
+        let items = items.iter().map(|item| self.output(item));
+        quote! { &[#(#items),*] }
+    }
 }
 
-fn write_ingredient<W: Write>(writer: &mut W, ingredient: &IngredientJson) -> Result<(), Error> {
+fn nbt_tokens(nbt: &Nbt) -> TokenStream {
+    let name = &nbt.name;
+    let root = nbt_compound_tokens(&nbt.root_tag);
+    quote! { NbtInit { name: #name, root_tag: #root } }
+}
+
+fn nbt_compound_tokens(compound: &NbtCompound) -> TokenStream {
+    let entries = compound.child_tags.iter().map(|(name, tag)| {
+        let name = &**name;
+        let tag = nbt_tag_tokens(tag);
+        quote! { (#name, #tag) }
+    });
+    quote! { NbtCompoundInit(&[#(#entries),*]) }
+}
+
+fn nbt_tag_tokens(tag: &NbtTag) -> TokenStream {
+    match tag {
+        NbtTag::Byte(value) => quote! { NbtTagInit::Byte(#value) },
+        NbtTag::Int(value) => quote! { NbtTagInit::Int(#value) },
+        NbtTag::ByteArray(values) => quote! { NbtTagInit::ByteArray(&[#(#values),*]) },
+        NbtTag::List(tags) => {
+            let tags = tags.iter().map(nbt_tag_tokens);
+            quote! { NbtTagInit::List(&[#(#tags),*]) }
+        }
+        NbtTag::Compound(compound) => {
+            let compound = nbt_compound_tokens(compound);
+            quote! { NbtTagInit::Compound(#compound) }
+        }
+        other => panic!("No NbtTagInit for the recipe output tag {other:?}"),
+    }
+}
+
+fn ingredient(ingredient: &IngredientJson) -> TokenStream {
     match ingredient {
         IngredientJson::Default {
             count,
             id,
             aux_value,
             ..
-        } => {
-            VarUInt(1).write(writer)?;
-            "name".write(writer)?;
-            id.as_str().write(writer)?;
-            VarInt(*aux_value).write(writer)?;
-            VarInt(*count).write(writer)
-        }
-        IngredientJson::ItemTag { count, item_tag } => {
-            VarUInt(1).write(writer)?;
-            "item_tag".write(writer)?;
-            item_tag.as_str().write(writer)?;
-            VarInt(32767).write(writer)?;
-            VarInt(*count).write(writer)
-        }
+        } => quote! { item(#id, #aux_value, #count) },
+        IngredientJson::ItemTag { count, item_tag } => quote! { tag(#item_tag, #count) },
     }
 }
 
-fn write_item_instance<W: Write>(
-    writer: &mut W,
-    item: &OutputItemJson,
-    runtime_items: &HashMap<String, i16>,
-    block_runtime_ids: &HashMap<String, i32>,
-) -> Result<(), Error> {
-    let expected_id = *runtime_items
-        .get(&item.id)
-        .unwrap_or_else(|| panic!("Missing runtime item state for {}", item.id));
-    assert_eq!(
-        expected_id, item.legacy_id,
-        "Recipe output legacyId mismatch for {}",
-        item.id
-    );
-
-    VarInt(i32::from(item.legacy_id)).write(writer)?;
-    if item.legacy_id == 0 {
-        return Ok(());
-    }
-
-    item.count.write(writer)?;
-    VarUInt(item.damage).write(writer)?;
-    let block_runtime_id = *block_runtime_ids
-        .get(&item.id)
-        .unwrap_or_else(|| panic!("Missing creative item block runtime lookup for {}", item.id));
-    VarInt(block_runtime_id).write(writer)?;
-
-    let mut user_data = Vec::new();
-    if let Some(nbt_b64) = &item.nbt_b64 {
-        let raw_nbt = STANDARD
-            .decode(nbt_b64)
-            .expect("Failed to decode recipe output nbt_b64");
-        let _ = parse_le_nbt(&raw_nbt);
-        (-1i16).write(&mut user_data)?;
-        1u8.write(&mut user_data)?;
-        user_data.write_all(&raw_nbt)?;
-    } else {
-        0i16.write(&mut user_data)?;
-    }
-    0i32.write(&mut user_data)?; // canPlace count
-    0i32.write(&mut user_data)?; // canBreak count
-    if item.id == "minecraft:shield" {
-        0i64.write(&mut user_data)?; // blockingTicks
-    }
-
-    VarUInt(u32::try_from(user_data.len()).expect("userDataBuf length fits in u32"))
-        .write(writer)?;
-    writer.write_all(&user_data)
-}
-
-fn write_always_unlocked<W: Write>(writer: &mut W) -> Result<(), Error> {
-    // AlwaysUnlocked (context = 1) with no unlock ingredients so recipes show up
-    // in the Bedrock recipe book without UnlockedRecipesPacket tracking.
-    true.write(writer)?;
-    VarInt(1).write(writer)?;
-    false.write(writer)
-}
-
-fn recipe_uuid(net_id: u32, block: &str, id: &str) -> Uuid {
-    Uuid::new_v3(
+fn recipe_uuid(net_id: u32, block: &str, id: &str) -> TokenStream {
+    uuid_tokens(Uuid::new_v3(
         &Uuid::NAMESPACE_OID,
         format!("bedrock_recipe:{net_id}:{block}:{id}").as_bytes(),
-    )
+    ))
 }
 
-fn write_shapeless_entry<W: Write>(
-    writer: &mut W,
-    recipe: &ShapelessRecipeJson,
-    net_id: u32,
-    runtime_items: &HashMap<String, i16>,
-    block_runtime_ids: &HashMap<String, i32>,
-) -> Result<(), Error> {
-    let _ = &recipe.unlock_context;
-    recipe.id.as_str().write(writer)?;
-    VarUInt(u32::try_from(recipe.input.len()).expect("shapeless input count fits in u32"))
-        .write(writer)?;
-    for ingredient in &recipe.input {
-        write_ingredient(writer, ingredient)?;
-    }
-    VarUInt(u32::try_from(recipe.output.len()).expect("shapeless output count fits in u32"))
-        .write(writer)?;
-    for output in &recipe.output {
-        write_item_instance(writer, output, runtime_items, block_runtime_ids)?;
-    }
-    UuidLe(recipe_uuid(net_id, &recipe.block, &recipe.id)).write(writer)?;
-    recipe.block.as_str().write(writer)?;
-    VarInt(recipe.priority).write(writer)?;
-    write_always_unlocked(writer)?;
-    VarUInt(net_id).write(writer)
+fn uuid_tokens(uuid: Uuid) -> TokenStream {
+    format!("{:#034x}", uuid.as_u128())
+        .parse()
+        .expect("a hexadecimal number is valid Rust")
 }
 
-fn write_shaped_entry<W: Write>(
-    writer: &mut W,
-    recipe: &ShapedRecipeJson,
-    net_id: u32,
-    runtime_items: &HashMap<String, i16>,
-    block_runtime_ids: &HashMap<String, i32>,
-) -> Result<(), Error> {
-    let _ = &recipe.unlock_context;
+fn shaped(recipe: &ShapedRecipeJson, net_id: u32, items: &Items) -> TokenStream {
+    let ShapedRecipeJson {
+        id,
+        block,
+        priority,
+        assume_symmetry,
+        ..
+    } = recipe;
     let height = recipe.shape.len();
     let width = recipe.shape.first().map_or(0, String::len);
     assert!(
-        height > 0 && width > 0,
-        "Empty shape in shaped recipe {}",
-        recipe.id
+        height > 0 && width > 0 && recipe.shape.iter().all(|row| row.len() == width),
+        "Invalid shape in shaped recipe {id}"
     );
-
-    recipe.id.as_str().write(writer)?;
-    VarInt(i32::try_from(width).expect("shaped width fits in i32")).write(writer)?;
-    VarInt(i32::try_from(height).expect("shaped height fits in i32")).write(writer)?;
-    VarUInt(u32::try_from(width * height).expect("shaped slot count fits in u32")).write(writer)?;
-    for row in &recipe.shape {
-        assert_eq!(
-            row.len(),
-            width,
-            "Inconsistent row width in shaped recipe {}",
-            recipe.id
-        );
-        for symbol in row.chars() {
+    let input = recipe
+        .shape
+        .iter()
+        .flat_map(|row| row.chars())
+        .map(|symbol| {
             if symbol == ' ' {
-                write_empty_ingredient(writer)?;
-            } else {
-                let mut key_buf = [0u8; 4];
-                let key = symbol.encode_utf8(&mut key_buf);
-                let ingredient = recipe.input.get(key).unwrap_or_else(|| {
-                    panic!("Missing shaped key '{symbol}' in recipe {}", recipe.id)
-                });
-                write_ingredient(writer, ingredient)?;
+                return quote! { EMPTY };
             }
+            ingredient(
+                recipe
+                    .input
+                    .get(symbol.encode_utf8(&mut [0; 4]))
+                    .unwrap_or_else(|| panic!("Missing shaped key '{symbol}' in recipe {id}")),
+            )
+        });
+    let [width, height] =
+        [width, height].map(|size| i32::try_from(size).expect("shape fits in i32"));
+    let output = items.outputs(&recipe.output);
+    let uuid = recipe_uuid(net_id, block, id);
+    quote! {
+        ShapedRecipePayload {
+            recipe_id: #id,
+            width: #width,
+            height: #height,
+            input: &[#(#input),*],
+            output: #output,
+            uuid: #uuid,
+            block: #block,
+            priority: #priority,
+            assume_symmetry: #assume_symmetry,
+            recipe_network_id: #net_id,
         }
     }
+}
 
-    VarUInt(u32::try_from(recipe.output.len()).expect("shaped output count fits in u32"))
-        .write(writer)?;
-    for output in &recipe.output {
-        write_item_instance(writer, output, runtime_items, block_runtime_ids)?;
+fn shapeless(recipe: &ShapelessRecipeJson, net_id: u32, items: &Items) -> TokenStream {
+    let ShapelessRecipeJson {
+        id,
+        block,
+        priority,
+        ..
+    } = recipe;
+    let input = recipe.input.iter().map(ingredient);
+    let output = items.outputs(&recipe.output);
+    let uuid = recipe_uuid(net_id, block, id);
+    quote! {
+        ShapelessRecipePayload {
+            recipe_id: #id,
+            input: &[#(#input),*],
+            output: #output,
+            uuid: #uuid,
+            block: #block,
+            priority: #priority,
+            recipe_network_id: #net_id,
+        }
     }
-    UuidLe(recipe_uuid(net_id, &recipe.block, &recipe.id)).write(writer)?;
-    recipe.block.as_str().write(writer)?;
-    VarInt(recipe.priority).write(writer)?;
-    recipe.assume_symmetry.write(writer)?;
-    write_always_unlocked(writer)?;
-    VarUInt(net_id).write(writer)
+}
+
+fn stonecutter(recipe: &ShapelessRecipeJson, net_id: u32) -> TokenStream {
+    let OutputItemJson {
+        legacy_id,
+        damage,
+        count,
+        ..
+    } = recipe
+        .output
+        .first()
+        .expect("Stonecutter recipe missing output");
+    quote! {
+        StonecutterRecipe {
+            network_id: #net_id,
+            output_item_id: #legacy_id,
+            output_aux_value: #damage,
+            output_count: #count,
+        }
+    }
+}
+
+fn smithing(id: &str, input: &SmithingInputsJson, tag: &str, net_id: u32) -> TokenStream {
+    let [template, base, addition] =
+        [&input.template, &input.base, &input.addition].map(ingredient);
+    quote! {
+        recipe_id: #id,
+        template_ingredient: #template,
+        base_ingredient: #base,
+        addition_ingredient: #addition,
+        tag: #tag,
+        net_id: #net_id,
+    }
 }
 
 fn load_runtime_items() -> HashMap<String, i16> {
@@ -475,8 +411,10 @@ fn load_block_runtime_ids() -> HashMap<String, i32> {
 }
 
 pub fn build() -> TokenStream {
-    let runtime_items = load_runtime_items();
-    let block_runtime_ids = load_block_runtime_ids();
+    let items = Items {
+        runtime_ids: load_runtime_items(),
+        block_runtime_ids: load_block_runtime_ids(),
+    };
 
     let doc: RecipesDocumentJson = serde_json::from_slice(&read_gzip("bedrock/recipes.json.gz"))
         .expect("Failed to parse bedrock/recipes.json.gz");
@@ -526,259 +464,177 @@ pub fn build() -> TokenStream {
         }
     }
 
-    let mut next_net_id = 1u32;
+    // The clients identify a recipe by its number, which counts through all lists.
+    let mut net_ids = 1u32..;
+    let mut net_id = || net_ids.next().expect("too many recipes");
 
-    let shaped_count = u32::try_from(shaped_entries.len()).expect("shaped count fits in u32");
-    let mut shaped_bytes = Vec::new();
-    for recipe in &shaped_entries {
-        let net_id = next_net_id;
-        next_net_id += 1;
-        write_shaped_entry(
-            &mut shaped_bytes,
-            recipe,
-            net_id,
-            &runtime_items,
-            &block_runtime_ids,
-        )
-        .expect("Failed to encode shaped recipe");
-    }
-
-    let shapeless_count =
-        u32::try_from(shapeless_entries.len()).expect("shapeless count fits in u32");
-    let mut shapeless_bytes = Vec::new();
+    let shaped: Vec<_> = shaped_entries
+        .iter()
+        .map(|recipe| shaped(recipe, net_id(), &items))
+        .collect();
     let mut stonecutter_recipes = Vec::new();
-    for recipe in &shapeless_entries {
-        let net_id = next_net_id;
-        next_net_id += 1;
-        if recipe.block == "stonecutter" {
-            let output = recipe
-                .output
-                .first()
-                .expect("Stonecutter recipe missing output");
-            stonecutter_recipes.push(StonecutterMeta {
-                network_id: net_id,
-                output_item_id: output.legacy_id,
-                output_aux_value: output.damage,
-                output_count: output.count,
-            });
-        }
-        write_shapeless_entry(
-            &mut shapeless_bytes,
-            recipe,
-            net_id,
-            &runtime_items,
-            &block_runtime_ids,
-        )
-        .expect("Failed to encode shapeless recipe");
-    }
+    let shapeless_recipes: Vec<_> = shapeless_entries
+        .iter()
+        .map(|recipe| {
+            let net_id = net_id();
+            if recipe.block == "stonecutter" {
+                stonecutter_recipes.push(stonecutter(recipe, net_id));
+            }
+            shapeless(recipe, net_id, &items)
+        })
+        .collect();
+    let multi: Vec<_> = multi_entries
+        .iter()
+        .map(|recipe| {
+            let uuid = uuid_tokens(recipe.uuid);
+            let net_id = net_id();
+            quote! { MultiRecipePayload { multi_recipe_uuid: #uuid, net_id: #net_id } }
+        })
+        .collect();
+    let user_data_shapeless: Vec<_> = user_data_shapeless_entries
+        .iter()
+        .map(|recipe| shapeless(recipe, net_id(), &items))
+        .collect();
+    let smithing_transform: Vec<_> = smithing_transform_entries
+        .iter()
+        .map(|recipe| {
+            let id = format!("{}_smithing", recipe.output.id);
+            let fields = smithing(&id, &recipe.input, &recipe.block, net_id());
+            let result = items.output(&recipe.output);
+            quote! { SmithingTransformRecipePayload { #fields result: #result } }
+        })
+        .collect();
+    let smithing_trim: Vec<_> = smithing_trim_entries
+        .iter()
+        .enumerate()
+        .map(|(index, recipe)| {
+            let id = if index == 0 {
+                "minecraft:smithing_armor_trim".to_owned()
+            } else {
+                format!("minecraft:smithing_armor_trim_{index}")
+            };
+            let fields = smithing(&id, &recipe.input, &recipe.block, net_id());
+            quote! { SmithingTrimRecipePayload { #fields } }
+        })
+        .collect();
+    let next_net_id = net_id();
 
-    let mut tail_bytes = Vec::new();
-
-    // [2] multi_recipes
-    let multi_count = u32::try_from(multi_entries.len()).expect("multi count fits in u32");
-    VarUInt(multi_count)
-        .write(&mut tail_bytes)
-        .expect("Failed to write multi count");
-    for recipe in &multi_entries {
-        let net_id = next_net_id;
-        next_net_id += 1;
-        UuidLe(recipe.uuid)
-            .write(&mut tail_bytes)
-            .expect("Failed to write multi recipe uuid");
-        VarUInt(net_id)
-            .write(&mut tail_bytes)
-            .expect("Failed to write multi recipe net_id");
-    }
-
-    // [3] user_data_shapeless_recipes (CraftingDataType::SHULKER_BOX = 5)
-    let user_data_shapeless_count = u32::try_from(user_data_shapeless_entries.len())
-        .expect("user_data_shapeless count fits in u32");
-    VarUInt(user_data_shapeless_count)
-        .write(&mut tail_bytes)
-        .expect("Failed to write user_data_shapeless count");
-    for recipe in &user_data_shapeless_entries {
-        let net_id = next_net_id;
-        next_net_id += 1;
-        write_shapeless_entry(
-            &mut tail_bytes,
-            recipe,
-            net_id,
-            &runtime_items,
-            &block_runtime_ids,
-        )
-        .expect("Failed to encode user_data_shapeless recipe");
-    }
-
-    // [4] shapeless_chemistry_recipes (empty)
-    VarUInt(0)
-        .write(&mut tail_bytes)
-        .expect("Failed to write shapeless_chemistry count");
-    // [5] shaped_chemistry_recipes (empty)
-    VarUInt(0)
-        .write(&mut tail_bytes)
-        .expect("Failed to write shaped_chemistry count");
-
-    // [6] smithing_transform_recipes
-    let smithing_transform_count = u32::try_from(smithing_transform_entries.len())
-        .expect("smithing_transform count fits in u32");
-    VarUInt(smithing_transform_count)
-        .write(&mut tail_bytes)
-        .expect("Failed to write smithing_transform count");
-    for recipe in &smithing_transform_entries {
-        let net_id = next_net_id;
-        next_net_id += 1;
-        let id = format!("{}_smithing", recipe.output.id);
-        id.as_str()
-            .write(&mut tail_bytes)
-            .expect("Failed to write smithing_transform id");
-        write_ingredient(&mut tail_bytes, &recipe.input.template)
-            .expect("Failed to write smithing_transform template");
-        write_ingredient(&mut tail_bytes, &recipe.input.base)
-            .expect("Failed to write smithing_transform base");
-        write_ingredient(&mut tail_bytes, &recipe.input.addition)
-            .expect("Failed to write smithing_transform addition");
-        write_item_instance(
-            &mut tail_bytes,
-            &recipe.output,
-            &runtime_items,
-            &block_runtime_ids,
-        )
-        .expect("Failed to write smithing_transform output");
-        recipe
-            .block
-            .as_str()
-            .write(&mut tail_bytes)
-            .expect("Failed to write smithing_transform block");
-        VarUInt(net_id)
-            .write(&mut tail_bytes)
-            .expect("Failed to write smithing_transform net_id");
-    }
-
-    // [7] smithing_trim_recipes
-    let smithing_trim_count =
-        u32::try_from(smithing_trim_entries.len()).expect("smithing_trim count fits in u32");
-    VarUInt(smithing_trim_count)
-        .write(&mut tail_bytes)
-        .expect("Failed to write smithing_trim count");
-    for (idx, recipe) in smithing_trim_entries.iter().enumerate() {
-        let net_id = next_net_id;
-        next_net_id += 1;
-        let id = if idx == 0 {
-            "minecraft:smithing_armor_trim".to_string()
-        } else {
-            format!("minecraft:smithing_armor_trim_{idx}")
-        };
-        id.as_str()
-            .write(&mut tail_bytes)
-            .expect("Failed to write smithing_trim id");
-        write_ingredient(&mut tail_bytes, &recipe.input.template)
-            .expect("Failed to write smithing_trim template");
-        write_ingredient(&mut tail_bytes, &recipe.input.base)
-            .expect("Failed to write smithing_trim base");
-        write_ingredient(&mut tail_bytes, &recipe.input.addition)
-            .expect("Failed to write smithing_trim addition");
-        recipe
-            .block
-            .as_str()
-            .write(&mut tail_bytes)
-            .expect("Failed to write smithing_trim block");
-        VarUInt(net_id)
-            .write(&mut tail_bytes)
-            .expect("Failed to write smithing_trim net_id");
-    }
-
-    // [8] potion_mixes
-    let potion_mix_count =
-        u32::try_from(doc.potion_mixes.len()).expect("potion_mix count fits in u32");
-    VarUInt(potion_mix_count)
-        .write(&mut tail_bytes)
-        .expect("Failed to write potion_mix count");
-    for mix in &doc.potion_mixes {
-        let input_id = *runtime_items
-            .get(&mix.input_id)
-            .unwrap_or_else(|| panic!("Missing runtime item state for {}", mix.input_id));
-        let reagent_id = *runtime_items
-            .get(&mix.reagent_id)
-            .unwrap_or_else(|| panic!("Missing runtime item state for {}", mix.reagent_id));
-        let output_id = *runtime_items
-            .get(&mix.output_id)
-            .unwrap_or_else(|| panic!("Missing runtime item state for {}", mix.output_id));
-        VarInt(i32::from(input_id))
-            .write(&mut tail_bytes)
-            .expect("Failed to write potion input_id");
-        VarInt(mix.input_meta)
-            .write(&mut tail_bytes)
-            .expect("Failed to write potion input_meta");
-        VarInt(i32::from(reagent_id))
-            .write(&mut tail_bytes)
-            .expect("Failed to write potion reagent_id");
-        VarInt(mix.reagent_meta)
-            .write(&mut tail_bytes)
-            .expect("Failed to write potion reagent_meta");
-        VarInt(i32::from(output_id))
-            .write(&mut tail_bytes)
-            .expect("Failed to write potion output_id");
-        VarInt(mix.output_meta)
-            .write(&mut tail_bytes)
-            .expect("Failed to write potion output_meta");
-    }
-
-    // [9] container_mixes
-    let container_mix_count =
-        u32::try_from(doc.container_mixes.len()).expect("container_mix count fits in u32");
-    VarUInt(container_mix_count)
-        .write(&mut tail_bytes)
-        .expect("Failed to write container_mix count");
-    for mix in &doc.container_mixes {
-        let input_id = *runtime_items
-            .get(&mix.input_id)
-            .unwrap_or_else(|| panic!("Missing runtime item state for {}", mix.input_id));
-        let reagent_id = *runtime_items
-            .get(&mix.reagent_id)
-            .unwrap_or_else(|| panic!("Missing runtime item state for {}", mix.reagent_id));
-        let output_id = *runtime_items
-            .get(&mix.output_id)
-            .unwrap_or_else(|| panic!("Missing runtime item state for {}", mix.output_id));
-        VarInt(i32::from(input_id))
-            .write(&mut tail_bytes)
-            .expect("Failed to write container input_id");
-        VarInt(i32::from(reagent_id))
-            .write(&mut tail_bytes)
-            .expect("Failed to write container reagent_id");
-        VarInt(i32::from(output_id))
-            .write(&mut tail_bytes)
-            .expect("Failed to write container output_id");
-    }
-
-    // [10] material_reducers (empty)
-    VarUInt(0)
-        .write(&mut tail_bytes)
-        .expect("Failed to write material_reducers count");
-
-    let shaped_len = shaped_bytes.len();
-    let shaped_lit = Literal::byte_string(&shaped_bytes);
-    let shapeless_len = shapeless_bytes.len();
-    let shapeless_lit = Literal::byte_string(&shapeless_bytes);
-    let tail_len = tail_bytes.len();
-    let tail_lit = Literal::byte_string(&tail_bytes);
-
-    let stonecutter_len = stonecutter_recipes.len();
-    let stonecutter_tokens = stonecutter_recipes.iter().map(|entry| {
-        let network_id = entry.network_id;
-        let output_item_id = entry.output_item_id;
-        let output_aux_value = entry.output_aux_value;
-        let output_count = entry.output_count;
+    let potion_mixes = doc.potion_mixes.iter().map(|mix| {
+        let [input, reagent, output] = [&mix.input_id, &mix.reagent_id, &mix.output_id]
+            .map(|id| i32::from(items.runtime_id(id)));
+        let PotionMixJson {
+            input_meta,
+            reagent_meta,
+            output_meta,
+            ..
+        } = mix;
         quote! {
-            StonecutterRecipe {
-                network_id: #network_id,
-                output_item_id: #output_item_id,
-                output_aux_value: #output_aux_value,
-                output_count: #output_count,
+            PotionMixDataEntry {
+                from_potion_id: #input,
+                from_item_aux: #input_meta,
+                reagent_item_id: #reagent,
+                reagent_item_aux: #reagent_meta,
+                to_potion_id: #output,
+                to_item_aux: #output_meta,
+            }
+        }
+    });
+    let container_mixes = doc.container_mixes.iter().map(|mix| {
+        let [input, reagent, output] = [&mix.input_id, &mix.reagent_id, &mix.output_id]
+            .map(|id| i32::from(items.runtime_id(id)));
+        quote! {
+            ContainerMixDataEntry {
+                from_item_id: #input,
+                reagent_item_id: #reagent,
+                to_item_id: #output,
             }
         }
     });
 
     quote! {
+        use pumpkin_nbt::{NbtCompoundInit, NbtInit, NbtTagInit};
+
+        pub enum ItemDescriptor {
+            Empty,
+            ItemName { full_name: &'static str, aux_value: i32 },
+            ItemTag { item_tag: &'static str },
+        }
+
+        pub struct RecipeIngredient {
+            pub descriptor: ItemDescriptor,
+            pub stack_size: i32,
+        }
+
+        pub struct NetworkItemDescriptor {
+            pub id: i16,
+            pub stack_size: u16,
+            pub aux_value: u32,
+            pub block_runtime_id: i32,
+            pub nbt_data: Option<NbtInit>,
+        }
+
+        pub struct ShapedRecipePayload {
+            pub recipe_id: &'static str,
+            pub width: i32,
+            pub height: i32,
+            pub input: &'static [RecipeIngredient],
+            pub output: &'static [NetworkItemDescriptor],
+            pub uuid: u128,
+            pub block: &'static str,
+            pub priority: i32,
+            pub assume_symmetry: bool,
+            pub recipe_network_id: u32,
+        }
+
+        pub struct ShapelessRecipePayload {
+            pub recipe_id: &'static str,
+            pub input: &'static [RecipeIngredient],
+            pub output: &'static [NetworkItemDescriptor],
+            pub uuid: u128,
+            pub block: &'static str,
+            pub priority: i32,
+            pub recipe_network_id: u32,
+        }
+
+        pub struct MultiRecipePayload {
+            pub multi_recipe_uuid: u128,
+            pub net_id: u32,
+        }
+
+        pub struct SmithingTransformRecipePayload {
+            pub recipe_id: &'static str,
+            pub template_ingredient: RecipeIngredient,
+            pub base_ingredient: RecipeIngredient,
+            pub addition_ingredient: RecipeIngredient,
+            pub result: NetworkItemDescriptor,
+            pub tag: &'static str,
+            pub net_id: u32,
+        }
+
+        pub struct SmithingTrimRecipePayload {
+            pub recipe_id: &'static str,
+            pub template_ingredient: RecipeIngredient,
+            pub base_ingredient: RecipeIngredient,
+            pub addition_ingredient: RecipeIngredient,
+            pub tag: &'static str,
+            pub net_id: u32,
+        }
+
+        pub struct PotionMixDataEntry {
+            pub from_potion_id: i32,
+            pub from_item_aux: i32,
+            pub reagent_item_id: i32,
+            pub reagent_item_aux: i32,
+            pub to_potion_id: i32,
+            pub to_item_aux: i32,
+        }
+
+        pub struct ContainerMixDataEntry {
+            pub from_item_id: i32,
+            pub reagent_item_id: i32,
+            pub to_item_id: i32,
+        }
+
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub struct StonecutterRecipe {
             pub network_id: u32,
@@ -787,22 +643,64 @@ pub fn build() -> TokenStream {
             pub output_count: u16,
         }
 
-        pub const SHAPED_COUNT: u32 = #shaped_count;
-        pub const SHAPELESS_COUNT: u32 = #shapeless_count;
-        pub const MULTI_COUNT: u32 = #multi_count;
-        pub const USER_DATA_SHAPELESS_COUNT: u32 = #user_data_shapeless_count;
-        pub const SMITHING_TRANSFORM_COUNT: u32 = #smithing_transform_count;
-        pub const SMITHING_TRIM_COUNT: u32 = #smithing_trim_count;
-        pub const POTION_MIX_COUNT: u32 = #potion_mix_count;
-        pub const CONTAINER_MIX_COUNT: u32 = #container_mix_count;
+        const EMPTY: RecipeIngredient = RecipeIngredient {
+            descriptor: ItemDescriptor::Empty,
+            stack_size: 0,
+        };
+
+        const fn item(full_name: &'static str, aux_value: i32, stack_size: i32) -> RecipeIngredient {
+            RecipeIngredient {
+                descriptor: ItemDescriptor::ItemName { full_name, aux_value },
+                stack_size,
+            }
+        }
+
+        const fn tag(item_tag: &'static str, stack_size: i32) -> RecipeIngredient {
+            RecipeIngredient {
+                descriptor: ItemDescriptor::ItemTag { item_tag },
+                stack_size,
+            }
+        }
+
+        const fn output(
+            id: i16,
+            stack_size: u16,
+            aux_value: u32,
+            block_runtime_id: i32,
+        ) -> NetworkItemDescriptor {
+            NetworkItemDescriptor { id, stack_size, aux_value, block_runtime_id, nbt_data: None }
+        }
+
+        const fn output_nbt(
+            id: i16,
+            stack_size: u16,
+            aux_value: u32,
+            block_runtime_id: i32,
+            nbt_data: NbtInit,
+        ) -> NetworkItemDescriptor {
+            NetworkItemDescriptor {
+                id,
+                stack_size,
+                aux_value,
+                block_runtime_id,
+                nbt_data: Some(nbt_data),
+            }
+        }
+
+        /// The first number free for recipes that are added at runtime.
         pub const NEXT_RECIPE_NETWORK_ID: u32 = #next_net_id;
 
-        pub const STONECUTTER_RECIPES: &[StonecutterRecipe; #stonecutter_len] = &[
-            #(#stonecutter_tokens),*
-        ];
-
-        pub const SHAPED_RECIPES: &[u8; #shaped_len] = #shaped_lit;
-        pub const SHAPELESS_RECIPES: &[u8; #shapeless_len] = #shapeless_lit;
-        pub const TAIL_SECTIONS: &[u8; #tail_len] = #tail_lit;
+        pub static SHAPED_RECIPES: &[ShapedRecipePayload] = &[#(#shaped),*];
+        pub static SHAPELESS_RECIPES: &[ShapelessRecipePayload] = &[#(#shapeless_recipes),*];
+        pub static MULTI_RECIPES: &[MultiRecipePayload] = &[#(#multi),*];
+        pub static USER_DATA_SHAPELESS_RECIPES: &[ShapelessRecipePayload] =
+            &[#(#user_data_shapeless),*];
+        pub static SMITHING_TRANSFORM_RECIPES: &[SmithingTransformRecipePayload] =
+            &[#(#smithing_transform),*];
+        pub static SMITHING_TRIM_RECIPES: &[SmithingTrimRecipePayload] = &[#(#smithing_trim),*];
+        pub static POTION_MIXES: &[PotionMixDataEntry] = &[#(#potion_mixes),*];
+        pub static CONTAINER_MIXES: &[ContainerMixDataEntry] = &[#(#container_mixes),*];
+        /// The stonecutter recipes of [`SHAPELESS_RECIPES`], sorted by `network_id`.
+        pub static STONECUTTER_RECIPES: &[StonecutterRecipe] = &[#(#stonecutter_recipes),*];
     }
 }

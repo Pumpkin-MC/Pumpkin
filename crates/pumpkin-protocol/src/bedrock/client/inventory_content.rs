@@ -3,7 +3,7 @@
 use pumpkin_macros::packet;
 
 use crate::{
-    bedrock::network_item::{FullContainerName, NetworkItemStackDescriptor},
+    bedrock::types::{FullContainerName, NetworkItemStackDescriptor},
     codec::var_uint::VarUInt,
     serial::PacketWrite,
 };

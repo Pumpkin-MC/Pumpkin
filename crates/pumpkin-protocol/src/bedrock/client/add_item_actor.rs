@@ -1,7 +1,7 @@
 // TODO: update inventory
 
 use crate::{
-    bedrock::network_item::ItemStackWrapper,
+    bedrock::types::ItemStackWrapper,
     codec::{var_long::VarLong, var_ulong::VarULong},
     serial::PacketWrite,
 };

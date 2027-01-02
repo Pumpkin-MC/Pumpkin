@@ -1,8 +1,7 @@
 // Last verified for v2169
 
 use crate::{
-    bedrock::network_item::NetworkItemStackDescriptor, codec::var_ulong::VarULong,
-    serial::PacketWrite,
+    bedrock::types::NetworkItemStackDescriptor, codec::var_ulong::VarULong, serial::PacketWrite,
 };
 use pumpkin_macros::packet;
 

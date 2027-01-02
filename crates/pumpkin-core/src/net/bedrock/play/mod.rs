@@ -19,9 +19,6 @@ use pumpkin_protocol::{
             chunk_radius_updated::CChunkRadiusUpdated, container_open::CContainerOpen,
             inventory_content::CInventoryContent, player_hotbar::CPlayerHotbar,
         },
-        network_item::{
-            ContainerName, FullContainerName, NetworkItemDescriptor, NetworkItemStackDescriptor,
-        },
         server::{
             actor_event::{ActorEventID, SActorEvent},
             animate::{AnimateAction, SAnimate},
@@ -42,6 +39,9 @@ use pumpkin_protocol::{
             respawn::SRespawn,
             set_local_player_as_initialized::SSetLocalPlayerAsInitialized,
             text::SText,
+        },
+        types::{
+            ContainerName, FullContainerName, NetworkItemDescriptor, NetworkItemStackDescriptor,
         },
     },
     codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},

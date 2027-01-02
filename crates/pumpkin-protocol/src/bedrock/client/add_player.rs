@@ -1,5 +1,5 @@
 use crate::{
-    bedrock::{client::GameType, network_item::NetworkItemStackDescriptor},
+    bedrock::{client::GameType, types::NetworkItemStackDescriptor},
     codec::var_ulong::VarULong,
     serial::PacketWrite,
 };

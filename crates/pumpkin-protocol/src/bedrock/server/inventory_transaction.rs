@@ -3,7 +3,7 @@ use std::io::{Error, ErrorKind, Read};
 use pumpkin_macros::packet;
 use pumpkin_util::math::position::BlockPos;
 
-use crate::bedrock::network_item::NetworkItemDescriptor;
+use crate::bedrock::types::NetworkItemDescriptor;
 use crate::{
     codec::{var_int::VarInt, var_uint::VarUInt, var_ulong::VarULong},
     serial::PacketRead,

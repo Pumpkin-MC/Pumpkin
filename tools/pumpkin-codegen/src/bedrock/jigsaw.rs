@@ -131,6 +131,7 @@ fn transcode_payload<'a, R: NbtReadHelper<'a>, W: NbtWriteHelper>(
     }
 }
 
+// TODO: generate a `NbtInit` instead of packet bytes, like the outputs in `recipe.rs`.
 pub fn build() -> TokenStream {
     let raw_java_nbt = read_gzip("bedrock/jigsaw_structure_data.nbt");
 

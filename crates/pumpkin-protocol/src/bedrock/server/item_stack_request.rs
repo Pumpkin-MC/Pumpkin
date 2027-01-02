@@ -1,7 +1,7 @@
 use std::io::{Error, ErrorKind, Read};
 
 use crate::{
-    bedrock::network_item::FullContainerName,
+    bedrock::types::FullContainerName,
     codec::{var_int::VarInt, var_uint::VarUInt},
     serial::{PacketRead, PacketWrite},
 };
@@ -338,7 +338,7 @@ impl PacketRead for SItemStackRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bedrock::network_item::ContainerName;
+    use crate::bedrock::types::ContainerName;
 
     #[test]
     fn stack_request_slot_uses_raw_i32_network_id() {

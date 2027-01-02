@@ -2,9 +2,7 @@ use std::io::{Error, Write};
 
 use pumpkin_macros::packet;
 
-use crate::{
-    bedrock::network_item::NetworkItemDescriptor, codec::var_uint::VarUInt, serial::PacketWrite,
-};
+use crate::{bedrock::types::NetworkItemDescriptor, codec::var_uint::VarUInt, serial::PacketWrite};
 
 /// Sent by the server to populate the creative inventory menu with item categories, groups, and items.
 #[packet(145)]

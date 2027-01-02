@@ -22,7 +22,7 @@ use pumpkin_protocol::bedrock::client::start_game::{
 };
 use pumpkin_protocol::bedrock::client::update_attributes::{AttributeData, CUpdateAttributes};
 use pumpkin_protocol::bedrock::client::{CBiomeDefinitionList, CJigsawStructureData, CVoxelShapes};
-use pumpkin_protocol::bedrock::network_item::NetworkItemDescriptor;
+use pumpkin_protocol::bedrock::types::NetworkItemDescriptor;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::codec::var_long::VarLong;
 use pumpkin_protocol::codec::var_uint::VarUInt;

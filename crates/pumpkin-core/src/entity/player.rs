@@ -483,8 +483,8 @@ pub const MINE_BLOCK_EXHAUSTION: f32 = 0.005; // Vanilla: 0.005F
 const fn bedrock_container_slot(
     window_type: Option<WindowType>,
     slot_idx: usize,
-) -> Option<(pumpkin_protocol::bedrock::network_item::ContainerName, u8)> {
-    use pumpkin_protocol::bedrock::network_item::ContainerName;
+) -> Option<(pumpkin_protocol::bedrock::types::ContainerName, u8)> {
+    use pumpkin_protocol::bedrock::types::ContainerName;
     match window_type {
         Some(WindowType::Crafting) => match slot_idx {
             0 => Some((ContainerName::CreatedOutput, 0)),
@@ -587,8 +587,8 @@ const fn bedrock_container_slot(
 const fn bedrock_mount_slot(
     equip_slot: usize,
     slot_idx: usize,
-) -> Option<(pumpkin_protocol::bedrock::network_item::ContainerName, u8)> {
-    use pumpkin_protocol::bedrock::network_item::ContainerName;
+) -> Option<(pumpkin_protocol::bedrock::types::ContainerName, u8)> {
+    use pumpkin_protocol::bedrock::types::ContainerName;
     if slot_idx == equip_slot {
         Some((ContainerName::HorseEquip, 0))
     } else if slot_idx >= MountScreenHandler::SLOT_INVENTORY_START {
@@ -11196,7 +11196,7 @@ impl InventoryPlayer for Player {
                     client::{
                         inventory_content::CInventoryContent, inventory_slot::CInventorySlot,
                     },
-                    network_item::{ContainerName, FullContainerName, NetworkItemStackDescriptor},
+                    types::{ContainerName, FullContainerName, NetworkItemStackDescriptor},
                 };
                 use pumpkin_protocol::codec::var_uint::VarUInt;
 
@@ -11372,7 +11372,7 @@ impl InventoryPlayer for Player {
             ClientPlatform::Bedrock(bedrock) => {
                 use pumpkin_protocol::bedrock::{
                     client::inventory_slot::CInventorySlot,
-                    network_item::{ContainerName, FullContainerName, NetworkItemStackDescriptor},
+                    types::{ContainerName, FullContainerName, NetworkItemStackDescriptor},
                 };
                 use pumpkin_protocol::codec::var_uint::VarUInt;
 
@@ -11447,7 +11447,7 @@ impl InventoryPlayer for Player {
             ClientPlatform::Bedrock(bedrock) => {
                 use pumpkin_protocol::bedrock::{
                     client::inventory_content::CInventoryContent,
-                    network_item::{ContainerName, FullContainerName, NetworkItemStackDescriptor},
+                    types::{ContainerName, FullContainerName, NetworkItemStackDescriptor},
                 };
                 use pumpkin_protocol::codec::var_uint::VarUInt;
 
@@ -11807,7 +11807,7 @@ mod tests {
     use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
     use pumpkin_protocol::{
         ConnectionState,
-        bedrock::network_item::ContainerName,
+        bedrock::types::ContainerName,
         java::{
             client::play::{CKeepAlive, CTransfer},
             packet_decoder::TCPNetworkDecoder,
