@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::{
-    BlockInteraction, Explosion, ExplosionDamageCalculator, SimpleExplosionDamageCalculator,
+    BlockInteraction, Explosion, ExplosionDamageCalculator, SimpleExplosionDamageCalculator, World,
     add_or_append_stack,
 };
 use crate::block::entities::creaking_heart::CreakingHeartBlockEntity;
@@ -337,38 +337,91 @@ async fn cached_ray_march_matches_the_stepwise_march() -> Result<(), Box<dyn std
         let rolls: Vec<f32> = (0..1352).map(|_| (next() % 1000) as f32 / 1000.0).collect();
         let mut cached_rolls = rolls.iter().copied();
         let mut stepwise_rolls = rolls.iter().copied();
-        let chunks = super::ExplosionChunks::around(&world, center, f64::from(power) * 2.0 + 2.0);
-        let cached =
-            explosion.exploded_positions(&world, &chunks, || cached_rolls.next().unwrap_or(0.5));
+        let mut chunks =
+            super::ExplosionChunks::around(&world, center, f64::from(power) * 2.0 + 1.0);
+        let cached = explosion
+            .exploded_positions(&world, &mut chunks, || cached_rolls.next().unwrap_or(0.5));
         let stepwise =
             stepwise_positions(&explosion, &world, || stepwise_rolls.next().unwrap_or(0.5));
         assert!(!stepwise.is_empty());
         assert_eq!(cached, stepwise, "power {power}, rails {rails}");
+    }
 
-        // Exposure through the cached chunks sees what a clip through the world sees.
-        for _ in 0..40 {
-            let at = Vector3::new(
-                f64::from(next() % 1400) / 100.0 - 7.0,
-                f64::from(next() % 1400) / 100.0 + 57.0,
-                f64::from(next() % 1400) / 100.0 - 7.0,
-            );
-            let body = crate::entity::Entity::new(
-                world.clone(),
-                at,
-                &pumpkin_data::entity::EntityType::ZOMBIE,
-            );
-            chunks.next_pass();
-            let through_cache = Explosion::calculate_exposure(&center, &body, &chunks);
-            let through_world = Explosion::calculate_exposure(&center, &body, world.as_ref());
-            assert_eq!(
-                through_cache.to_bits(),
-                through_world.to_bits(),
-                "at {at:?}"
+    assert_exposure_brick_parity(&world, &mut next);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+fn assert_exposure_brick_parity(world: &Arc<World>, next: &mut impl FnMut() -> u32) {
+    // Clear the center and place a partial stone occluder inside the snapshot so exposure
+    // exercises brick DDA traversal instead of returning 0 from the full-cube center shortcut.
+    let center = Vector3::new(0.37, 64.81, -0.52);
+    let center_block = BlockPos::floored(center.x, center.y, center.z);
+    for dx in 0..=3 {
+        for dy in 0..=1 {
+            world.set_block_state(
+                &BlockPos::new(
+                    center_block.0.x + dx,
+                    center_block.0.y + dy,
+                    center_block.0.z,
+                ),
+                Block::AIR.default_state.id,
+                BlockFlags::FORCE_STATE,
             );
         }
     }
-    world.level.shutdown().await;
-    Ok(())
+    world.set_block_state(
+        &BlockPos::new(center_block.0.x + 2, center_block.0.y, center_block.0.z),
+        Block::STONE_SLAB.default_state.id,
+        BlockFlags::FORCE_STATE,
+    );
+    world.set_block_state(
+        &BlockPos::new(center_block.0.x + 2, center_block.0.y + 1, center_block.0.z),
+        Block::BAMBOO.default_state.id,
+        BlockFlags::FORCE_STATE,
+    );
+    let explosion = Explosion::new(4.0, center, BlockInteraction::Destroy);
+    let mut chunks = super::ExplosionChunks::around(world, center, 4.0 * 2.0 + 1.0);
+    chunks.ensure_exposure_oracle();
+    let mut saw_partial = false;
+    for entity_type in [
+        &pumpkin_data::entity::EntityType::ZOMBIE,
+        &pumpkin_data::entity::EntityType::ITEM,
+    ] {
+        let mut positions = vec![Vector3::new(3.5, 64.3, -0.5)];
+        for _ in 0..40 {
+            positions.push(Vector3::new(
+                f64::from(next() % 1400) / 100.0 - 7.0,
+                f64::from(next() % 1400) / 100.0 + 57.0,
+                f64::from(next() % 1400) / 100.0 - 7.0,
+            ));
+        }
+        for at in positions {
+            let body = crate::entity::Entity::new(world.clone(), at, entity_type);
+            let bbox = body.bounding_box.load();
+            let mut last_exposure = None;
+            let through_oracle = explosion.resolve_entity_exposure(
+                &bbox,
+                super::bbox_to_bits(&bbox),
+                &mut chunks,
+                &mut last_exposure,
+            );
+            let through_world = Explosion::calculate_exposure(&center, &body, world.as_ref());
+            if through_world > 0.0 && through_world < 1.0 {
+                saw_partial = true;
+            }
+            assert_eq!(
+                through_oracle.to_bits(),
+                through_world.to_bits(),
+                "entity {:?} at {at:?}",
+                entity_type.id
+            );
+        }
+    }
+    assert!(
+        saw_partial,
+        "exposure parity test must exercise partial occlusion through brick DDA"
+    );
 }
 
 #[tokio::test]

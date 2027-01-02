@@ -66,15 +66,25 @@ pub trait ExplosionDamageCalculator: Send + Sync {
             .squared_distance_to_vec(&explosion.pos))
         .sqrt()
             / radius;
+        DefaultExplosionDamageCalculator::damage_amount_from_distance(radius, distance, exposure)
+    }
+}
+
+/// Default explosion damage calculator implementing vanilla standard explosion rules.
+///
+/// `block_cache::DEFAULT_RAY_COST` and `SourceCostCache` mirror this default resistance
+/// formula when `Explosion::damage_calculator` is `None`; keep them in sync if this changes.
+pub struct DefaultExplosionDamageCalculator;
+
+impl DefaultExplosionDamageCalculator {
+    #[inline]
+    pub(super) fn damage_amount_from_distance(radius: f64, distance: f64, exposure: f32) -> f32 {
         let damage_multiplier = (1.0 - distance) * exposure as f64;
         // Vanilla scales by the doubled radius, not the power.
         (f64::midpoint(damage_multiplier * damage_multiplier, damage_multiplier) * 7.0 * radius
             + 1.0) as f32
     }
 }
-
-/// Default explosion damage calculator implementing vanilla standard explosion rules.
-pub struct DefaultExplosionDamageCalculator;
 
 impl ExplosionDamageCalculator for DefaultExplosionDamageCalculator {}
 

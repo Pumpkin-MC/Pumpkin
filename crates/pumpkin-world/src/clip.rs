@@ -357,6 +357,8 @@ fn check_block(
     let state = accessor.get_block_state(block_pos);
 
     let block_hit = match context.block {
+        // Keep dynamic `ClipBlock::Collider` branches in sync with `has_collider_hit` below
+        // and `explosion::block_cache::classify_state`.
         ClipBlock::Collider if state.id.to_block() == &Block::MOVING_PISTON => clip_block_shapes(
             accessor
                 .moving_piston_collision_shapes(block_pos)
@@ -429,6 +431,88 @@ pub fn clip(accessor: &(impl BlockAccessor + ?Sized), context: &ClipContext) -> 
         };
         BlockHitResult::miss(to, miss_dir, BlockPos::floored_v(to))
     })
+}
+
+/// Returns whether a ray segment from `from` to `to` hits any block collision shape.
+#[must_use]
+pub fn has_collider_hit(
+    accessor: &(impl BlockAccessor + ?Sized),
+    from: Vector3<f64>,
+    to: Vector3<f64>,
+) -> bool {
+    let delta = to - from;
+    if delta.length_squared() < 1.0e-7 {
+        return false;
+    }
+    let probe = from + delta * 0.001;
+    let inv_x = (delta.x.abs() >= 1e-8).then_some(1.0 / delta.x);
+    let inv_y = (delta.y.abs() >= 1e-8).then_some(1.0 / delta.y);
+    let inv_z = (delta.z.abs() >= 1e-8).then_some(1.0 / delta.z);
+
+    let box_hit = |min: Vector3<f64>, max: Vector3<f64>| -> bool {
+        if min.x <= probe.x
+            && probe.x < max.x
+            && min.y <= probe.y
+            && probe.y < max.y
+            && min.z <= probe.z
+            && probe.z < max.z
+        {
+            return true;
+        }
+        let mut tmin = 0.0f64;
+        let mut tmax = 1.0f64;
+        macro_rules! check_slab {
+            ($inv:expr, $from_a:expr, $min_a:expr, $max_a:expr) => {
+                if let Some(inv_d) = $inv {
+                    let t_near = ($min_a - $from_a) * inv_d;
+                    let t_far = ($max_a - $from_a) * inv_d;
+                    let (t_entry, t_exit) = if inv_d >= 0.0 {
+                        (t_near, t_far)
+                    } else {
+                        (t_far, t_near)
+                    };
+                    if t_entry > tmin {
+                        tmin = t_entry;
+                    }
+                    tmax = tmax.min(t_exit);
+                    if tmax < tmin {
+                        return false;
+                    }
+                } else if $from_a < $min_a || $from_a > $max_a {
+                    return false;
+                }
+            };
+        }
+        check_slab!(inv_x, from.x, min.x, max.x);
+        check_slab!(inv_y, from.y, min.y, max.y);
+        check_slab!(inv_z, from.z, min.z, max.z);
+        tmin > 0.0 && tmin < 1.0
+    };
+
+    traverse_blocks(from, to, |block_pos| {
+        let state_id = accessor.get_block_state_id(block_pos);
+        if state_id == pumpkin_data::BlockStateId::AIR {
+            return None;
+        }
+        let state = BlockState::from_id(state_id);
+        let is_piston = state_id.to_block() == &Block::MOVING_PISTON;
+        if state.collision_shapes.is_empty() && !is_piston {
+            return None;
+        }
+        let origin = block_pos.0.to_f64();
+        let hit = if is_piston {
+            accessor
+                .moving_piston_collision_shapes(block_pos)
+                .into_iter()
+                .any(|shape| box_hit(shape.min + origin, shape.max + origin))
+        } else {
+            state
+                .get_block_collision_shapes_at(block_pos)
+                .any(|shape| box_hit(shape.min + origin, shape.max + origin))
+        };
+        hit.then_some(())
+    })
+    .is_some()
 }
 
 pub fn traverse_blocks<T>(
@@ -896,5 +980,40 @@ mod tests {
                 .clip(&across(bottom).with_visual_viewer(9.5, false))
                 .is_miss()
         );
+    }
+
+    #[test]
+    fn has_collider_hit_matches_clip_collider() {
+        let mut world = TestWorld::new();
+        world.set_block(BlockPos::new(2, 0, 0), &Block::STONE);
+        world.set_block(BlockPos::new(3, 0, 0), &Block::MOVING_PISTON);
+        world.set_block(BlockPos::new(1, 0, 0), &Block::WATER);
+        world.set_block(BlockPos::new(0, -1, 0), &Block::STONE);
+
+        let cases = [
+            (Vector3::new(0.5, 0.5, 0.5), Vector3::new(5.5, 0.5, 0.5)),
+            (Vector3::new(0.5, 0.5, 0.5), Vector3::new(1.5, 0.5, 0.5)),
+            (Vector3::new(3.25, 0.5, -1.0), Vector3::new(3.25, 0.5, 2.0)),
+            (Vector3::new(3.75, 0.5, -1.0), Vector3::new(3.75, 0.5, 2.0)),
+            (Vector3::new(0.5, 0.0, 0.5), Vector3::new(2.5, 1.0, 0.5)),
+            (Vector3::new(0.5, 0.0, 0.5), Vector3::new(0.5, -2.0, 0.5)),
+            (Vector3::new(2.5, 0.5, 0.5), Vector3::new(2.5, 2.5, 0.5)),
+            (Vector3::new(0.5, 0.5, 0.5), Vector3::new(0.5, 0.5, 0.5)),
+        ];
+        for (from, to) in cases {
+            let expected = world
+                .clip(&ClipContext::new(
+                    from,
+                    to,
+                    ClipBlock::Collider,
+                    ClipFluid::None,
+                ))
+                .is_hit();
+            assert_eq!(
+                has_collider_hit(&world, from, to),
+                expected,
+                "mismatch for {from:?} -> {to:?}"
+            );
+        }
     }
 }

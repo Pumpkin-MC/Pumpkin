@@ -25,6 +25,7 @@ impl World {
             .close()
             .await
             .map_err(|error| format!("Regional tick failed during shutdown: {error}"));
+        self.entity_index.clear_explosion_query_cache();
         let save = self.save_for_shutdown().await;
         let close = self.close_storage().await;
         [drain, close, save]
@@ -90,6 +91,7 @@ impl World {
         if let Some(server) = self.server.upgrade() {
             server.plugin_manager.fire(&server, event).await;
         }
+        self.entity_index.clear_explosion_query_cache();
     }
 
     async fn save_forced_chunks(&self) {

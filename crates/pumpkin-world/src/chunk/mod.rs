@@ -246,9 +246,12 @@ impl ChunkEntityData {
 ///
 /// A chunk can be:
 /// - Subchunks: 24 separate subchunks are stored.
+static NEXT_SECTION_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
+
 pub struct ChunkSections {
     pub count: usize,
     pub block_sections: RwLock<Box<[BlockPalette]>>,
+    instance_id: u64,
     block_revision: AtomicU64,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
     pub randomly_ticking_mask: RandomTickMask,
@@ -597,6 +600,7 @@ impl ChunkSections {
         Self {
             count: num_sections,
             block_sections: RwLock::new(block_sections),
+            instance_id: Self::next_instance_id(),
             block_revision: AtomicU64::new(0),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
@@ -623,12 +627,23 @@ impl ChunkSections {
         Self {
             count,
             block_sections: RwLock::new(block_sections),
+            instance_id: Self::next_instance_id(),
             block_revision: AtomicU64::new(0),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
             min_y,
         }
+    }
+
+    pub(crate) fn next_instance_id() -> u64 {
+        NEXT_SECTION_INSTANCE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Monotonic identifier unique to this `ChunkSections` allocation.
+    #[must_use]
+    pub const fn instance_id(&self) -> u64 {
+        self.instance_id
     }
 
     /// Identifies block changes within this chunk's lifetime, including between saves.

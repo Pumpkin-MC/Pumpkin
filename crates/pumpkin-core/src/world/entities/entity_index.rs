@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
+use crate::entity::atomic_math::{AtomicBBox, lock_seq};
 use crate::world::player_search::{MIN_PLAYERS_TO_SORT, PlayerPositions};
 use pumpkin_data::entity::EntityType;
 use pumpkin_util::math::{boundingbox::BoundingBox, vector2::Vector2, vector3::Vector3};
@@ -33,10 +34,60 @@ const SPATIAL_SHARDS: usize = 64;
 const SLOT_LOCKS: usize = 256;
 const MOVE_LOG_SIZE: usize = 1024;
 const MOVE_LOG_MASK: usize = MOVE_LOG_SIZE - 1;
+const COLLISION_SCRATCH_MAX_CAP: usize = 8192;
+
+thread_local! {
+    static COLLISION_SLOTS_SCRATCH: std::cell::Cell<Vec<usize>> = const { std::cell::Cell::new(Vec::new()) };
+    static SEEN_BITS_SCRATCH: std::cell::Cell<Vec<u64>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+fn dedup_slots_bitset(slots: &mut Vec<usize>, entity_len: usize) {
+    if slots.len() <= 1 {
+        return;
+    }
+    let words = entity_len.div_ceil(64);
+    if words == 0 {
+        slots.clear();
+        return;
+    }
+    let mut bits = SEEN_BITS_SCRATCH.take();
+    if bits.len() < words {
+        bits.resize(words, 0);
+    }
+    let mut write = 0usize;
+    for i in 0..slots.len() {
+        let slot = slots[i];
+        let w = slot >> 6;
+        let mask = 1u64 << (slot & 63);
+        if (bits[w] & mask) == 0 {
+            bits[w] |= mask;
+            slots[write] = slot;
+            write += 1;
+        }
+    }
+    slots.truncate(write);
+    // Clear only the words we touched (O(unique slots) instead of O(entity_len)).
+    for &slot in slots.iter() {
+        bits[slot >> 6] = 0;
+    }
+    if bits.capacity() <= COLLISION_SCRATCH_MAX_CAP {
+        SEEN_BITS_SCRATCH.set(bits);
+    }
+}
 
 #[inline]
 const fn move_log_tag(seq: u64) -> u64 {
     (seq & 0x7FFF_FFFF) + 1
+}
+
+#[inline]
+const fn bbox_eq(a: &BoundingBox, b: &BoundingBox) -> bool {
+    a.min.x.to_bits() == b.min.x.to_bits()
+        && a.min.y.to_bits() == b.min.y.to_bits()
+        && a.min.z.to_bits() == b.min.z.to_bits()
+        && a.max.x.to_bits() == b.max.x.to_bits()
+        && a.max.y.to_bits() == b.max.y.to_bits()
+        && a.max.z.to_bits() == b.max.z.to_bits()
 }
 
 #[inline]
@@ -152,6 +203,261 @@ impl ColumnRange {
     }
 }
 
+struct AtomicCellRange {
+    seq: AtomicU64,
+    present: AtomicBool,
+    words: [AtomicU64; 3],
+}
+
+impl AtomicCellRange {
+    #[inline]
+    const fn pack(a: i32, b: i32) -> u64 {
+        (a.cast_unsigned() as u64) | ((b.cast_unsigned() as u64) << 32)
+    }
+
+    #[inline]
+    const fn unpack(word: u64) -> (i32, i32) {
+        (
+            (word as u32).cast_signed(),
+            ((word >> 32) as u32).cast_signed(),
+        )
+    }
+
+    fn new(range: Option<CellRange>) -> Self {
+        let (present, words) = range.map_or((false, [0; 3]), |r| {
+            (
+                true,
+                [
+                    Self::pack(r.min[0], r.min[1]),
+                    Self::pack(r.min[2], r.max[0]),
+                    Self::pack(r.max[1], r.max[2]),
+                ],
+            )
+        });
+        Self {
+            seq: AtomicU64::new(0),
+            present: AtomicBool::new(present),
+            words: words.map(AtomicU64::new),
+        }
+    }
+
+    #[inline]
+    fn load(&self) -> Option<CellRange> {
+        loop {
+            let s1 = self.seq.load(Ordering::Acquire);
+            if s1 & 1 != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let present = self.present.load(Ordering::Relaxed);
+            let w0 = self.words[0].load(Ordering::Relaxed);
+            let w1 = self.words[1].load(Ordering::Relaxed);
+            let w2 = self.words[2].load(Ordering::Relaxed);
+            fence(Ordering::Acquire);
+            if self.seq.load(Ordering::Relaxed) == s1 {
+                if !present {
+                    return None;
+                }
+                let (min_x, min_y) = Self::unpack(w0);
+                let (min_z, max_x) = Self::unpack(w1);
+                let (max_y, max_z) = Self::unpack(w2);
+                return Some(CellRange {
+                    min: [min_x, min_y, min_z],
+                    max: [max_x, max_y, max_z],
+                });
+            }
+        }
+    }
+
+    #[inline]
+    fn store(&self, range: Option<CellRange>) {
+        let s = lock_seq(&self.seq);
+        if let Some(r) = range {
+            self.present.store(true, Ordering::Relaxed);
+            self.words[0].store(Self::pack(r.min[0], r.min[1]), Ordering::Relaxed);
+            self.words[1].store(Self::pack(r.min[2], r.max[0]), Ordering::Relaxed);
+            self.words[2].store(Self::pack(r.max[1], r.max[2]), Ordering::Relaxed);
+        } else {
+            self.present.store(false, Ordering::Relaxed);
+        }
+        self.seq.store(s.wrapping_add(2), Ordering::Release);
+    }
+
+    #[inline]
+    fn swap(&self, range: Option<CellRange>) -> Option<CellRange> {
+        let s = lock_seq(&self.seq);
+        let prev = self.present.load(Ordering::Relaxed).then(|| {
+            let (min_x, min_y) = Self::unpack(self.words[0].load(Ordering::Relaxed));
+            let (min_z, max_x) = Self::unpack(self.words[1].load(Ordering::Relaxed));
+            let (max_y, max_z) = Self::unpack(self.words[2].load(Ordering::Relaxed));
+            CellRange {
+                min: [min_x, min_y, min_z],
+                max: [max_x, max_y, max_z],
+            }
+        });
+        if let Some(r) = range {
+            self.present.store(true, Ordering::Relaxed);
+            self.words[0].store(Self::pack(r.min[0], r.min[1]), Ordering::Relaxed);
+            self.words[1].store(Self::pack(r.min[2], r.max[0]), Ordering::Relaxed);
+            self.words[2].store(Self::pack(r.max[1], r.max[2]), Ordering::Relaxed);
+        } else {
+            self.present.store(false, Ordering::Relaxed);
+        }
+        self.seq.store(s.wrapping_add(2), Ordering::Release);
+        prev
+    }
+}
+
+struct AtomicColumnRange {
+    seq: AtomicU64,
+    present: AtomicBool,
+    words: [AtomicU64; 2],
+}
+
+impl AtomicColumnRange {
+    fn new(range: Option<ColumnRange>) -> Self {
+        let (present, words) = range.map_or((false, [0; 2]), |r| {
+            (
+                true,
+                [
+                    AtomicCellRange::pack(r.min[0], r.min[1]),
+                    AtomicCellRange::pack(r.max[0], r.max[1]),
+                ],
+            )
+        });
+        Self {
+            seq: AtomicU64::new(0),
+            present: AtomicBool::new(present),
+            words: words.map(AtomicU64::new),
+        }
+    }
+
+    #[inline]
+    fn load(&self) -> Option<ColumnRange> {
+        loop {
+            let s1 = self.seq.load(Ordering::Acquire);
+            if s1 & 1 != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let present = self.present.load(Ordering::Relaxed);
+            let w0 = self.words[0].load(Ordering::Relaxed);
+            let w1 = self.words[1].load(Ordering::Relaxed);
+            fence(Ordering::Acquire);
+            if self.seq.load(Ordering::Relaxed) == s1 {
+                if !present {
+                    return None;
+                }
+                return Some(ColumnRange {
+                    min: AtomicCellRange::unpack(w0).into(),
+                    max: AtomicCellRange::unpack(w1).into(),
+                });
+            }
+        }
+    }
+
+    #[inline]
+    fn store(&self, range: Option<ColumnRange>) {
+        let s = lock_seq(&self.seq);
+        if let Some(r) = range {
+            self.present.store(true, Ordering::Relaxed);
+            self.words[0].store(AtomicCellRange::pack(r.min[0], r.min[1]), Ordering::Relaxed);
+            self.words[1].store(AtomicCellRange::pack(r.max[0], r.max[1]), Ordering::Relaxed);
+        } else {
+            self.present.store(false, Ordering::Relaxed);
+        }
+        self.seq.store(s.wrapping_add(2), Ordering::Release);
+    }
+
+    #[inline]
+    fn swap(&self, range: Option<ColumnRange>) -> Option<ColumnRange> {
+        let s = lock_seq(&self.seq);
+        let prev = self.present.load(Ordering::Relaxed).then(|| ColumnRange {
+            min: AtomicCellRange::unpack(self.words[0].load(Ordering::Relaxed)).into(),
+            max: AtomicCellRange::unpack(self.words[1].load(Ordering::Relaxed)).into(),
+        });
+        if let Some(r) = range {
+            self.present.store(true, Ordering::Relaxed);
+            self.words[0].store(AtomicCellRange::pack(r.min[0], r.min[1]), Ordering::Relaxed);
+            self.words[1].store(AtomicCellRange::pack(r.max[0], r.max[1]), Ordering::Relaxed);
+        } else {
+            self.present.store(false, Ordering::Relaxed);
+        }
+        self.seq.store(s.wrapping_add(2), Ordering::Release);
+        prev
+    }
+}
+
+struct SlotBucket {
+    slots: Vec<usize>,
+    pos_map: Option<FxHashMap<usize, usize>>,
+}
+
+impl SlotBucket {
+    const MAP_THRESHOLD: usize = 512;
+
+    #[inline]
+    fn with_first(slot: usize) -> Self {
+        Self {
+            slots: vec![slot],
+            pos_map: None,
+        }
+    }
+
+    #[inline]
+    const fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    #[inline]
+    fn iter(&self) -> std::slice::Iter<'_, usize> {
+        self.slots.iter()
+    }
+
+    #[inline]
+    fn push(&mut self, slot: usize) {
+        let idx = self.slots.len();
+        self.slots.push(slot);
+        if let Some(map) = &mut self.pos_map {
+            map.insert(slot, idx);
+        } else if self.slots.len() > Self::MAP_THRESHOLD {
+            let mut map = FxHashMap::with_capacity_and_hasher(
+                self.slots.len() * 2,
+                rustc_hash::FxBuildHasher,
+            );
+            for (i, &s) in self.slots.iter().enumerate() {
+                map.insert(s, i);
+            }
+            self.pos_map = Some(map);
+        }
+    }
+
+    #[inline]
+    fn remove(&mut self, slot: usize) {
+        if let Some(map) = &mut self.pos_map {
+            if let Some(pos) = map.remove(&slot) {
+                let last_idx = self.slots.len() - 1;
+                self.slots.swap_remove(pos);
+                if pos != last_idx {
+                    let moved = self.slots[pos];
+                    map.insert(moved, pos);
+                }
+            }
+        } else if let Some(pos) = self.slots.iter().position(|&s| s == slot) {
+            self.slots.swap_remove(pos);
+        }
+    }
+}
+
+/// Result of an explosion entity box query: `(non_player_entities, matched_players)`.
+pub type ExplosionQueryResult = (Arc<Vec<Arc<dyn EntityBase>>>, Vec<Arc<Player>>);
+
+/// Outcome of updating an entity's bounds in the spatial index.
+enum BoundsUpdate {
+    Unchanged,
+    Changed(Option<BoundingBox>),
+}
+
 struct Index {
     synced_gen: u64,
     /// Monotonically-ordered tombstoned slots matching registry list order.
@@ -160,27 +466,27 @@ struct Index {
     slots: FxHashMap<i32, usize>,
     uuids: FxHashMap<Uuid, usize>,
     duplicate_uuids: FxHashMap<Uuid, BTreeSet<usize>>,
-    ranges: Vec<AtomicCell<Option<CellRange>>>,
-    column_ranges: Vec<AtomicCell<Option<ColumnRange>>>,
+    ranges: Vec<AtomicCellRange>,
+    column_ranges: Vec<AtomicColumnRange>,
     /// Copy of each entity's bounds, so exact tests skip the entity itself.
-    bounds: Vec<AtomicCell<BoundingBox>>,
+    bounds: Vec<AtomicBBox>,
     types: Vec<&'static EntityType>,
     /// Mobs with game event listeners, in list order.
     listeners: Vec<usize>,
     // Parts can extend beyond the parent box. Keep them out of ticking and saving.
     // Stored as `(owner_entity_id, part)` so removing an owner drops its parts immediately.
     parts: Vec<(i32, Weak<dyn EntityBase>)>,
-    cell_shards: [RwLock<FxHashMap<Cell, Vec<usize>>>; SPATIAL_SHARDS],
+    cell_shards: [RwLock<FxHashMap<Cell, SlotBucket>>; SPATIAL_SHARDS],
     cell_count: AtomicUsize,
     oversized: RwLock<Vec<usize>>,
     oversized_len: AtomicUsize,
-    column_shards: [RwLock<FxHashMap<Column, Vec<usize>>>; SPATIAL_SHARDS],
+    column_shards: [RwLock<FxHashMap<Column, SlotBucket>>; SPATIAL_SHARDS],
     column_count: AtomicUsize,
     column_oversized: RwLock<Vec<usize>>,
     column_oversized_len: AtomicUsize,
     slot_locks: Box<[Mutex<()>; SLOT_LOCKS]>,
-    /// Monotonic counter + ring of `(tag << 32) | slot` published on cross-cell/column moves
-    /// before removing from old shards, so concurrent multi-shard readers never miss moving entities.
+    // Published on cross-cell/column moves before removing from old shards so concurrent readers
+    // never miss a moving entity.
     move_seq: AtomicU64,
     move_log: Box<[AtomicU64; MOVE_LOG_SIZE]>,
 }
@@ -308,12 +614,12 @@ impl Index {
             self.parts.push((entity.entity_id, part));
         }
         let bounds = entity.bounding_box.load();
-        self.bounds.push(AtomicCell::new(bounds));
+        self.bounds.push(AtomicBBox::new(bounds));
         let range = Self::entity_range(&bounds);
-        self.ranges.push(AtomicCell::new(range));
+        self.ranges.push(AtomicCellRange::new(range));
         self.insert_cell_mut(slot, range);
         let col_range = Self::entity_column_range(&bounds);
-        self.column_ranges.push(AtomicCell::new(col_range));
+        self.column_ranges.push(AtomicColumnRange::new(col_range));
         self.insert_column_mut(slot, col_range);
     }
 
@@ -383,7 +689,7 @@ impl Index {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 match map.entry(cell) {
                     std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(vec![slot]);
+                        entry.insert(SlotBucket::with_first(slot));
                         *self.cell_count.get_mut() += 1;
                     }
                     std::collections::hash_map::Entry::Occupied(mut entry) => {
@@ -407,8 +713,9 @@ impl Index {
                     .get_mut()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let std::collections::hash_map::Entry::Occupied(mut entry) = map.entry(cell) {
-                    entry.get_mut().retain(|member| *member != slot);
-                    if entry.get().is_empty() {
+                    let members = entry.get_mut();
+                    members.remove(slot);
+                    if members.is_empty() {
                         entry.remove();
                         let count = self.cell_count.get_mut();
                         *count = count.saturating_sub(1);
@@ -433,7 +740,7 @@ impl Index {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 match map.entry(col) {
                     std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(vec![slot]);
+                        entry.insert(SlotBucket::with_first(slot));
                         *self.column_count.get_mut() += 1;
                     }
                     std::collections::hash_map::Entry::Occupied(mut entry) => {
@@ -457,8 +764,9 @@ impl Index {
                     .get_mut()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let std::collections::hash_map::Entry::Occupied(mut entry) = map.entry(col) {
-                    entry.get_mut().retain(|member| *member != slot);
-                    if entry.get().is_empty() {
+                    let members = entry.get_mut();
+                    members.remove(slot);
+                    if members.is_empty() {
                         entry.remove();
                         let count = self.column_count.get_mut();
                         *count = count.saturating_sub(1);
@@ -491,7 +799,7 @@ impl Index {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 match map.entry(cell) {
                     std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(vec![slot]);
+                        entry.insert(SlotBucket::with_first(slot));
                         self.cell_count.fetch_add(1, Ordering::Relaxed);
                     }
                     std::collections::hash_map::Entry::Occupied(mut entry) => {
@@ -524,8 +832,9 @@ impl Index {
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let std::collections::hash_map::Entry::Occupied(mut entry) = map.entry(cell) {
-                    entry.get_mut().retain(|member| *member != slot);
-                    if entry.get().is_empty() {
+                    let members = entry.get_mut();
+                    members.remove(slot);
+                    if members.is_empty() {
                         entry.remove();
                         self.cell_count.fetch_sub(1, Ordering::Relaxed);
                     }
@@ -561,7 +870,7 @@ impl Index {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 match map.entry(col) {
                     std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(vec![slot]);
+                        entry.insert(SlotBucket::with_first(slot));
                         self.column_count.fetch_add(1, Ordering::Relaxed);
                     }
                     std::collections::hash_map::Entry::Occupied(mut entry) => {
@@ -594,8 +903,9 @@ impl Index {
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let std::collections::hash_map::Entry::Occupied(mut entry) = map.entry(col) {
-                    entry.get_mut().retain(|member| *member != slot);
-                    if entry.get().is_empty() {
+                    let members = entry.get_mut();
+                    members.remove(slot);
+                    if members.is_empty() {
                         entry.remove();
                         self.column_count.fetch_sub(1, Ordering::Relaxed);
                     }
@@ -616,10 +926,15 @@ impl Index {
         }
     }
 
-    fn update_bounds(&self, entity_id: i32, bounds: &AtomicCell<BoundingBox>, area: BoundingBox) {
+    fn update_bounds(
+        &self,
+        entity_id: i32,
+        store_entity_bounds: impl FnOnce(BoundingBox),
+        area: BoundingBox,
+    ) -> BoundsUpdate {
         let Some(&slot) = self.slots.get(&entity_id) else {
-            bounds.store(area);
-            return;
+            store_entity_bounds(area);
+            return BoundsUpdate::Changed(None);
         };
         let next = Self::entity_range(&area);
         let next_col = Self::entity_column_range(&area);
@@ -632,13 +947,19 @@ impl Index {
 
         let previous = self.ranges[slot].load();
         let prev_col = self.column_ranges[slot].load();
+        let prev_bounds = self.bounds[slot].load();
         if previous == next && prev_col == next_col {
+            if bbox_eq(&prev_bounds, &area) {
+                store_entity_bounds(area);
+                return BoundsUpdate::Unchanged;
+            }
             self.bounds[slot].store(area);
-            bounds.store(area);
-            return;
+            store_entity_bounds(area);
+            return BoundsUpdate::Changed(Some(prev_bounds));
         }
 
-        if previous != next {
+        let cell_changed = previous != next;
+        if cell_changed {
             self.insert_cell_concurrent(slot, next, previous);
             self.ranges[slot].store(next);
         }
@@ -648,20 +969,21 @@ impl Index {
         }
 
         self.bounds[slot].store(area);
-        bounds.store(area);
+        store_entity_bounds(area);
 
-        // Publish the move before removing from old shards so concurrent multi-shard readers
-        // either observe the new shards/oversized list or pick up `slot` from `move_log`.
+        // Publish the move before removing from old shards so concurrent readers observe either
+        // the new shards or `slot` in `move_log`.
         let seq = self.move_seq.fetch_add(1, Ordering::AcqRel);
         let packed = u32::try_from(slot).map_or(0, |s| (move_log_tag(seq) << 32) | u64::from(s));
         self.move_log[(seq as usize) & MOVE_LOG_MASK].store(packed, Ordering::Release);
 
-        if previous != next {
+        if cell_changed {
             self.remove_cell_concurrent(slot, previous, next);
         }
         if prev_col != next_col {
             self.remove_column_concurrent(slot, prev_col, next_col);
         }
+        BoundsUpdate::Changed(Some(prev_bounds))
     }
 
     fn collect_moved_slots(
@@ -721,12 +1043,21 @@ impl Index {
         area: &BoundingBox,
         matches: impl Fn(&'static EntityType) -> bool,
     ) -> Vec<usize> {
+        self.candidates_with_limit(area, matches, SMALL_QUERY_CELL_LIMIT)
+    }
+
+    fn candidates_with_limit(
+        &self,
+        area: &BoundingBox,
+        matches: impl Fn(&'static EntityType) -> bool,
+        cell_limit: u64,
+    ) -> Vec<usize> {
         let matches = |slot: &usize| self.entities[*slot].is_some() && matches(self.types[*slot]);
         let Some(range) = CellRange::of(area) else {
             return (0..self.entities.len()).filter(matches).collect();
         };
         let seq_before = self.move_seq.load(Ordering::Acquire);
-        let mut slots = if range.count() <= SMALL_QUERY_CELL_LIMIT
+        let mut slots = if range.count() <= cell_limit
             && range.count() <= self.cell_count.load(Ordering::Relaxed) as u64
         {
             let mut slots = Vec::new();
@@ -796,6 +1127,152 @@ impl Index {
         slots
     }
 
+    /// Unordered candidate slots for collision queries, writing into a reusable buffer and
+    /// avoiding O(N log N) sorting in both single-cell and multi-cell cases.
+    /// Returns `true` when `tombstones == 0` and every live slot `0..self.entities.len()` is a
+    /// candidate, letting callers scan the live snapshot directly without copying slot indices.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "handles single-cell, multi-cell, column-grid, and move-log paths with shared fast-exit checks"
+    )]
+    fn collect_unordered_candidates(&self, area: &BoundingBox, out: &mut Vec<usize>) -> bool {
+        let no_tombstones = self.tombstones == 0;
+        let entity_len = self.entities.len();
+        let extend_members = |out: &mut Vec<usize>, members: &[usize]| {
+            if no_tombstones {
+                out.extend_from_slice(members);
+            } else {
+                out.extend(
+                    members
+                        .iter()
+                        .copied()
+                        .filter(|&slot| self.entities[slot].is_some()),
+                );
+            }
+        };
+
+        let Some(range) = CellRange::of(area) else {
+            if no_tombstones {
+                return true;
+            }
+            out.extend((0..entity_len).filter(|&slot| self.entities[slot].is_some()));
+            return false;
+        };
+        let seq_before = self.move_seq.load(Ordering::Acquire);
+        let range_count = range.count();
+        let single_cell = range_count == 1 && self.oversized_len.load(Ordering::Acquire) == 0;
+        if single_cell {
+            let cell = range.min;
+            let shard = self.cell_shards[cell_shard(cell)]
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(members) = shard.get(&cell) {
+                if no_tombstones && members.slots.len() == entity_len {
+                    return true;
+                }
+                extend_members(out, &members.slots);
+            }
+            drop(shard);
+            let seq_after = self.move_seq.load(Ordering::Acquire);
+            if seq_after == seq_before {
+                return false;
+            }
+            if !self.collect_moved_slots(seq_before, seq_after, out, |&slot| {
+                self.entities[slot].is_some()
+            }) {
+                if no_tombstones {
+                    out.clear();
+                    return true;
+                }
+                out.clear();
+                out.extend((0..entity_len).filter(|&slot| self.entities[slot].is_some()));
+                return false;
+            }
+            dedup_slots_bitset(out, entity_len);
+            return false;
+        }
+        if range_count <= SMALL_QUERY_CELL_LIMIT
+            && range_count <= self.cell_count.load(Ordering::Relaxed) as u64
+        {
+            for cell in range.cells() {
+                let shard = self.cell_shards[cell_shard(cell)]
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(members) = shard.get(&cell) {
+                    if no_tombstones && members.slots.len() == entity_len {
+                        out.clear();
+                        return true;
+                    }
+                    extend_members(out, &members.slots);
+                }
+            }
+            if self.oversized_len.load(Ordering::Acquire) > 0 {
+                let oversized = self
+                    .oversized
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                extend_members(out, &oversized);
+            }
+        } else if let Some(col_range) = ColumnRange::of(area, COLUMN_SIZE) {
+            if col_range.count() <= self.column_count.load(Ordering::Relaxed) as u64 {
+                for col in col_range.columns() {
+                    let shard = self.column_shards[column_shard(col)]
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(members) = shard.get(&col) {
+                        if no_tombstones && members.slots.len() == entity_len {
+                            out.clear();
+                            return true;
+                        }
+                        extend_members(out, &members.slots);
+                    }
+                }
+            } else {
+                for shard_lock in &self.column_shards {
+                    let shard = shard_lock
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for (&col, members) in shard.iter() {
+                        if col_range.contains(col) {
+                            if no_tombstones && members.slots.len() == entity_len {
+                                out.clear();
+                                return true;
+                            }
+                            extend_members(out, &members.slots);
+                        }
+                    }
+                }
+            }
+            if self.column_oversized_len.load(Ordering::Acquire) > 0 {
+                let oversized = self
+                    .column_oversized
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                extend_members(out, &oversized);
+            }
+        } else {
+            if no_tombstones {
+                return true;
+            }
+            out.extend((0..entity_len).filter(|&slot| self.entities[slot].is_some()));
+            return false;
+        }
+        let seq_after = self.move_seq.load(Ordering::Acquire);
+        if !self.collect_moved_slots(seq_before, seq_after, out, |&slot| {
+            self.entities[slot].is_some()
+        }) {
+            if no_tombstones {
+                out.clear();
+                return true;
+            }
+            out.clear();
+            out.extend((0..entity_len).filter(|&slot| self.entities[slot].is_some()));
+            return false;
+        }
+        dedup_slots_bitset(out, entity_len);
+        false
+    }
+
     fn entities_in_chunks(&self, chunks: &FxHashSet<Vector2<i32>>) -> Vec<Arc<dyn EntityBase>> {
         let seq_before = self.move_seq.load(Ordering::Acquire);
         let mut slots = Vec::new();
@@ -843,7 +1320,7 @@ struct PlayerIndex {
     uuids: FxHashMap<Uuid, usize>,
     fine_ranges: Vec<Option<ColumnRange>>,
     coarse_ranges: Vec<Option<ColumnRange>>,
-    bounds: Vec<AtomicCell<BoundingBox>>,
+    bounds: Vec<AtomicBBox>,
     fine_cells: FxHashMap<Column, Vec<usize>>,
     fine_oversized: Vec<usize>,
     coarse_cells: FxHashMap<Column, Vec<usize>>,
@@ -892,7 +1369,7 @@ impl PlayerIndex {
             self.slots.insert(entity.entity_id, slot);
             self.uuids.entry(player.gameprofile.id).or_insert(slot);
             let bounds = entity.bounding_box.load();
-            self.bounds.push(AtomicCell::new(bounds));
+            self.bounds.push(AtomicBBox::new(bounds));
             let fine = Self::fine_range(&bounds);
             self.fine_ranges.push(fine);
             Self::insert_into(&mut self.fine_cells, &mut self.fine_oversized, slot, fine);
@@ -1133,12 +1610,37 @@ impl Drop for PendingUuidGuard<'_> {
     }
 }
 
+/// Padded superset snapshot of non-player entities in a region around recent explosions.
+///
+/// Newly spawned entities overlapping `cached_area` are appended incrementally to `added`
+/// in registry order instead of invalidating the snapshot, and entities moving within
+/// `cached_area` keep the snapshot valid. Players are queried separately so newly pushed
+/// non-player entities always stay ordered before players.
+#[expect(
+    clippy::rc_buffer,
+    reason = "uses Arc::make_mut to append newly spawned entities without reallocating"
+)]
+struct ExplosionQueryCache {
+    expected_structural_gen: u64,
+    entry_move_gen: u64,
+    cached_area: BoundingBox,
+    entities: Arc<Vec<Arc<dyn EntityBase>>>,
+    added: Vec<Arc<dyn EntityBase>>,
+}
+
 /// Spatial index for the world's players and other entities.
 pub struct EntityIndex {
     regions: Arc<RegionDirectory>,
     inner: RwLock<Index>,
     players: RwLock<PlayerIndex>,
     pending_uuids: Mutex<FxHashSet<Uuid>>,
+    has_explosion_cache: AtomicBool,
+    cache_area: AtomicBBox,
+    entry_move_gen: AtomicU64,
+    /// Monotonically bumped on every `set_bounds_atomic` change so installing `ExplosionQueryCache`
+    /// never commits a snapshot that raced with a concurrent entity move.
+    bounds_change_gen: AtomicU64,
+    explosion_query_cache: Mutex<Option<ExplosionQueryCache>>,
 }
 
 impl EntityIndex {
@@ -1148,6 +1650,22 @@ impl EntityIndex {
             inner: RwLock::default(),
             players: RwLock::default(),
             pending_uuids: Mutex::default(),
+            has_explosion_cache: AtomicBool::new(false),
+            cache_area: AtomicBBox::new(BoundingBox::new(Vector3::default(), Vector3::default())),
+            entry_move_gen: AtomicU64::new(0),
+            bounds_change_gen: AtomicU64::new(0),
+            explosion_query_cache: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn clear_explosion_query_cache(&self) {
+        if self.has_explosion_cache.load(Ordering::Acquire) {
+            let mut cache = self
+                .explosion_query_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *cache = None;
+            self.has_explosion_cache.store(false, Ordering::Release);
         }
     }
 
@@ -1172,15 +1690,20 @@ impl EntityIndex {
         })
     }
 
-    /// Incrementally tracks a newly appended entity (called under `EntityRegistry::live`).
     pub(super) fn extract_push_meta(entity: &dyn EntityBase) -> (bool, Vec<Weak<dyn EntityBase>>) {
         Index::extract_entity_meta(entity)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "forwards registry generation pairs and pre-extracted entity metadata without relocking"
+    )]
     pub(super) fn on_registry_push(
         &self,
         expected_gen: u64,
         next_gen: u64,
+        expected_structural_gen: u64,
+        next_structural_gen: u64,
         entity: &Arc<dyn EntityBase>,
         is_listener: bool,
         sub_parts: Vec<Weak<dyn EntityBase>>,
@@ -1189,9 +1712,29 @@ impl EntityIndex {
             .inner
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let has_parts = !sub_parts.is_empty();
         if index.synced_gen == expected_gen {
             index.push_entity_with_meta(entity, is_listener, sub_parts);
             index.synced_gen = next_gen;
+        }
+        drop(index);
+        if self.has_explosion_cache.load(Ordering::Acquire) {
+            let mut cache = self
+                .explosion_query_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = cache.as_mut() {
+                if has_parts || entry.expected_structural_gen != expected_structural_gen {
+                    *cache = None;
+                    self.has_explosion_cache.store(false, Ordering::Release);
+                } else {
+                    entry.expected_structural_gen = next_structural_gen;
+                    let b = entity.get_entity().bounding_box.load();
+                    if entry.cached_area.intersects(&b) {
+                        entry.added.push(entity.clone());
+                    }
+                }
+            }
         }
     }
 
@@ -1581,6 +2124,362 @@ impl EntityIndex {
         entities.into_iter()
     }
 
+    /// Collects collidable entity bounding boxes overlapping `area` without changing
+    /// `EntityBase::is_collidable` semantics or allocating temporary `Vec<Arc<_>>` buffers
+    /// on the hot path.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "handles explosion-cache reuse, live-snapshot zero-upgrade path, and weak-upgrade fallback"
+    )]
+    pub(crate) fn collect_collidable_boxes(
+        &self,
+        registry: &EntityRegistry,
+        players: &Arc<PlayerRegistry>,
+        area: &BoundingBox,
+        caller: &dyn EntityBase,
+        out: &mut Vec<BoundingBox>,
+    ) {
+        #[inline]
+        fn check_entity_collider(
+            entity: &Arc<dyn EntityBase>,
+            area: &BoundingBox,
+            self_id: i32,
+            caller: &dyn EntityBase,
+            caller_entity: &crate::entity::Entity,
+            check_removed: bool,
+        ) -> Option<BoundingBox> {
+            #[cfg(debug_assertions)]
+            {
+                let other = entity.get_entity();
+                if (!check_removed || !other.is_removed())
+                    && area.intersects(&other.bounding_box.load())
+                {
+                    crate::world::entities::entity_islands::check_reached(other.entity_id);
+                }
+            }
+            if std::ptr::addr_eq(Arc::as_ptr(entity), caller) {
+                return None;
+            }
+            if !entity.is_collidable(Some(caller)) {
+                return None;
+            }
+            let other = entity.get_entity();
+            if (check_removed && other.is_removed())
+                || other.entity_id == self_id
+                || entity.is_spectator()
+                || caller_entity.is_passenger_of_same_vehicle(other)
+            {
+                return None;
+            }
+            let bbox = other.bounding_box.load();
+            area.intersects(&bbox).then_some(bbox)
+        }
+
+        let caller_entity = caller.get_entity();
+        let self_id = caller_entity.entity_id;
+
+        let mut handled_entities = false;
+        if self.has_explosion_cache.load(Ordering::Acquire) {
+            let structural_gen = registry.structural_gen();
+            let entry_move_gen = self.entry_move_gen.load(Ordering::Acquire);
+            let cached_entities = {
+                let mut cache = self
+                    .explosion_query_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(entry) = cache.as_mut()
+                    && entry.expected_structural_gen == structural_gen
+                    && entry.entry_move_gen == entry_move_gen
+                    && area.min.x >= entry.cached_area.min.x
+                    && area.min.y >= entry.cached_area.min.y
+                    && area.min.z >= entry.cached_area.min.z
+                    && area.max.x <= entry.cached_area.max.x
+                    && area.max.y <= entry.cached_area.max.y
+                    && area.max.z <= entry.cached_area.max.z
+                    && entry.entities.len() + entry.added.len() <= 4096
+                {
+                    if !entry.added.is_empty() {
+                        let vec = Arc::make_mut(&mut entry.entities);
+                        vec.append(&mut entry.added);
+                    }
+                    Some(entry.entities.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(entities) = cached_entities {
+                for entity in entities.iter() {
+                    if let Some(bbox) =
+                        check_entity_collider(entity, area, self_id, caller, caller_entity, true)
+                    {
+                        out.push(bbox);
+                    }
+                }
+                handled_entities = true;
+            }
+        }
+
+        if !handled_entities {
+            enum ScanMode {
+                AllSnapshot,
+                IndexedSnapshot,
+                Fallback,
+            }
+
+            let snapshot = registry.load_guard_if_no_tombstones();
+            let mut scratch = COLLISION_SLOTS_SCRATCH.take();
+            scratch.clear();
+            let mut fallback: Vec<(usize, Arc<dyn EntityBase>)> = Vec::new();
+            let mut parts: Vec<Arc<dyn EntityBase>> = Vec::new();
+            let mode = self.with_index(registry, |index| {
+                let all_slots = index.collect_unordered_candidates(area, &mut scratch);
+                if !index.parts.is_empty() {
+                    parts.extend(
+                        index
+                            .parts
+                            .iter()
+                            .filter_map(|(_, weak)| weak.upgrade())
+                            .filter(|part| part.get_entity().bounding_box.load().intersects(area)),
+                    );
+                }
+                if let Some((snap_gen, ref snap)) = snapshot
+                    && index.tombstones == 0
+                    && index.synced_gen == snap_gen
+                    && registry.live_gen() == snap_gen
+                    && index.entities.len() == snap.len()
+                {
+                    if all_slots {
+                        ScanMode::AllSnapshot
+                    } else {
+                        ScanMode::IndexedSnapshot
+                    }
+                } else {
+                    if all_slots {
+                        fallback.extend(
+                            (0..index.entities.len())
+                                .filter(|&slot| index.intersects(slot, area))
+                                .filter_map(|slot| {
+                                    index.entities[slot]
+                                        .as_ref()
+                                        .and_then(Weak::upgrade)
+                                        .map(|e| (slot, e))
+                                }),
+                        );
+                    } else {
+                        fallback.extend(
+                            scratch
+                                .iter()
+                                .copied()
+                                .filter(|&slot| index.intersects(slot, area))
+                                .filter_map(|slot| {
+                                    index.entities[slot]
+                                        .as_ref()
+                                        .and_then(Weak::upgrade)
+                                        .map(|e| (slot, e))
+                                }),
+                        );
+                    }
+                    ScanMode::Fallback
+                }
+            });
+            match mode {
+                ScanMode::AllSnapshot => {
+                    if let Some((_, ref snap)) = snapshot {
+                        for entity in snap.iter() {
+                            if let Some(bbox) = check_entity_collider(
+                                entity,
+                                area,
+                                self_id,
+                                caller,
+                                caller_entity,
+                                false,
+                            ) {
+                                out.push(bbox);
+                            }
+                        }
+                    }
+                }
+                ScanMode::IndexedSnapshot => {
+                    if let Some((_, ref snap)) = snapshot {
+                        let mut hits: Vec<(usize, BoundingBox)> = Vec::new();
+                        for &slot in &scratch {
+                            if let Some(bbox) = check_entity_collider(
+                                &snap[slot],
+                                area,
+                                self_id,
+                                caller,
+                                caller_entity,
+                                false,
+                            ) {
+                                hits.push((slot, bbox));
+                            }
+                        }
+                        if hits.len() > 1 {
+                            hits.sort_unstable_by_key(|&(slot, _)| slot);
+                        }
+                        out.extend(hits.into_iter().map(|(_, bbox)| bbox));
+                    }
+                }
+                ScanMode::Fallback => {
+                    let mut hits: Vec<(usize, BoundingBox)> = Vec::new();
+                    for &(slot, ref entity) in &fallback {
+                        if let Some(bbox) = check_entity_collider(
+                            entity,
+                            area,
+                            self_id,
+                            caller,
+                            caller_entity,
+                            false,
+                        ) {
+                            hits.push((slot, bbox));
+                        }
+                    }
+                    if hits.len() > 1 {
+                        hits.sort_unstable_by_key(|&(slot, _)| slot);
+                    }
+                    out.extend(hits.into_iter().map(|(_, bbox)| bbox));
+                }
+            }
+            if scratch.capacity() <= COLLISION_SCRATCH_MAX_CAP {
+                COLLISION_SLOTS_SCRATCH.set(scratch);
+            }
+            for part in &parts {
+                if let Some(bbox) =
+                    check_entity_collider(part, area, self_id, caller, caller_entity, false)
+                {
+                    out.push(bbox);
+                }
+            }
+        }
+
+        if !players.is_empty() {
+            for player in self.query_players(players, *area) {
+                let entity: Arc<dyn EntityBase> = player;
+                if let Some(bbox) =
+                    check_entity_collider(&entity, area, self_id, caller, caller_entity, false)
+                {
+                    out.push(bbox);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn query_explosion_box(
+        &self,
+        registry: &EntityRegistry,
+        players: &Arc<PlayerRegistry>,
+        area: BoundingBox,
+    ) -> ExplosionQueryResult {
+        let matched_players: Vec<Arc<Player>> = if players.is_empty() {
+            Vec::new()
+        } else {
+            self.query_players(players, area).collect()
+        };
+        let structural_gen = registry.structural_gen();
+        let entry_move_gen = self.entry_move_gen.load(Ordering::Acquire);
+        let bounds_before = self.bounds_change_gen.load(Ordering::Acquire);
+
+        if self.has_explosion_cache.load(Ordering::Acquire) {
+            let mut cache = self
+                .explosion_query_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = cache.as_mut()
+                && entry.expected_structural_gen == structural_gen
+                && entry.entry_move_gen == entry_move_gen
+                && area.min.x >= entry.cached_area.min.x
+                && area.min.y >= entry.cached_area.min.y
+                && area.min.z >= entry.cached_area.min.z
+                && area.max.x <= entry.cached_area.max.x
+                && area.max.y <= entry.cached_area.max.y
+                && area.max.z <= entry.cached_area.max.z
+            {
+                if !entry.added.is_empty() {
+                    let vec = Arc::make_mut(&mut entry.entities);
+                    vec.append(&mut entry.added);
+                    // Compact dead entries when most of the leading entries have been removed.
+                    if vec.len() >= 512 {
+                        let dead = vec
+                            .iter()
+                            .take(64)
+                            .filter(|e| e.get_entity().is_removed())
+                            .count();
+                        if dead >= 48 {
+                            vec.retain(|e| !e.get_entity().is_removed());
+                        }
+                    }
+                }
+                return (entry.entities.clone(), matched_players);
+            }
+        }
+
+        // Pad the cached box slightly for typical blasts so nearby explosions in a chain
+        // reuse one superset snapshot without over-scanning distant entities.
+        let span_x = area.max.x - area.min.x;
+        let pad = if span_x <= 32.0 { 2.0 } else { 0.0 };
+        let cached_area = if pad > 0.0 {
+            area.expand_all(pad)
+        } else {
+            area
+        };
+        let (entities, has_parts) = self.with_index(registry, |index| {
+            let slots = index.candidates_with_limit(&cached_area, |_| true, 256);
+            let entities: Vec<Arc<dyn EntityBase>> = slots
+                .into_iter()
+                .filter(|&slot| index.intersects(slot, &cached_area))
+                .filter_map(|slot| index.entities[slot].as_ref().and_then(Weak::upgrade))
+                .collect();
+            let parts: Vec<_> = index
+                .parts
+                .iter()
+                .filter_map(|(_, weak)| weak.upgrade())
+                .filter(|part| {
+                    part.get_entity()
+                        .bounding_box
+                        .load()
+                        .intersects(&cached_area)
+                })
+                .collect();
+            let has_parts = !index.parts.is_empty();
+            let mut out = entities;
+            out.extend(parts);
+            (out, has_parts)
+        });
+
+        let result = Arc::new(entities);
+        let structural_after = registry.structural_gen();
+        let entry_move_after = self.entry_move_gen.load(Ordering::Acquire);
+        let bounds_after = self.bounds_change_gen.load(Ordering::Acquire);
+        if pad > 0.0
+            && !has_parts
+            && structural_after == structural_gen
+            && entry_move_after == entry_move_gen
+            && bounds_after == bounds_before
+        {
+            // Install `cache_area` and verify `bounds_change_gen` while holding the cache lock so
+            // no reader can observe a snapshot that raced with a concurrent `set_bounds_atomic` move.
+            let mut cache = self
+                .explosion_query_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.cache_area.store(cached_area);
+            *cache = Some(ExplosionQueryCache {
+                expected_structural_gen: structural_gen,
+                entry_move_gen,
+                cached_area,
+                entities: result.clone(),
+                added: Vec::new(),
+            });
+            self.has_explosion_cache.store(true, Ordering::SeqCst);
+            if self.bounds_change_gen.load(Ordering::SeqCst) != bounds_before {
+                *cache = None;
+                self.has_explosion_cache.store(false, Ordering::Release);
+            }
+            drop(cache);
+        }
+        (result, matched_players)
+    }
+
     pub fn by_id(&self, registry: &EntityRegistry, id: i32) -> Option<Arc<dyn EntityBase>> {
         self.with_index(registry, |index| {
             let slot = *index.slots.get(&id)?;
@@ -1618,20 +2517,31 @@ impl EntityIndex {
         Some(registry[slot].clone())
     }
 
-    pub fn set_bounds(&self, entity_id: i32, bounds: &AtomicCell<BoundingBox>, area: BoundingBox) {
+    pub(crate) fn set_bounds_atomic(&self, entity_id: i32, bounds: &AtomicBBox, area: BoundingBox) {
         self.regions
             .update_member_bounds(RegionMember::Entity(entity_id), &area);
         let index = self
             .inner
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        index.update_bounds(entity_id, bounds, area);
+        if let BoundsUpdate::Changed(prev_opt) =
+            index.update_bounds(entity_id, |b| bounds.store(b), area)
+        {
+            self.bounds_change_gen.fetch_add(1, Ordering::SeqCst);
+            if self.has_explosion_cache.load(Ordering::SeqCst) {
+                let cached = self.cache_area.load();
+                if area.intersects(&cached) && prev_opt.is_none_or(|prev| !prev.intersects(&cached))
+                {
+                    self.entry_move_gen.fetch_add(1, Ordering::Release);
+                }
+            }
+        }
     }
 
-    pub fn set_player_bounds(
+    pub(crate) fn set_player_bounds_atomic(
         &self,
         entity_id: i32,
-        bounds: &AtomicCell<BoundingBox>,
+        bounds: &AtomicBBox,
         area: BoundingBox,
     ) {
         self.regions
