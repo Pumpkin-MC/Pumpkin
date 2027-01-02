@@ -993,7 +993,7 @@ impl LivingEntity {
         equipment_guard: &EntityEquipment,
         overrides: &[(EquipmentSlot, ItemStack)],
     ) -> pumpkin_protocol::bedrock::client::CMobArmorEquipment {
-        use pumpkin_protocol::bedrock::network_item::NetworkItemStackDescriptor;
+        use pumpkin_protocol::bedrock::types::NetworkItemStackDescriptor;
         let slot_desc = |target: &EquipmentSlot| -> NetworkItemStackDescriptor {
             if let Some((_, stack)) = overrides.iter().rfind(|(slot, _)| slot == target) {
                 NetworkItemStackDescriptor::from(stack)

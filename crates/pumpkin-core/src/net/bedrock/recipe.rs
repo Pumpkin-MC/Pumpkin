@@ -9,7 +9,7 @@ use pumpkin_protocol::{
             BedrockRecipe, BedrockShapedRecipe, BedrockShapelessRecipe, ItemDescriptorCount,
             RecipeUnlockRequirement,
         },
-        network_item::NetworkItemDescriptor,
+        types::NetworkItemDescriptor,
     },
     codec::{
         recipe::{
@@ -50,7 +50,7 @@ const MAX_INGREDIENT_VARIANTS: usize = 4096;
 
 /// Builds dynamic Bedrock recipe entries registered at runtime via [`crate::server::RecipeManager`].
 ///
-/// Vanilla Bedrock recipes are pre-encoded in [`pumpkin_data::bedrock_recipe`].
+/// The vanilla Bedrock recipes are in [`pumpkin_data::bedrock_recipe`].
 // TODO: those keep Bedrock's own tags when a data pack changes them, so its clients miss added
 // items and are refused removed ones. The protocol has no documented packet for tag contents.
 pub fn crafting_data(recipe_manager: &crate::server::RecipeManager) -> Vec<BedrockRecipe> {
@@ -125,7 +125,7 @@ pub fn stonecutter_choice(
 /// `sent` are the dynamic recipes the client got: a reload numbers them anew.
 // TODO: send the recipes again on a reload; until then Bedrock clients keep those from joining.
 fn stonecutter_recipe(sent: &[StonecutterRecipe], recipe_id: u32) -> Option<StonecutterRecipe> {
-    [&STONECUTTER_RECIPES[..], sent]
+    [STONECUTTER_RECIPES, sent]
         .into_iter()
         .find_map(|recipes| {
             let index = recipes

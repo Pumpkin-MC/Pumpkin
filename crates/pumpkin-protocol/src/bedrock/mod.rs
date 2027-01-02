@@ -11,11 +11,11 @@
 
 pub mod client;
 pub mod enum_as_str;
-pub mod network_item;
 pub mod network_stack_latency;
 pub mod packet_decoder;
 pub mod packet_encoder;
 pub mod server;
+pub mod types;
 
 /// Magic packet identifier (`0xfe`) indicating a Bedrock game packet batch envelope.
 pub const BEDROCK_GAME_PACKET: u8 = 0xfe;

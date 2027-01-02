@@ -3,8 +3,7 @@
 use pumpkin_macros::packet;
 
 use crate::{
-    bedrock::network_item::NetworkItemStackDescriptor, codec::var_ulong::VarULong,
-    serial::PacketWrite,
+    bedrock::types::NetworkItemStackDescriptor, codec::var_ulong::VarULong, serial::PacketWrite,
 };
 
 /// Sent by the server to synchronize the armor and body equipment worn by an actor.

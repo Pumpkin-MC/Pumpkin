@@ -1,7 +1,7 @@
 use std::io::{Error, Write};
 
 use crate::{
-    bedrock::network_item::FullContainerName,
+    bedrock::types::FullContainerName,
     codec::{var_int::VarInt, var_uint::VarUInt},
     serial::PacketWrite,
 };

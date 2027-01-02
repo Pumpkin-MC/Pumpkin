@@ -28,11 +28,7 @@ use std::{
 mod advancement;
 mod assets;
 mod attributes;
-mod bedrock_biome;
-mod bedrock_creative;
-mod bedrock_jigsaw;
-mod bedrock_recipe;
-mod bedrock_voxel_shape;
+mod bedrock;
 mod biome;
 mod bitsets;
 mod block;
@@ -87,8 +83,6 @@ mod sound;
 mod sound_category;
 mod spawn_egg;
 mod statistic;
-mod structure_metadata;
-mod structure_template;
 mod structures;
 mod suspicious_effects;
 mod tag;
@@ -101,6 +95,7 @@ mod version;
 mod villager;
 mod wit;
 mod world_event;
+mod worldgen;
 
 /// Output directory where all generated Rust source files are written.
 pub const OUT_DIR: &str = "../../crates/pumpkin-data/src/generated";
@@ -184,11 +179,6 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut build_functions: Vec<Generator> = vec![
         (advancement::build, "advancement.rs"),
-        (bedrock_biome::build, "bedrock_biome.rs"),
-        (bedrock_creative::build, "bedrock_creative.rs"),
-        (bedrock_jigsaw::build, "bedrock_jigsaw.rs"),
-        (bedrock_recipe::build, "bedrock_recipe.rs"),
-        (bedrock_voxel_shape::build, "bedrock_voxel_shape.rs"),
         (packet::build, "packet.rs"),
         (screen::build, "screen.rs"),
         (slot_ranges::build, "slot_ranges.rs"),
@@ -220,8 +210,6 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         (structures::build, "structures.rs"),
         (template_pool::build, "template_pool.rs"),
         (processor_list::build, "processor_list.rs"),
-        (structure_metadata::build, "structure_metadata.rs"),
-        (structure_template::build, "structure_template.rs"),
         (test_instance::build, "test_instance.rs"),
         (test_instance::build_environment, "test_environment.rs"),
         (test_instance::build_function, "test_function.rs"),
@@ -264,7 +252,9 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         (trial_spawner::build, "trial_spawner.rs"),
         (enchantment_provider::build, "enchantment_provider.rs"),
     ];
+    build_functions.extend(bedrock::GENERATORS);
     build_functions.extend(registry::GENERATORS);
+    build_functions.extend(worldgen::GENERATORS);
 
     if filters.is_empty() {
         assert_all_files_have_generators(&build_functions);

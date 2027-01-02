@@ -46,7 +46,7 @@ impl Packets {
         let mut packets = Self::default();
         packets.read("bedrock/server", "", true, "packet");
         packets.read("bedrock/client", "", false, "packet");
-        packets.read("bedrock/network_item.rs", "", false, "packet");
+        packets.read("bedrock/types", "", false, "packet");
         packets.resolve()
     }
 

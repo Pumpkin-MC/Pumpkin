@@ -1,15 +1,11 @@
-use std::{
-    fs,
-    io::{Cursor, Read},
-};
+use crate::assets::read_gzip;
+use std::io::Cursor;
 
-use flate2::read::GzDecoder;
 use proc_macro2::{Literal, TokenStream};
 use pumpkin_nbt::{
     BYTE_ARRAY_ID, BYTE_ID, COMPOUND_ID, DOUBLE_ID, END_ID, FLOAT_ID, INT_ARRAY_ID, INT_ID,
     LIST_ID, LONG_ARRAY_ID, LONG_ID, Nbt, SHORT_ID, STRING_ID,
     deserializer::{NbtReadHelper, NbtReadHelperBedrockNetwork, NbtReadHelperJava},
-    nbt_compress::read_gzip_compound_tag,
     serializer::{NbtWriteHelper, NbtWriteHelperBedrockNetwork},
 };
 use quote::quote;
@@ -135,12 +131,14 @@ fn transcode_payload<'a, R: NbtReadHelper<'a>, W: NbtWriteHelper>(
     }
 }
 
+// TODO: generate a `NbtInit` instead of packet bytes, like the outputs in `recipe.rs`.
 pub fn build() -> TokenStream {
-    let gz_bytes = fs::read("../../assets/bedrock/jigsaw_structure_data.nbt")
-        .expect("Failed to read bedrock/jigsaw_structure_data.nbt");
+    let raw_java_nbt = read_gzip("bedrock/jigsaw_structure_data.nbt");
 
-    let root = read_gzip_compound_tag(Cursor::new(gz_bytes.as_slice()))
-        .expect("Failed to parse bedrock/jigsaw_structure_data.nbt");
+    let root = Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(
+        raw_java_nbt.as_slice(),
+    )))
+    .expect("Failed to parse bedrock/jigsaw_structure_data.nbt");
     let jigsaw_count = root
         .get_list("jigsaws")
         .expect("Missing jigsaws list in jigsaw_structure_data.nbt")
@@ -164,11 +162,6 @@ pub fn build() -> TokenStream {
             && template_pool_count > 0,
         "Empty jigsaw structure lists in jigsaw_structure_data.nbt"
     );
-
-    let mut raw_java_nbt = Vec::new();
-    GzDecoder::new(gz_bytes.as_slice())
-        .read_to_end(&mut raw_java_nbt)
-        .expect("Failed to decompress bedrock/jigsaw_structure_data.nbt");
 
     let mut src_cursor = Cursor::new(raw_java_nbt.as_slice());
     let mut reader = NbtReadHelperJava::new(&mut src_cursor);
