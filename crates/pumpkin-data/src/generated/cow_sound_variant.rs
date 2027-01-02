@@ -3,8 +3,8 @@
 #[repr(u8)]
 pub enum CowSoundVariant {
     #[default]
-    Classic = 0u8,
-    Moody = 1u8,
+    Classic,
+    Moody,
 }
 impl CowSoundVariant {
     pub const ALL: &'static [Self] = &[Self::Classic, Self::Moody];
@@ -25,8 +25,8 @@ impl CowSoundVariant {
     #[must_use]
     pub const fn from_id(id: u8) -> Option<Self> {
         match id {
-            0u8 => Some(Self::Classic),
-            1u8 => Some(Self::Moody),
+            0 => Some(Self::Classic),
+            1 => Some(Self::Moody),
             _ => None,
         }
     }
@@ -114,6 +114,7 @@ impl CowSoundVariant {
             }
         }
     }
+    #[doc = "Returns every vanilla sound variant."]
     #[must_use]
     pub const fn all() -> &'static [Self] {
         Self::ALL

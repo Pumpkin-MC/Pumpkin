@@ -258,6 +258,10 @@ impl Mob for SpiderEntity {
         Some(spider_metadata(&self.mob_entity, self.is_climbing()))
     }
 
+    fn has_audited_tick(&self) -> bool {
+        true
+    }
+
     fn mob_tick(&self, _caller: &dyn EntityBase) {
         tick_wall_climbing(
             self,

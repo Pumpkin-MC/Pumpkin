@@ -68,6 +68,7 @@ pub struct MaterialRuleContext<'a> {
     /// reused for the lifetime of the context. Surface rules reference very few
     /// distinct noises, so a linear scan beats hashing here.
     noise_threshold_samplers: Vec<(usize, DoublePerlinNoiseSampler)>,
+    vertical_gradient_splitters: Vec<(u64, u64, XoroshiroSplitter)>,
     pub vein_context: Option<&'a mut VeinContext<'a>>,
 }
 
@@ -171,6 +172,7 @@ impl<'a> MaterialRuleContext<'a> {
             sea_level,
             steep_material_condition: None,
             noise_threshold_samplers: Vec::new(),
+            vertical_gradient_splitters: Vec::new(),
             vein_context: None,
         }
     }
@@ -239,6 +241,7 @@ impl<'a> MaterialRuleContext<'a> {
         self.block_pos_x = x;
         self.block_pos_z = z;
         self.run_depth = self.sample_run_depth();
+        self.steep_material_condition = None;
     }
 
     pub const fn init_vertical(
@@ -327,7 +330,7 @@ pub fn test_condition(
             );
             temperature < 0.15f32
         }
-        MaterialCondition::Steep => context.steep_material_condition.unwrap_or_else(|| {
+        MaterialCondition::Steep => *context.steep_material_condition.get_or_insert_with(|| {
             steep_material_condition(chunk, context.block_pos_x, context.block_pos_z)
         }),
         MaterialCondition::Not(not) => {
@@ -543,7 +546,7 @@ pub const fn test_water_material(
 
 pub fn test_vertical_gradient(
     condition: &VerticalGradientMaterialCondition,
-    context: &MaterialRuleContext,
+    context: &mut MaterialRuleContext,
 ) -> bool {
     let true_at = condition
         .true_at_and_below
@@ -576,11 +579,27 @@ pub fn test_vertical_gradient(
         let mut block_rand = LegacyRand::from_seed(pos_seed ^ derived_seed);
         block_rand.next_f32() < mapped
     } else {
-        let splitter = context
-            .random_deriver
-            .from_lo_and_hi(condition.random_lo, condition.random_hi)
-            .next_splitter();
-        let mut random = splitter.split_pos(context.block_pos_x, block_y, context.block_pos_z);
+        let index = context
+            .vertical_gradient_splitters
+            .iter()
+            .position(|(lo, hi, _)| *lo == condition.random_lo && *hi == condition.random_hi)
+            .unwrap_or_else(|| {
+                let splitter = context
+                    .random_deriver
+                    .from_lo_and_hi(condition.random_lo, condition.random_hi)
+                    .next_splitter();
+                context.vertical_gradient_splitters.push((
+                    condition.random_lo,
+                    condition.random_hi,
+                    splitter,
+                ));
+                context.vertical_gradient_splitters.len() - 1
+            });
+        let mut random = context.vertical_gradient_splitters[index].2.split_pos(
+            context.block_pos_x,
+            block_y,
+            context.block_pos_z,
+        );
         random.next_f32() < mapped
     }
 }

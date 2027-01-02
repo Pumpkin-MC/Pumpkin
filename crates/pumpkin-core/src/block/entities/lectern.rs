@@ -1,3 +1,4 @@
+use crate::block::entities::BlockEntityChanges;
 use pumpkin_data::data_component_impl::{WritableBookContentImpl, WrittenBookContentImpl};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
@@ -7,7 +8,7 @@ use std::{
     any::Any,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
@@ -19,8 +20,7 @@ pub struct LecternBlockEntity {
     pub position: BlockPos,
     pub book: Arc<Mutex<ItemStack>>,
     pub page: AtomicUsize,
-    pub dirty: AtomicBool,
-    pub comparator_dirty: AtomicBool,
+    pub changes: BlockEntityChanges,
 }
 
 impl BlockEntity for LecternBlockEntity {
@@ -52,8 +52,7 @@ impl BlockEntity for LecternBlockEntity {
             position,
             book,
             page: AtomicUsize::new(page),
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -78,20 +77,8 @@ impl BlockEntity for LecternBlockEntity {
         None
     }
 
-    fn is_comparator_dirty(&self) -> bool {
-        self.comparator_dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_comparator_dirty(&self) {
-        self.comparator_dirty.store(false, Ordering::Relaxed);
-    }
-
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
@@ -134,8 +121,7 @@ impl LecternBlockEntity {
             position,
             book: Arc::new(Mutex::new(ItemStack::EMPTY.clone())),
             page: AtomicUsize::new(0),
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -260,8 +246,7 @@ impl Inventory for LecternBlockEntity {
     }
 
     fn mark_dirty(&self) {
-        self.dirty.store(true, Ordering::Relaxed);
-        self.comparator_dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_changed();
     }
 
     fn as_any(&self) -> &dyn Any {

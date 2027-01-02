@@ -28,6 +28,7 @@ pumpkin-macros.workspace = true
 pumpkin-gametest = { path = "../pumpkin-gametest" }
 
 dashmap.workspace = true
+parking_lot.workspace = true
 crossbeam.workspace = true
 uuid.workspace = true
 tokio = { workspace = true, features = [

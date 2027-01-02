@@ -1,4 +1,5 @@
-use std::sync::{Arc, Mutex as StdMutex, RwLock, atomic::AtomicBool};
+use crate::block::entities::BlockEntityChanges;
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
 
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_util::math::position::BlockPos;
@@ -11,8 +12,7 @@ use crate::{
 pub struct TrappedChestBlockEntity {
     pub position: BlockPos,
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
-    pub dirty: AtomicBool,
-    pub comparator_dirty: AtomicBool,
+    pub changes: BlockEntityChanges,
 
     // Viewer
     viewers: ViewerCountTracker,

@@ -20,6 +20,10 @@ impl SpiderAttackGoal {
 }
 
 impl Goal for SpiderAttackGoal {
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<super::GoalReach> {
+        self.melee_attack_goal.tick_reach(mob, running)
+    }
+
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         self.melee_attack_goal.can_start(mob) && !mob.get_entity().has_passengers()
     }

@@ -3,8 +3,8 @@
 #[repr(u8)]
 pub enum ChickenSoundVariant {
     #[default]
-    Classic = 0u8,
-    Picky = 1u8,
+    Classic,
+    Picky,
 }
 impl ChickenSoundVariant {
     pub const ALL: &'static [Self] = &[Self::Classic, Self::Picky];
@@ -25,8 +25,8 @@ impl ChickenSoundVariant {
     #[must_use]
     pub const fn from_id(id: u8) -> Option<Self> {
         match id {
-            0u8 => Some(Self::Classic),
-            1u8 => Some(Self::Picky),
+            0 => Some(Self::Classic),
+            1 => Some(Self::Picky),
             _ => None,
         }
     }
@@ -114,6 +114,7 @@ impl ChickenSoundVariant {
             }
         }
     }
+    #[doc = "Returns every vanilla sound variant."]
     #[must_use]
     pub const fn all() -> &'static [Self] {
         Self::ALL

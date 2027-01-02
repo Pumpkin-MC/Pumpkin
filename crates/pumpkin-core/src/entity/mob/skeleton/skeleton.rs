@@ -48,6 +48,10 @@ impl SkeletonEntity {
 }
 
 impl Mob for SkeletonEntity {
+    fn has_audited_tick(&self) -> bool {
+        !self.get_entity().is_in_powder_snow() && !self.freezing.is_converting()
+    }
+
     /// Vanilla `Skeleton.tick` ticks the freezing tracker before the living entity tick.
     fn mob_tick(&self, _caller: &dyn EntityBase) {
         self.freezing.tick_conversion(

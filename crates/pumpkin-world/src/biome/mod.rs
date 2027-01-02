@@ -24,22 +24,61 @@ pub use pumpkin_data::chunk::{
 #[derive(Clone, Copy, Default)]
 struct FlatNode {
     min: [i32; 7],
-    max: [i32; 7],
+    max_m1: [i32; 7],
     child_or_leaf: i32,
     len: u32,
 }
 
+const _: () = assert!(std::mem::size_of::<FlatNode>() == 64);
+const _: () = assert!(std::mem::offset_of!(FlatNode, max_m1) == 28);
+
 impl FlatNode {
     #[inline]
     fn squared_distance(&self, p: &[i32; 7]) -> i64 {
-        let d0 = (p[0] - self.max[0] + 1).max(self.min[0] - p[0]).max(0) as i64;
-        let d1 = (p[1] - self.max[1] + 1).max(self.min[1] - p[1]).max(0) as i64;
-        let d2 = (p[2] - self.max[2] + 1).max(self.min[2] - p[2]).max(0) as i64;
-        let d3 = (p[3] - self.max[3] + 1).max(self.min[3] - p[3]).max(0) as i64;
-        let d4 = (p[4] - self.max[4] + 1).max(self.min[4] - p[4]).max(0) as i64;
-        let d5 = (p[5] - self.max[5] + 1).max(self.min[5] - p[5]).max(0) as i64;
-        let d6 = (p[6] - self.max[6] + 1).max(self.min[6] - p[6]).max(0) as i64;
+        let d0 = (p[0] - self.max_m1[0]).max(self.min[0] - p[0]).max(0) as i64;
+        let d1 = (p[1] - self.max_m1[1]).max(self.min[1] - p[1]).max(0) as i64;
+        let d2 = (p[2] - self.max_m1[2]).max(self.min[2] - p[2]).max(0) as i64;
+        let d3 = (p[3] - self.max_m1[3]).max(self.min[3] - p[3]).max(0) as i64;
+        let d4 = (p[4] - self.max_m1[4]).max(self.min[4] - p[4]).max(0) as i64;
+        let d5 = (p[5] - self.max_m1[5]).max(self.min[5] - p[5]).max(0) as i64;
+        let d6 = (p[6] - self.max_m1[6]).max(self.min[6] - p[6]).max(0) as i64;
         d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3 + d4 * d4 + d5 * d5 + d6 * d6
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    fn squared_distance_avx2(&self, pv: std::arch::x86_64::__m256i) -> i64 {
+        use std::arch::x86_64::{
+            _mm_add_epi64, _mm_cvtsi128_si64, _mm_srli_si128, _mm256_add_epi64, _mm256_and_si256,
+            _mm256_castsi256_si128, _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_max_epi32,
+            _mm256_mul_epi32, _mm256_setr_epi32, _mm256_setzero_si256, _mm256_srli_epi64,
+            _mm256_sub_epi32,
+        };
+        // SAFETY: `FlatNode` is 64 bytes (`repr(C, align(64))`): `min` starts at byte 0
+        // (reads 0..32) and `max_m1` starts at byte 28 (reads 28..60), both strictly within
+        // the struct. `_mm256_loadu_si256` performs an unaligned load.
+        let (min_v, max_v) = unsafe {
+            let min_ptr = std::ptr::from_ref(self).cast();
+            let max_ptr = std::ptr::from_ref(self).cast::<u8>().add(28).cast();
+            (_mm256_loadu_si256(min_ptr), _mm256_loadu_si256(max_ptr))
+        };
+        let zero = _mm256_setzero_si256();
+        let above = _mm256_sub_epi32(pv, max_v);
+        let below = _mm256_sub_epi32(min_v, pv);
+        let d = _mm256_max_epi32(_mm256_max_epi32(above, below), zero);
+        // Mask off lane 7 (which overlaps `max_m1[0]` / `child_or_leaf`).
+        let mask7 = _mm256_setr_epi32(-1, -1, -1, -1, -1, -1, -1, 0);
+        let d = _mm256_and_si256(d, mask7);
+        let sq_even = _mm256_mul_epi32(d, d);
+        let d_odd = _mm256_srli_epi64::<32>(d);
+        let sq_odd = _mm256_mul_epi32(d_odd, d_odd);
+        let sum4 = _mm256_add_epi64(sq_even, sq_odd);
+        let lo = _mm256_castsi256_si128(sum4);
+        let hi = _mm256_extracti128_si256::<1>(sum4);
+        let sum2 = _mm_add_epi64(lo, hi);
+        let sum1 = _mm_add_epi64(sum2, _mm_srli_si128::<8>(sum2));
+        _mm_cvtsi128_si64(sum1)
     }
 }
 
@@ -73,14 +112,14 @@ impl FlatBiomeTree {
                     }
                 };
                 let min = std::array::from_fn(|d| params[d].min as i32);
-                let max = std::array::from_fn(|d| params[d].max as i32);
+                let max_m1 = std::array::from_fn(|d| (params[d].max as i32).saturating_sub(1));
                 match child {
                     BiomeTree::Leaf { biome, .. } => {
                         let leaf_idx = leaves.len();
                         leaves.push(biome);
                         nodes[start + i] = FlatNode {
                             min,
-                            max,
+                            max_m1,
                             child_or_leaf: !(leaf_idx as i32),
                             len: 0,
                         };
@@ -92,7 +131,7 @@ impl FlatBiomeTree {
                         let child_start = build_children(grand_children, nodes, leaves);
                         nodes[start + i] = FlatNode {
                             min,
-                            max,
+                            max_m1,
                             child_or_leaf: child_start as i32,
                             len: grand_children.len() as u32,
                         };
@@ -120,13 +159,8 @@ impl FlatBiomeTree {
     }
 
     #[inline]
-    fn get(
-        &self,
-        kind: FlatTreeKind,
-        p64: &[i64; 7],
-        cache: &mut Option<CachedFlatLeaf>,
-    ) -> &'static Biome {
-        let p: [i32; 7] = [
+    fn clamp_point(p64: &[i64; 7]) -> [i32; 7] {
+        [
             p64[0].clamp(-1_000_000_000, 1_000_000_000) as i32,
             p64[1].clamp(-1_000_000_000, 1_000_000_000) as i32,
             p64[2].clamp(-1_000_000_000, 1_000_000_000) as i32,
@@ -134,7 +168,17 @@ impl FlatBiomeTree {
             p64[4].clamp(-1_000_000_000, 1_000_000_000) as i32,
             p64[5].clamp(-1_000_000_000, 1_000_000_000) as i32,
             p64[6].clamp(-1_000_000_000, 1_000_000_000) as i32,
-        ];
+        ]
+    }
+
+    #[inline]
+    fn get(
+        &self,
+        kind: FlatTreeKind,
+        p64: &[i64; 7],
+        cache: &mut Option<CachedFlatLeaf>,
+    ) -> &'static Biome {
+        let p = Self::clamp_point(p64);
         if let Some(prev) = cache
             && prev.kind == kind
             && p == prev.point
@@ -156,6 +200,18 @@ impl FlatBiomeTree {
         } else {
             (i64::MAX, 0)
         };
+        #[cfg(target_arch = "x86_64")]
+        {
+            if is_x86_feature_detected!("avx2") {
+                // SAFETY: AVX2 availability was just verified by `is_x86_feature_detected!`.
+                unsafe {
+                    self.search_avx2_entry(&p, &mut best_dist, &mut best_idx);
+                }
+            } else {
+                self.search(0, self.root_len, &p, &mut best_dist, &mut best_idx);
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
         self.search(0, self.root_len, &p, &mut best_dist, &mut best_idx);
         let leaf_idx = (!self.nodes[best_idx].child_or_leaf) as usize;
         let biome = self.leaves[leaf_idx];
@@ -166,6 +222,114 @@ impl FlatBiomeTree {
             biome,
         });
         biome
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn populate_chunk_biomes_avx2(
+        &self,
+        kind: FlatTreeKind,
+        buffers: &crate::generation::noise::router::multi_noise_sampler::FilledChunkBiomeBuffers<
+            '_,
+        >,
+        flat_biome_map: &mut [u8],
+        biome_height: usize,
+        sections: usize,
+        cache: &mut Option<CachedFlatLeaf>,
+    ) -> usize {
+        for sec in 0..sections {
+            let sec_y = sec << 2;
+            let y_end = (sec_y + 4).min(biome_height);
+            for x in 0..4usize {
+                let x_biome_base = biome_height * 4 * x;
+                for y in sec_y..y_end {
+                    let xy_biome_base = x_biome_base + y * 4;
+                    for z in 0..4usize {
+                        let p = Self::clamp_point(&buffers.point(x, y, z));
+                        if let Some(prev) = cache
+                            && prev.kind == kind
+                            && p == prev.point
+                        {
+                            flat_biome_map[xy_biome_base + z] = prev.biome.id;
+                            continue;
+                        }
+                        let pv = std::arch::x86_64::_mm256_setr_epi32(
+                            p[0], p[1], p[2], p[3], p[4], p[5], p[6], 0,
+                        );
+                        let (mut best_dist, mut best_idx) = if let Some(prev) = *cache
+                            && prev.kind == kind
+                        {
+                            let dist = self.nodes[prev.node_idx].squared_distance_avx2(pv);
+                            if dist == 0 {
+                                if let Some(c) = cache {
+                                    c.point = p;
+                                }
+                                flat_biome_map[xy_biome_base + z] = prev.biome.id;
+                                continue;
+                            }
+                            (dist, prev.node_idx)
+                        } else {
+                            (i64::MAX, 0)
+                        };
+                        self.search_avx2(0, self.root_len, pv, &mut best_dist, &mut best_idx);
+                        let leaf_idx = (!self.nodes[best_idx].child_or_leaf) as usize;
+                        let biome = self.leaves[leaf_idx];
+                        *cache = Some(CachedFlatLeaf {
+                            kind,
+                            node_idx: best_idx,
+                            point: p,
+                            biome,
+                        });
+                        flat_biome_map[xy_biome_base + z] = biome.id;
+                    }
+                }
+            }
+        }
+        sections
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn search_avx2_entry(&self, p: &[i32; 7], best_dist: &mut i64, best_node: &mut usize) {
+        let pv = std::arch::x86_64::_mm256_setr_epi32(p[0], p[1], p[2], p[3], p[4], p[5], p[6], 0);
+        self.search_avx2(0, self.root_len, pv, best_dist, best_node);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn search_avx2(
+        &self,
+        start: usize,
+        len: usize,
+        pv: std::arch::x86_64::__m256i,
+        best_dist: &mut i64,
+        best_node: &mut usize,
+    ) {
+        let children = &self.nodes[start..start + len];
+        for (i, node) in children.iter().enumerate() {
+            let dist = node.squared_distance_avx2(pv);
+            if dist >= *best_dist {
+                continue;
+            }
+            if node.child_or_leaf < 0 {
+                *best_dist = dist;
+                *best_node = start + i;
+                if dist == 0 {
+                    return;
+                }
+            } else {
+                self.search_avx2(
+                    node.child_or_leaf as usize,
+                    node.len as usize,
+                    pv,
+                    best_dist,
+                    best_node,
+                );
+                if *best_dist == 0 {
+                    return;
+                }
+            }
+        }
     }
 
     #[inline]
@@ -257,6 +421,63 @@ impl MultiNoiseBiomeSupplier {
 
     const fn new(source: &'static BiomeTree, flat_kind: FlatTreeKind) -> Self {
         Self { source, flat_kind }
+    }
+
+    /// Populates a chunk's `flat_biome_map` from a pre-filled 4x`biome_height`x4
+    /// `MultiNoiseSampler` volume in vanilla's section -> x -> y -> z traversal order
+    /// (preserving `last_result` tie-breaking on shared R-tree box faces) without
+    /// coordinate-to-index division or per-cell TLS borrows.
+    pub(crate) fn populate_chunk_biomes(
+        &self,
+        multi_noise_sampler: &MultiNoiseSampler<'_>,
+        flat_biome_map: &mut [u8],
+        biome_height: usize,
+    ) {
+        let Some(buffers) = multi_noise_sampler.filled_chunk_buffers(biome_height) else {
+            debug_assert!(
+                false,
+                "populate_chunk_biomes requires a pre-filled 4x{biome_height}x4 volume"
+            );
+            return;
+        };
+        let flat_biome_map = &mut flat_biome_map[..16 * biome_height];
+        let flat_tree = match self.flat_kind {
+            FlatTreeKind::Overworld => &*OVERWORLD_FLAT_TREE,
+            FlatTreeKind::Nether => &*NETHER_FLAT_TREE,
+        };
+        let sections = biome_height.div_ceil(4);
+        LAST_FLAT_LEAF.with_borrow_mut(|last_result| {
+            #[cfg(target_arch = "x86_64")]
+            if is_x86_feature_detected!("avx2") {
+                // SAFETY: AVX2 availability verified by `is_x86_feature_detected!`.
+                let _ = unsafe {
+                    flat_tree.populate_chunk_biomes_avx2(
+                        self.flat_kind,
+                        &buffers,
+                        flat_biome_map,
+                        biome_height,
+                        sections,
+                        last_result,
+                    )
+                };
+                return;
+            }
+            for sec in 0..sections {
+                let sec_y = sec << 2;
+                let y_end = (sec_y + 4).min(biome_height);
+                for x in 0..4usize {
+                    let x_biome_base = biome_height * 4 * x;
+                    for y in sec_y..y_end {
+                        let xy_biome_base = x_biome_base + y * 4;
+                        for z in 0..4usize {
+                            let point_list = buffers.point(x, y, z);
+                            let biome = flat_tree.get(self.flat_kind, &point_list, last_result);
+                            flat_biome_map[xy_biome_base + z] = biome.id;
+                        }
+                    }
+                }
+            }
+        });
     }
 }
 

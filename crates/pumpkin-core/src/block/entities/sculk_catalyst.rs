@@ -1,4 +1,4 @@
-use super::BlockEntity;
+use super::{BlockEntity, BlockEntityChanges};
 use crate::block::push_entities_up;
 use crate::plugin::api::events::block::block_spread::BlockSpreadEvent;
 use crate::plugin::block::SculkBloomEvent;
@@ -29,10 +29,7 @@ use pumpkin_world::{
     world::BlockFlags,
 };
 use rand::RngExt;
-use std::sync::{
-    Arc, Mutex, MutexGuard,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 const PULSE_TICKS: u8 = 8;
 const LISTENER_RADIUS: i32 = 8;
@@ -40,7 +37,7 @@ const LISTENER_RADIUS: i32 = 8;
 pub struct SculkCatalystBlockEntity {
     pub position: BlockPos,
     spreader: Mutex<SculkSpreader>,
-    dirty: AtomicBool,
+    changes: BlockEntityChanges,
 }
 
 impl SculkCatalystBlockEntity {
@@ -50,7 +47,7 @@ impl SculkCatalystBlockEntity {
         Self {
             position,
             spreader: Mutex::new(SculkSpreader::new_level_spreader()),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -154,7 +151,7 @@ impl GameEventListener for SculkCatalystBlockEntity {
                 return true;
             }
             self.spreader().add_cursors(pos, event.charge);
-            self.dirty.store(true, Ordering::Relaxed);
+            self.changes.mark_unsaved();
             living.award_it_spreads();
         }
         if self.is_current(world) {
@@ -260,12 +257,8 @@ impl BlockEntity for SculkCatalystBlockEntity {
         Some(self)
     }
 
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn is_ticking(&self) -> bool {
@@ -295,7 +288,7 @@ impl BlockEntity for SculkCatalystBlockEntity {
             spreader.add_cursor(cursor.clone());
         }
         *current = spreader;
-        self.dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_unsaved();
     }
 }
 
@@ -411,6 +404,7 @@ mod tests {
     use crate::test_support::TestServer;
     use pumpkin_world::chunk::ChunkData;
     use pumpkin_world::generation::feature::features::sculk::vein::VeinRules;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_bloom_leaves_experience_available() -> Result<(), Box<dyn std::error::Error>>
@@ -797,6 +791,50 @@ mod tests {
         assert_eq!(world.get_block_state_id(&pos), vein);
         VeinRules::on_discharged(&mut CatalystLevel(&world, &replacement), pos);
         assert_eq!(world.get_block(&pos), &Block::AIR);
+    }
+
+    #[tokio::test]
+    async fn catalyst_cursors_are_saved_by_the_flush() -> Result<(), &'static str> {
+        let world = crate::test_support::TestWorld::new();
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        let state = Block::SCULK_CATALYST.default_state.id;
+        world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
+        world.flush_block_entities();
+        let entity = world.get_block_entity(&pos).ok_or("missing catalyst")?;
+        let catalyst = entity
+            .as_any()
+            .downcast_ref::<SculkCatalystBlockEntity>()
+            .ok_or("wrong entity")?;
+        catalyst.tick(&world);
+        assert!(!catalyst.is_dirty(), "a tick without cursors is no change");
+
+        catalyst.spreader().add_cursors(pos, 5);
+        catalyst.tick(&world);
+        // Vanilla never calls `setChanged` here, so no comparator update
+        assert!(catalyst.is_dirty() && !catalyst.is_comparator_dirty());
+        let mut live = NbtCompound::new();
+        catalyst.write_nbt(&mut live);
+        let live = live.get_list("cursors").ok_or("missing cursors")?;
+        assert!(!live.is_empty());
+
+        world.flush_block_entities();
+        assert!(!catalyst.is_dirty());
+        let saved = world
+            .level
+            .read_chunk_sync(&pos.chunk_position(), |chunk| {
+                let pending = chunk
+                    .pending_block_entities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                pending.get(&pos)?.get_list("cursors").map(<[_]>::to_vec)
+            })
+            .flatten();
+        assert_eq!(saved.as_deref(), Some(live));
+        Ok(())
     }
 
     #[test]

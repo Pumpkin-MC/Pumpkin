@@ -460,7 +460,7 @@ impl PaintingVariant {
             Self::Wither => None,
         }
     }
-    #[doc = "Returns all painting variants."]
+    #[doc = "Returns every vanilla painting variant."]
     #[must_use]
     pub const fn all() -> &'static [Self] {
         &[

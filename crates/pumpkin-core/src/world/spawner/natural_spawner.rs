@@ -222,6 +222,27 @@ impl LocalMobCapCalculator {
         world.nearest_player_distance_sq(pos)
     }
 
+    fn fill_players_near(&self, world: &World, chunk_pos: Vector2<i32>, out: &mut Vec<i32>) {
+        out.clear();
+        if let Some(players) = self.players_near_chunk.get(&chunk_pos) {
+            out.extend_from_slice(players.value());
+            return;
+        }
+        if let Some(active_players) = &self.active_players {
+            out.extend(active_players.near_chunk(chunk_pos));
+        } else {
+            let center = chunk_center(chunk_pos);
+            for player in world.players.load().iter() {
+                if player.gamemode.load() != GameMode::Spectator
+                    && center.squared_distance_to_vec_xz(player.position())
+                        < SPAWN_RADIUS * SPAWN_RADIUS
+                {
+                    out.push(player.entity_id());
+                }
+            }
+        }
+    }
+
     fn get_players_near(&self, world: &World, chunk_pos: Vector2<i32>) -> Arc<[i32]> {
         if let Some(players) = self.players_near_chunk.get(&chunk_pos) {
             return players.value().clone();
@@ -277,6 +298,30 @@ impl LocalMobCapCalculator {
         chunk_pos: Vector2<i32>,
     ) -> bool {
         self.can_spawn_near(category, &self.get_players_near(world, chunk_pos))
+    }
+
+    fn eligible_category_mask(&self, categories: &[&'static MobCategory], players: &[i32]) -> u32 {
+        let mut wanted = 0u32;
+        for category in categories {
+            wanted |= 1u32 << category.id;
+        }
+        let mut eligible = 0u32;
+        for &player in players {
+            if let Some(count) = self.player_mob_counts.get(&player) {
+                for category in categories {
+                    let bit = 1u32 << category.id;
+                    if (eligible & bit) == 0 && count.can_spawn(category) {
+                        eligible |= bit;
+                    }
+                }
+            } else {
+                return wanted;
+            }
+            if eligible == wanted {
+                return wanted;
+            }
+        }
+        eligible
     }
 
     fn can_spawn_near(&self, category: &'static MobCategory, players: &[i32]) -> bool {
@@ -581,6 +626,51 @@ pub fn get_filtered_spawning_categories(
     ret
 }
 
+/// Reusable world-level data hoisted outside the per-chunk natural spawning loop.
+pub struct SpawnPassContext {
+    pub border: crate::world::border::Worldborder,
+    pub spawn_pos: Option<Vector3<f64>>,
+    pub nearby_players_scratch: Vec<i32>,
+    pub refresh_on_spawn: bool,
+}
+
+impl SpawnPassContext {
+    #[must_use]
+    pub fn for_world(world: &World, border: crate::world::border::Worldborder) -> Self {
+        let level_info = world.level_info.load();
+        let spawn_pos = (level_info.spawn_dimension == world.dimension.minecraft_name).then(|| {
+            Vector3::new(
+                f64::from(level_info.spawn_x),
+                f64::from(level_info.spawn_y) + 0.5,
+                f64::from(level_info.spawn_z),
+            )
+        });
+        Self {
+            border,
+            spawn_pos,
+            nearby_players_scratch: Vec::with_capacity(8),
+            refresh_on_spawn: false,
+        }
+    }
+
+    pub fn refresh(&mut self, world: &World) {
+        self.border = world
+            .worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let level_info = world.level_info.load();
+        self.spawn_pos =
+            (level_info.spawn_dimension == world.dimension.minecraft_name).then(|| {
+                Vector3::new(
+                    f64::from(level_info.spawn_x),
+                    f64::from(level_info.spawn_y) + 0.5,
+                    f64::from(level_info.spawn_z),
+                )
+            });
+    }
+}
+
 pub fn spawn_for_chunk(
     world: &Arc<World>,
     chunk_pos: Vector2<i32>,
@@ -589,26 +679,79 @@ pub fn spawn_for_chunk(
     spawn_list: &Vec<&'static MobCategory>,
     is_thundering: bool,
 ) {
+    let border = world
+        .worldborder
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let mut ctx = SpawnPassContext::for_world(world, border);
+    spawn_for_chunk_with_context(
+        world,
+        chunk_pos,
+        chunk,
+        spawn_state,
+        spawn_list,
+        is_thundering,
+        &mut ctx,
+    );
+}
+
+pub fn spawn_for_chunk_with_context(
+    world: &Arc<World>,
+    chunk_pos: Vector2<i32>,
+    chunk: &Arc<ChunkData>,
+    spawn_state: &SpawnState,
+    spawn_list: &Vec<&'static MobCategory>,
+    is_thundering: bool,
+    ctx: &mut SpawnPassContext,
+) {
     if spawn_list.is_empty() {
         return;
     }
-    // The nearby players stay the same for this chunk. A successful spawn
-    // can change their mob counts, so check the cap on each attempt.
+    // The nearby players stay the same for this chunk. Avoid inserting into
+    // `players_near_chunk` on chunks where nothing spawns.
     let caps = &spawn_state.local_mob_cap_calculator;
-    let players = caps.get_players_near(world, chunk_pos);
+    caps.fill_players_near(world, chunk_pos, &mut ctx.nearby_players_scratch);
+    if ctx.nearby_players_scratch.is_empty() {
+        return;
+    }
+    let mut eligible_mask = caps.eligible_category_mask(spawn_list, &ctx.nearby_players_scratch);
+    if eligible_mask == 0 {
+        return;
+    }
+    let mut mask_valid = true;
+    let mut rand_gen = rng();
     for category in spawn_list {
-        if caps.can_spawn_near(category, &players) {
-            let random_pos = get_random_pos_within(world.min_y, &chunk_pos, chunk);
-            if random_pos.0.y > world.min_y {
-                spawn_category_for_position_with(
-                    category,
-                    world,
-                    random_pos,
-                    chunk_pos,
-                    chunk,
-                    spawn_state,
-                    is_thundering,
-                );
+        if !mask_valid {
+            eligible_mask = caps.eligible_category_mask(spawn_list, &ctx.nearby_players_scratch);
+            mask_valid = true;
+            if eligible_mask == 0 {
+                return;
+            }
+        }
+        if (eligible_mask & (1u32 << category.id)) == 0 {
+            continue;
+        }
+        let random_pos = get_random_pos_within_rng(world.min_y, chunk_pos, chunk, &mut rand_gen);
+        if random_pos.0.y > world.min_y
+            && spawn_category_for_position_with(
+                category,
+                world,
+                random_pos,
+                chunk_pos,
+                chunk,
+                spawn_state,
+                is_thundering,
+                &ctx.border,
+                ctx.spawn_pos,
+            )
+        {
+            // A spawn (e.g. a baby zombie creating a chicken jockey) can fill another
+            // category's local cap or trigger a mount callback that updates world state
+            // before the remaining categories run.
+            mask_valid = false;
+            if ctx.refresh_on_spawn {
+                ctx.refresh(world);
             }
         }
     }
@@ -620,7 +763,15 @@ pub fn get_random_pos_within(
     chunk: &Arc<ChunkData>,
 ) -> BlockPos {
     let mut rng = rng();
+    get_random_pos_within_rng(min_y, *chunk_pos, chunk, &mut rng)
+}
 
+fn get_random_pos_within_rng(
+    min_y: i32,
+    chunk_pos: Vector2<i32>,
+    chunk: &Arc<ChunkData>,
+    rng: &mut impl rand::Rng,
+) -> BlockPos {
     let x = (chunk_pos.x << 4) + rng.random_range(0..16);
     let z = (chunk_pos.y << 4) + rng.random_range(0..16);
     let temp_y = chunk
@@ -906,7 +1057,13 @@ pub fn spawn_category_for_position(
     let Some(chunk) = world.level.read_chunk_sync(chunk_pos, Arc::clone) else {
         return;
     };
-    spawn_category_for_position_with(
+    let border = world
+        .worldborder
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let ctx = SpawnPassContext::for_world(world, border);
+    let _ = spawn_category_for_position_with(
         category,
         world,
         pos,
@@ -914,9 +1071,12 @@ pub fn spawn_category_for_position(
         &chunk,
         spawn_state,
         is_thundering,
+        &ctx.border,
+        ctx.spawn_pos,
     );
 }
 
+#[expect(clippy::too_many_arguments)]
 #[allow(clippy::too_many_lines)]
 fn spawn_category_for_position_with(
     category: &'static MobCategory,
@@ -926,26 +1086,15 @@ fn spawn_category_for_position_with(
     chunk: &Arc<ChunkData>,
     spawn_state: &SpawnState,
     is_thundering: bool,
-) {
+    border: &crate::world::border::Worldborder,
+    spawn_pos: Option<Vector3<f64>>,
+) -> bool {
     let y_start = pos.0.y;
     let state = get_block_state_cached_or_world(world, Some((chunk_pos, chunk)), &pos);
     if state.is_solid_block() {
-        return;
+        return false;
     }
 
-    let border = world
-        .worldborder
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    let level_info = world.level_info.load();
-    let spawn_pos = (level_info.spawn_dimension == world.dimension.minecraft_name).then(|| {
-        Vector3::new(
-            f64::from(level_info.spawn_x),
-            f64::from(level_info.spawn_y) + 0.5,
-            f64::from(level_info.spawn_z),
-        )
-    });
     let mut rng = rng();
     let mut cluster_size = 0;
 
@@ -974,7 +1123,7 @@ fn spawn_category_for_position_with(
                     &check_pos,
                     chunk_pos,
                     player_distance_sq,
-                    &border,
+                    border,
                     spawn_pos,
                 )
             {
@@ -1005,7 +1154,7 @@ fn spawn_category_for_position_with(
                 if check_pack_spawn_position(
                     world,
                     Some((chunk_pos, chunk)),
-                    &border,
+                    border,
                     &check_pos,
                     category,
                     entity_type,
@@ -1039,7 +1188,7 @@ fn spawn_category_for_position_with(
                         entity.init_data_tracker();
                         world.track_spawned_entity(&entity, Some(spawn_state));
                         if cluster_size >= entity_type.limit_per_chunk {
-                            return;
+                            return true;
                         }
 
                         if max_group_size_reached {
@@ -1052,6 +1201,7 @@ fn spawn_category_for_position_with(
             ll += 1;
         }
     }
+    cluster_size > 0
 }
 
 #[must_use]

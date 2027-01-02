@@ -1,0 +1,189 @@
+use crate::assets::read_data_dir;
+use indexmap::IndexMap;
+use proc_macro2::{Literal, TokenStream};
+use quote::quote;
+use serde_json::Value;
+
+/// Generates the `TokenStream` for the `Registry` and `StaticRegistry` structs, the
+/// static registry data, and the `Registry::get_synced` method.
+pub(crate) fn build() -> TokenStream {
+    const SYNCED_REGISTRIES: &[&str] = &[
+        "worldgen/biome",
+        "chat_type",
+        "trim_pattern",
+        "trim_material",
+        "wolf_variant",
+        "wolf_sound_variant",
+        "pig_variant",
+        "pig_sound_variant",
+        "frog_variant",
+        "cat_variant",
+        "cat_sound_variant",
+        "cow_variant",
+        "cow_sound_variant",
+        "chicken_variant",
+        "chicken_sound_variant",
+        "zombie_nautilus_variant",
+        "painting_variant",
+        "dimension_type",
+        "damage_type",
+        "jukebox_song",
+        "banner_pattern",
+        "instrument",
+        "enchantment",
+        "timeline",
+        "dialog",
+        "world_clock",
+        "test_environment",
+        "test_instance",
+        "sulfur_cube_archetype",
+        "decorated_pot_pattern",
+        "block_transformer",
+        "worldgen/block_state_provider",
+        "block_sound_set",
+        "dispense_behavior",
+    ];
+
+    let mut data: IndexMap<&str, IndexMap<String, Value>> = IndexMap::new();
+    for &reg_name in SYNCED_REGISTRIES {
+        let entries: IndexMap<String, Value> = read_data_dir(reg_name).into_iter().collect();
+        assert!(!entries.is_empty(), "the {reg_name} registry is empty");
+        data.insert(reg_name, entries);
+    }
+
+    // Inject "raw" chat type for vanilla parity
+    if let Some(chat) = data.get_mut("chat_type") {
+        chat.insert("raw".to_string(), serde_json::json!({
+                "chat": { "translation_key": "%s", "parameters": ["content"] },
+                "narration": { "translation_key": "%s says %s", "parameters": ["sender", "content"] }
+            }));
+    }
+
+    let reg_tokens: Vec<TokenStream> = data
+        .iter()
+        .map(|(reg_name, entries)| {
+            let entry_tokens: Vec<TokenStream> = entries
+                .iter()
+                .map(|(entry_name, entry_data)| {
+                    fn json_to_nbt_tag(v: &Value) -> pumpkin_nbt::tag::NbtTag {
+                        match v {
+                            Value::Null => pumpkin_nbt::tag::NbtTag::End,
+                            Value::Bool(b) => {
+                                pumpkin_nbt::tag::NbtTag::Byte(if *b { 1 } else { 0 })
+                            }
+                            Value::Number(num) => {
+                                if let Some(i) = num.as_i64() {
+                                    if i >= i32::MIN as i64 && i <= i32::MAX as i64 {
+                                        pumpkin_nbt::tag::NbtTag::Int(i as i32)
+                                    } else {
+                                        pumpkin_nbt::tag::NbtTag::Long(i)
+                                    }
+                                } else if let Some(f) = num.as_f64() {
+                                    pumpkin_nbt::tag::NbtTag::Double(f)
+                                } else {
+                                    pumpkin_nbt::tag::NbtTag::Int(0)
+                                }
+                            }
+                            Value::String(s) => pumpkin_nbt::tag::NbtTag::String(s.clone().into()),
+                            Value::Array(arr) => pumpkin_nbt::tag::NbtTag::List(
+                                arr.iter().map(json_to_nbt_tag).collect(),
+                            ),
+                            Value::Object(obj) => {
+                                let mut compound = pumpkin_nbt::compound::NbtCompound::new();
+                                for (k, val) in obj {
+                                    compound.put(k, json_to_nbt_tag(val));
+                                }
+                                pumpkin_nbt::tag::NbtTag::Compound(compound)
+                            }
+                        }
+                    }
+
+                    let nbt_tag = json_to_nbt_tag(entry_data);
+                    let bytes = match nbt_tag {
+                        pumpkin_nbt::tag::NbtTag::Compound(compound) => {
+                            pumpkin_nbt::Nbt::from(compound).write_unnamed()
+                        }
+                        other => {
+                            let mut bytes = Vec::new();
+                            let mut writer =
+                                pumpkin_nbt::serializer::NbtWriteHelperJava::new(&mut bytes);
+                            let _ = other.serialize(&mut writer);
+                            bytes.into()
+                        }
+                    };
+                    let byte_literal = Literal::byte_string(&bytes);
+
+                    quote! {
+                        StaticRegistryEntry {
+                            name: #entry_name,
+                            data: #byte_literal
+                        }
+                    }
+                })
+                .collect();
+
+            quote! {
+                StaticRegistry {
+                    registry_id: #reg_name,
+                    entries: &[#(#entry_tokens),*],
+                }
+            }
+        })
+        .collect();
+
+    quote! {
+        use pumpkin_util::resource_location::ResourceLocation;
+        use pumpkin_util::version::JavaMinecraftVersion;
+
+        pub struct StaticRegistryEntry {
+            pub name: &'static str,
+            pub data: &'static [u8],
+        }
+
+        pub struct StaticRegistry {
+            pub registry_id: &'static str,
+            pub entries: &'static [StaticRegistryEntry],
+        }
+
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub struct RegistryEntryData {
+            pub entry_id: ResourceLocation,
+            pub data: Option<Box<[u8]>>,
+        }
+
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub struct Registry {
+            pub registry_id: ResourceLocation,
+            pub registry_entries: Vec<RegistryEntryData>,
+        }
+
+        pub static REGISTRY_V_26_4: &[StaticRegistry] = &[#(#reg_tokens),*];
+
+        impl Registry {
+            #[must_use]
+            pub fn get_synced(_version: JavaMinecraftVersion) -> Vec<Self> {
+                let static_regs = REGISTRY_V_26_4;
+
+                static_regs.iter().map(|static_reg| {
+                    let registry_id = if static_reg.registry_id.contains(':') {
+                        static_reg.registry_id.to_string()
+                    } else {
+                        format!("minecraft:{}", static_reg.registry_id)
+                    };
+
+                    let registry_entries = static_reg.entries.iter().map(|entry| {
+                        let entry_id = format!("minecraft:{}", entry.name);
+
+                        RegistryEntryData {
+                            entry_id,
+                            // Data is now sourced directly from the entry
+                            data: Some(entry.data.to_vec().into_boxed_slice()),
+                        }
+                    }).collect();
+
+                    Self { registry_id, registry_entries }
+                }).collect()
+            }
+        }
+    }
+}

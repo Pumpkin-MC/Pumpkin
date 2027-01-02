@@ -1,3 +1,4 @@
+use crate::block::entities::BlockEntityChanges;
 use pumpkin_data::block_properties::TestBlockLikeProperties;
 use pumpkin_data::{Block, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
@@ -77,7 +78,7 @@ pub struct TestBlockBlockEntity {
     pub message: Mutex<String>,
     pub powered: AtomicBool,
     triggered: AtomicBool,
-    pub dirty: AtomicBool,
+    pub changes: BlockEntityChanges,
 }
 
 impl BlockEntity for TestBlockBlockEntity {
@@ -103,7 +104,7 @@ impl BlockEntity for TestBlockBlockEntity {
             message: Mutex::new(message),
             powered: AtomicBool::new(powered),
             triggered: AtomicBool::new(false),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -135,12 +136,8 @@ impl BlockEntity for TestBlockBlockEntity {
         Some(nbt)
     }
 
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -164,7 +161,7 @@ impl TestBlockBlockEntity {
             message: Mutex::new(String::new()),
             powered: AtomicBool::new(false),
             triggered: AtomicBool::new(false),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -216,7 +213,7 @@ impl TestBlockBlockEntity {
     }
 
     pub fn mark_dirty(&self) {
-        self.dirty.store(true, Ordering::Release);
+        self.changes.mark_unsaved();
     }
 
     #[must_use]
@@ -226,7 +223,7 @@ impl TestBlockBlockEntity {
 
     pub fn set_powered(&self, powered: bool) {
         self.powered.store(powered, Ordering::Release);
-        self.dirty.store(true, Ordering::Release);
+        self.changes.mark_unsaved();
     }
 
     #[must_use]
@@ -254,12 +251,12 @@ impl TestBlockBlockEntity {
         }
 
         self.triggered.store(true, Ordering::Release);
-        self.dirty.store(true, Ordering::Release);
+        self.changes.mark_unsaved();
     }
 
     pub fn reset(&self, world: &Arc<World>) {
         self.triggered.store(false, Ordering::Release);
-        self.dirty.store(true, Ordering::Release);
+        self.changes.mark_unsaved();
         if self.world_mode(world) == TestBlockMode::Start {
             self.set_powered(false);
             world.update_neighbors(&self.position, None);
