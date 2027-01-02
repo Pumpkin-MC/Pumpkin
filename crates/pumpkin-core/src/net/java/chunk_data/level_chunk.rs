@@ -84,10 +84,7 @@ impl ClientPacket for CChunkData<'_> {
         let trials = self.write_block_entities(&mut entities_buf, *version)?;
         let mut sections_buf = Vec::new();
         {
-            let block_sections =
-                chunk.section.block_sections.read().map_err(|_| {
-                    WritingError::Message("block_sections read lock poisoned".into())
-                })?;
+            let block_sections = chunk.section.read_blocks();
             for (section_index, block_palette) in block_sections.iter().enumerate() {
                 sections_buf.write_i16_be(block_palette.non_air_block_count() as i16)?;
                 sections_buf.write_i16_be(block_palette.liquid_block_count() as i16)?;

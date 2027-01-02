@@ -30,6 +30,7 @@ use pumpkin_util::math::vector2::Vector2;
 
 use super::{
     ChunkData, ChunkHeightmaps, ChunkLight, ChunkParsingError, ChunkSections,
+    block_read_cache::BlockRevision,
     palette::{BiomePalette, BlockPalette},
 };
 pub mod anvil;
@@ -813,7 +814,7 @@ impl ChunkData {
         let section = ChunkSections {
             count: block_palettes.len(),
             block_sections: RwLock::new(block_palettes.into_boxed_slice()),
-            block_revision: AtomicU64::new(0),
+            block_revision: BlockRevision::default(),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: crate::chunk::RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
@@ -1684,7 +1685,7 @@ impl ChunkData {
         let section = ChunkSections {
             count: block_palettes.len(),
             block_sections: RwLock::new(block_palettes.into_boxed_slice()),
-            block_revision: AtomicU64::new(0),
+            block_revision: BlockRevision::default(),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: crate::chunk::RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),

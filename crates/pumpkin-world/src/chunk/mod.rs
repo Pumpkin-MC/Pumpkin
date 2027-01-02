@@ -1,5 +1,6 @@
 use crate::chunk::format::LightContainer;
 use crate::tick::scheduler::ChunkTickScheduler;
+use block_read_cache::{BlockIndex, BlockRevision};
 use palette::{BiomePalette, BlockPalette, has_random_ticking_fluid};
 use pumpkin_data::block_properties::{blocks_movement, has_random_ticks, is_air};
 use pumpkin_data::chunk::ChunkStatus;
@@ -13,9 +14,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 use thiserror::Error;
 
+mod block_read_cache;
 pub mod format;
 pub mod io;
 pub mod palette;
@@ -248,8 +250,9 @@ impl ChunkEntityData {
 /// - Subchunks: 24 separate subchunks are stored.
 pub struct ChunkSections {
     pub count: usize,
-    pub block_sections: RwLock<Box<[BlockPalette]>>,
-    block_revision: AtomicU64,
+    /// Private so that every change bumps `block_revision` before it releases the write lock.
+    block_sections: RwLock<Box<[BlockPalette]>>,
+    block_revision: BlockRevision,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
     pub randomly_ticking_mask: RandomTickMask,
     pub biome_sections: RwLock<Box<[BiomePalette]>>,
@@ -597,7 +600,7 @@ impl ChunkSections {
         Self {
             count: num_sections,
             block_sections: RwLock::new(block_sections),
-            block_revision: AtomicU64::new(0),
+            block_revision: BlockRevision::default(),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
@@ -623,7 +626,7 @@ impl ChunkSections {
         Self {
             count,
             block_sections: RwLock::new(block_sections),
-            block_revision: AtomicU64::new(0),
+            block_revision: BlockRevision::default(),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
@@ -634,7 +637,7 @@ impl ChunkSections {
     /// Identifies block changes within this chunk's lifetime, including between saves.
     #[must_use]
     pub fn block_revision(&self) -> u64 {
-        self.block_revision.load(Ordering::Acquire)
+        self.block_revision.get()
     }
 
     #[must_use]
@@ -710,16 +713,17 @@ impl ChunkSections {
 
     /// Runs `f` with the block sections read guard held once.
     ///
-    /// `get_relative_block` takes and releases that guard per block. A caller walking a
-    /// whole column pays it per step for one and the same chunk, which for a full-height
-    /// scan is a few hundred lock round trips that all protect the same data. Taking the
-    /// guard once and indexing inside is the same work minus the lock traffic.
+    /// Cheaper than `get_relative_block` for walking a column, which checks the thread's
+    /// cache for every block and takes the guard on each miss.
     pub fn with_blocks<R>(&self, f: impl FnOnce(&[BlockPalette]) -> R) -> R {
-        let sections = self
-            .block_sections
+        f(&self.read_blocks())
+    }
+
+    /// The block sections, read-only. Changes go through the setters, which invalidate caches.
+    pub fn read_blocks(&self) -> RwLockReadGuard<'_, Box<[BlockPalette]>> {
+        self.block_sections
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        f(&sections)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Gets the given block in the chunk
@@ -733,12 +737,23 @@ impl ChunkSections {
         debug_assert!(relative_z < BlockPalette::SIZE);
 
         let section_index = relative_y / BlockPalette::SIZE;
+        // Also keeps the cache index of huge heights from wrapping around.
+        if section_index >= self.count {
+            return None;
+        }
+        let position = BlockIndex::new(relative_x, relative_y, relative_z);
+        if let Some(state) = self.block_revision.cached_block(position) {
+            return Some(state);
+        }
+
         let relative_y = relative_y % BlockPalette::SIZE;
-        self.block_sections
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(section_index)
-            .map(|section| section.get(relative_x, relative_y, relative_z))
+        let sections = self.read_blocks();
+        let state = sections
+            .get(section_index)?
+            .get(relative_x, relative_y, relative_z);
+        self.block_revision.cache_block(position, state);
+        drop(sections);
+        Some(state)
     }
 
     /// Sets the given block in the chunk, returning the old block state ID
@@ -789,6 +804,7 @@ impl ChunkSections {
         debug_assert!(relative_x < BlockPalette::SIZE);
         debug_assert!(relative_z < BlockPalette::SIZE);
 
+        let position = BlockIndex::new(relative_x, relative_y, relative_z);
         let section_index = relative_y / BlockPalette::SIZE;
         let relative_y = relative_y % BlockPalette::SIZE;
 
@@ -811,7 +827,7 @@ impl ChunkSections {
             if replaced_block_state_id == block_state_id {
                 return Some(replaced_block_state_id);
             }
-            self.block_revision.fetch_add(1, Ordering::Release);
+            self.block_revision.bump_block(position, block_state_id);
 
             if (has_random_ticks(block_state_id) || has_random_ticking_fluid(block_state_id))
                 && random_tick_sections_guard.is_none()
@@ -1101,7 +1117,7 @@ impl ChunkData {
         }
 
         if modified {
-            self.section.block_revision.fetch_add(1, Ordering::Release);
+            self.section.block_revision.bump();
             self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
         }
 

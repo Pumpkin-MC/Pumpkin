@@ -40,11 +40,7 @@ fn collect_section_palette(
 pub(crate) fn scan_chunk(storage: &mut PoiStorage, chunk: &ChunkData) {
     let mut sections = Vec::new();
     {
-        let palettes = chunk
-            .section
-            .block_sections
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let palettes = chunk.section.read_blocks();
         let base_y = chunk.section.min_y / 16;
         for (index, palette) in palettes.iter().enumerate() {
             let section_y = base_y + index as i32;

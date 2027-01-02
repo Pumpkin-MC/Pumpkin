@@ -78,11 +78,7 @@ impl CLevelChunk<'_> {
         VarInt(chunk.z).write(&mut writer)?;
 
         VarInt(dimension).write(&mut writer)?;
-        let block_sections = chunk
-            .section
-            .block_sections
-            .read()
-            .map_err(|_| Error::other("block_sections read lock poisoned"))?;
+        let block_sections = chunk.section.read_blocks();
         // all-air sub-chunks above the highest non-air one are not sent.
         let sub_chunk_count = block_sections
             .iter()

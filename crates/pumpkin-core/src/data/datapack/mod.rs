@@ -2998,9 +2998,7 @@ mod tests {
                 assert!(
                     chunk
                         .section
-                        .block_sections
-                        .read()
-                        .expect("read chunk blocks")
+                        .read_blocks()
                         .iter()
                         .flat_map(|section| section.iter())
                         .all(|block| block == Block::AIR.default_state.id)

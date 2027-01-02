@@ -323,11 +323,7 @@ impl EndGatewayBlockEntity {
     }
 
     fn highest_section(chunk: &pumpkin_world::chunk::ChunkData, min_y: i32) -> Option<i32> {
-        let sections = chunk
-            .section
-            .block_sections
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sections = chunk.section.read_blocks();
         sections
             .iter()
             .rposition(|section| section.non_air_block_count() != 0)
