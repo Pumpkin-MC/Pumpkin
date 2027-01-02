@@ -12,6 +12,28 @@ use crate::{
     serial::PacketWrite,
 };
 
+/// Writes the number of items as a [`VarUInt`], then the items.
+pub fn write_list<T: PacketWrite, W: Write>(writer: &mut W, items: &[T]) -> Result<(), Error> {
+    VarUInt(items.len() as u32).write(writer)?;
+    for item in items {
+        item.write(writer)?;
+    }
+    Ok(())
+}
+
+impl<T: PacketWrite + ?Sized> PacketWrite for &T {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        (**self).write(writer)
+    }
+}
+
+impl<A: PacketWrite, B: PacketWrite> PacketWrite for (A, B) {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        self.0.write(writer)?;
+        self.1.write(writer)
+    }
+}
+
 impl PacketWrite for bool {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         writer.write(&if *self { [1] } else { [0] }).map(|_| ())

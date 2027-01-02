@@ -1,9 +1,9 @@
 use std::io::{Error, Write};
 
-use pumpkin_data::bedrock_voxel_shape::VOXEL_SHAPES;
+use pumpkin_data::bedrock_voxel_shape::{VOXEL_SHAPES_DATA, VoxelShape};
 use pumpkin_macros::packet;
 
-use crate::serial::PacketWrite;
+use crate::serial::{PacketWrite, write_list};
 
 /// Sends collision and selection voxel shapes to the client before `CStartGame`.
 #[packet(337)]
@@ -11,7 +11,22 @@ pub struct CVoxelShapes;
 
 impl PacketWrite for CVoxelShapes {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        writer.write_all(VOXEL_SHAPES)
+        write_list(writer, VOXEL_SHAPES_DATA.shapes)?;
+        write_list(writer, VOXEL_SHAPES_DATA.names)?;
+        // Number of custom shapes.
+        0u16.write(writer)
+    }
+}
+
+impl PacketWrite for VoxelShape {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        self.x_size.write(writer)?;
+        self.y_size.write(writer)?;
+        self.z_size.write(writer)?;
+        write_list(writer, self.storage)?;
+        write_list(writer, self.x_coordinates)?;
+        write_list(writer, self.y_coordinates)?;
+        write_list(writer, self.z_coordinates)
     }
 }
 
@@ -19,10 +34,7 @@ impl PacketWrite for CVoxelShapes {
 mod tests {
     use std::io::{Cursor, Read};
 
-    use crate::{
-        codec::var_uint::VarUInt,
-        serial::{PacketRead, PacketWrite},
-    };
+    use crate::{codec::var_uint::VarUInt, serial::PacketRead};
 
     use super::*;
 
@@ -49,7 +61,7 @@ mod tests {
 
         let mut cursor = Cursor::new(encoded.as_slice());
         let shape_count = VarUInt::read(&mut cursor).unwrap().0 as usize;
-        assert_eq!(shape_count, pumpkin_data::bedrock_voxel_shape::SHAPE_COUNT);
+        assert_eq!(shape_count, VOXEL_SHAPES_DATA.shapes.len());
 
         for _ in 0..shape_count {
             let x_size = u8::read(&mut cursor).unwrap();
@@ -69,10 +81,7 @@ mod tests {
         }
 
         let name_map_count = VarUInt::read(&mut cursor).unwrap().0 as usize;
-        assert_eq!(
-            name_map_count,
-            pumpkin_data::bedrock_voxel_shape::NAME_MAP_COUNT
-        );
+        assert_eq!(name_map_count, VOXEL_SHAPES_DATA.names.len());
         let mut empty_handle = None;
         for _ in 0..name_map_count {
             let name = read_str(&mut cursor);

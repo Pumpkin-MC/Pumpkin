@@ -1,17 +1,17 @@
+use crate::assets::{read_gzip, read_json};
 use std::{
     collections::{BTreeMap, HashMap},
-    fs,
-    io::{Cursor, Error, ErrorKind, Read, Write},
+    io::{Cursor, Error, ErrorKind, Write},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use flate2::read::GzDecoder;
 use proc_macro2::{Literal, TokenStream};
 use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperBedrockLe};
 use quote::quote;
 use serde::Deserialize;
 use uuid::Uuid;
 
+// TODO: generate data instead of packet bytes, like `biome.rs`.
 trait PacketWrite {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error>;
 }
@@ -443,21 +443,13 @@ fn write_shaped_entry<W: Write>(
 }
 
 fn load_runtime_items() -> HashMap<String, i16> {
-    let items: Vec<RuntimeItemStateJson> = serde_json::from_str(
-        &fs::read_to_string("../../assets/bedrock/runtime_item_states.json")
-            .expect("Failed to read bedrock/runtime_item_states.json"),
-    )
-    .expect("Failed to parse bedrock/runtime_item_states.json");
+    let items: Vec<RuntimeItemStateJson> = read_json("bedrock/runtime_item_states.json");
 
     items.into_iter().map(|item| (item.name, item.id)).collect()
 }
 
 fn load_block_runtime_ids() -> HashMap<String, i32> {
-    let doc: CreativeItemsDocJson = serde_json::from_str(
-        &fs::read_to_string("../../assets/bedrock/creative_items.json")
-            .expect("Failed to read bedrock/creative_items.json"),
-    )
-    .expect("Failed to parse bedrock/creative_items.json");
+    let doc: CreativeItemsDocJson = read_json("bedrock/creative_items.json");
 
     let mut map = HashMap::new();
     for item in doc.items {
@@ -486,14 +478,8 @@ pub fn build() -> TokenStream {
     let runtime_items = load_runtime_items();
     let block_runtime_ids = load_block_runtime_ids();
 
-    let gz_bytes = fs::read("../../assets/bedrock/recipes.json.gz")
-        .expect("Failed to read bedrock/recipes.json.gz");
-    let mut json_str = String::new();
-    GzDecoder::new(gz_bytes.as_slice())
-        .read_to_string(&mut json_str)
-        .expect("Failed to decompress bedrock/recipes.json.gz");
-    let doc: RecipesDocumentJson =
-        serde_json::from_str(&json_str).expect("Failed to parse bedrock/recipes.json.gz");
+    let doc: RecipesDocumentJson = serde_json::from_slice(&read_gzip("bedrock/recipes.json.gz"))
+        .expect("Failed to parse bedrock/recipes.json.gz");
     assert_eq!(
         doc.version, 2259,
         "Unexpected Bedrock recipes.json.gz version"

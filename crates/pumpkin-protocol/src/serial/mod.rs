@@ -1,6 +1,7 @@
 pub mod deserializer;
 pub mod serializer;
 pub use pumpkin_macros::{PacketRead, PacketReadSlice, PacketWrite};
+pub(crate) use serializer::write_list;
 use std::io::{Error, Read, Write};
 
 pub trait PacketWrite {
