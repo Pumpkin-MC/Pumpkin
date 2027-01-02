@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::{ExecutionDomain, RegionDomainId, SchedulerTaskId};
 
 /// An error returned by a task queue, a region owner or a CPU executor.
-#[derive(Debug, Error)]
+#[derive(Clone, Debug, Error)]
 pub enum SchedulerError {
     #[error("region group has no owners")]
     EmptyRegionGroup,

@@ -1660,6 +1660,7 @@ impl RemovalReason {
 
 // IMPORTANT: have that 1 and not 0 because fetch_add returns previous value and 0 would be invalid
 static CURRENT_ID: AtomicI32 = AtomicI32::new(1);
+static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
 /// Position, motion and packed rotation for spawn packets.
 struct SpawnState {
@@ -1888,6 +1889,8 @@ pub(crate) type ActivePathEnd = Arc<AtomicCell<Option<(BlockPos, u32)>>>;
 pub struct Entity {
     /// A unique identifier for the entity
     pub entity_id: i32,
+    // A replacement can reuse both the network ID and UUID while old ticks are pending.
+    pub(crate) instance_id: u64,
     teleport_revision: AtomicU64,
     part_of: Option<i32>,
     /// A persistent, unique identifier for the entity
@@ -2338,6 +2341,7 @@ impl Entity {
 
         Self {
             entity_id,
+            instance_id: NEXT_INSTANCE.fetch_add(1, Relaxed),
             teleport_revision: AtomicU64::new(0),
             part_of: None,
             entity_uuid,
@@ -5746,6 +5750,7 @@ impl Entity {
             {
                 return None;
             }
+            let _transfer = current_world.admit_transfer(world)?;
             self.invalidate_pending_teleports();
             let transition = TeleportTransition::absolute(world.clone(), position, yaw, pitch);
             return self
@@ -5921,7 +5926,7 @@ impl Entity {
             && let Some(raider) = mob.as_raider()
             && let Some(raid_id) = raider.get_raider_data().raid_id.load()
         {
-            let _tick_guard = source_world
+            let tick_guard = source_world
                 .raids_tick_lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -5933,7 +5938,14 @@ impl Entity {
                 if raider.is_patrol_leader() {
                     raid.remove_leader(raider.get_wave());
                 }
-                raid.remove_from_raid(source_world, self.entity_uuid, raider, true);
+                if raid.detach_raider(self.entity_uuid, raider, true) {
+                    let update = raid.prepare_bossbar_update(source_world);
+                    drop(raids);
+                    drop(tick_guard);
+                    if let Some(update) = update {
+                        update.apply(source_world);
+                    }
+                }
             } else {
                 raider.get_raider_data().raid_id.store(None);
             }

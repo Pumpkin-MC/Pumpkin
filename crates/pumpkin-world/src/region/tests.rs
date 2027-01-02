@@ -58,6 +58,94 @@ fn chunk_batches_preserve_order_across_cells_and_require_every_route() {
 }
 
 #[test]
+fn a_queued_bridge_still_requires_normal_owner_retirement() {
+    let mut world = WorldRegions::default();
+    world.load(0, 0);
+    world.load(128, 0);
+    world.maintain();
+    let left = world.route(0, 0);
+    let right = world.route(128, 0);
+    for x in [32, 64, 96] {
+        world.load(x, 0);
+    }
+    let center = Vector2::new(64, 0);
+    let chunks = std::iter::once(center).collect();
+    let published = world
+        .directory
+        .try_publish_new_cells(&chunks, |pos| world.loaded.contains(&pos))
+        .unwrap();
+    assert!(!published);
+    assert_eq!(world.directory.region_at(center), None);
+    assert!(world.directory.is_current(left));
+    assert!(world.directory.is_current(right));
+    world.maintain();
+    assert_eq!(world.route(0, 0), world.route(128, 0));
+    assert!(!world.directory.is_current(left));
+    assert!(!world.directory.is_current(right));
+}
+
+#[test]
+fn a_new_cell_cannot_overtake_a_transfer_started_during_the_chunk_lookup() {
+    use pumpkin_util::math::vector3::Vector3;
+
+    for bounded in [false, true] {
+        let mut world = WorldRegions::default();
+        let member = RegionMember::Entity(73);
+        let source = Vector2::new(0, 0);
+        let target = Vector2::new(256, 0);
+        world.load(0, 0);
+        world.directory.add_member(member, || source);
+        world.maintain();
+        let owner = world.route(0, 0);
+        world.load(256, 0);
+        let chunks = std::iter::once(target).collect();
+        let published = world
+            .directory
+            .try_publish_new_cells(&chunks, |pos| {
+                let bounds = bounded.then(|| {
+                    BoundingBox::new(Vector3::new(4095.5, 64., 0.), Vector3::new(4096.5, 65., 1.))
+                });
+                world
+                    .directory
+                    .move_member_with_bounds(member, || (target, bounds));
+                world.loaded.contains(&pos)
+            })
+            .unwrap();
+        assert!(!published);
+        assert_eq!(world.directory.region_at(target), None);
+        assert_eq!(
+            world.directory.published_region_for_member(member),
+            Some(owner)
+        );
+        world.maintain();
+        assert_eq!(
+            world.directory.published_region_for_member(member),
+            Some(world.route(256, 0))
+        );
+    }
+}
+
+#[test]
+fn an_unload_during_isolated_publication_keeps_its_notification() {
+    let directory = RegionDirectory::default();
+    let chunk = Vector2::new(256, 0);
+    directory.chunk_changed(chunk);
+    assert!(
+        directory
+            .try_publish_new_cells(&std::iter::once(chunk).collect(), |pos| {
+                directory.chunk_changed(pos);
+                true
+            })
+            .unwrap()
+    );
+    assert!(directory.needs_maintenance());
+    assert!(directory.region_at(chunk).is_some());
+    futures::executor::block_on(directory.maintain(|_| false)).unwrap();
+    assert!(directory.region_at(chunk).is_none());
+    assert!(!directory.needs_maintenance());
+}
+
+#[test]
 fn chunks_loaded_during_maintenance_still_need_publication() {
     let directory = RegionDirectory::default();
     let first = Vector2::new(0, 0);
@@ -91,6 +179,35 @@ fn regions_persist_when_chunks_change_inside_an_occupied_cell() {
     assert_eq!(world.route(31, 31), route);
     assert_eq!(world.route(160, 0), unrelated);
     assert_eq!(world.directory.snapshots().len(), 2);
+}
+
+#[test]
+fn changing_members_inside_a_cell_preserves_the_tick_routes() {
+    let mut world = WorldRegions::default();
+    world.load(0, 0);
+    world.load(1, 2);
+    world.maintain();
+    let route = world.route(0, 0);
+    let before = world.directory.tick_route_snapshot();
+    let revision = world.directory.revision();
+    assert_eq!(before.cells_for(route).len(), 1);
+    world.unload(1, 2);
+    world.maintain();
+    assert!(Arc::ptr_eq(&before, &world.directory.tick_route_snapshot()));
+    world
+        .directory
+        .add_member(RegionMember::Player(7), || Vector2::new(4, 0));
+    world.maintain();
+    assert!(world.directory.revision() > revision);
+    assert!(Arc::ptr_eq(&before, &world.directory.tick_route_snapshot()));
+
+    world.load(REGION_CHUNKS, 0);
+    world.maintain();
+    assert_eq!(world.route(REGION_CHUNKS, 0), route);
+    let after = world.directory.tick_route_snapshot();
+    assert!(!Arc::ptr_eq(&before, &after));
+    assert_eq!(after.cells_for(route).len(), 2);
+    assert_eq!(before.cells_for(route).len(), 1);
 }
 
 #[test]
@@ -571,6 +688,87 @@ fn merge_waits_for_state_steps_without_holding_the_directory_lock() {
     assert_eq!(world.route(0, 0), world.route(64, 0));
 }
 
+#[test]
+fn consecutive_deferrals_assign_each_merged_cell_to_one_turn() {
+    for merge_first in [false, true] {
+        let mut world = WorldRegions::default();
+        world.load(0, 0);
+        world.load(64, 0);
+        world.maintain();
+        let original = world.directory.tick_route_snapshot();
+        let left = world.route(0, 0);
+        let mut deferred = DeferredRegions::default();
+        let bridge = |world: &mut WorldRegions| {
+            world.load(32, 0);
+            world.maintain();
+        };
+        if merge_first {
+            bridge(&mut world);
+        }
+        let first = world.directory.defer_regions_from_snapshot(
+            &mut deferred,
+            &std::iter::once(left).collect(),
+            Some(&original),
+        );
+        if !merge_first {
+            bridge(&mut world);
+        }
+        let merged = world.directory.tick_route_snapshot();
+        let second = world.directory.defer_regions_from_snapshot(
+            &mut deferred,
+            &std::iter::once(world.route(0, 0)).collect(),
+            Some(&merged),
+        );
+        for x in [0, 32, 64] {
+            let chunk = Vector2::new(x, 0);
+            assert!(deferred.contains_chunk(chunk));
+            assert_eq!(first.contains_chunk(chunk), x != 0);
+            assert_eq!(
+                second.contains_chunk(chunk),
+                x == 0,
+                "merge first = {merge_first}, x = {x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn late_turns_keep_their_original_cells_after_their_regions_merge() {
+    let mut world = WorldRegions::default();
+    for x in [-64, 0, 64, 256] {
+        world.load(x, 0);
+    }
+    world.maintain();
+    let snapshot = world.directory.tick_route_snapshot();
+    let [west, center, east, far] = [-64, 0, 64, 256].map(|x| world.route(x, 0));
+    let mut deferred = DeferredRegions::default();
+    let earlier = world
+        .directory
+        .defer_regions(&mut deferred, &std::iter::once(west).collect());
+    world.load(-32, 0);
+    world.load(32, 0);
+    world.maintain();
+    let merged = world.route(0, 0);
+    assert_eq!(world.route(-64, 0), merged);
+    assert_eq!(world.route(64, 0), merged);
+
+    let owners = [(west, 0), (center, 1), (east, 2), (far, 2)]
+        .into_iter()
+        .collect();
+    let late = world
+        .directory
+        .defer_turns_from_snapshot(&mut deferred, &owners, Some(&snapshot));
+    assert!(!late.contains_key(&0));
+    assert!(!late[&1].contains(merged) && !late[&2].contains(merged));
+    for x in [-64, -32, 0, 32, 64, 256] {
+        let chunk = Vector2::new(x, 0);
+        assert_eq!(!earlier.contains_chunk(chunk), x == -64);
+        assert_eq!(!late[&1].contains_chunk(chunk), x == 0);
+        assert_eq!(!late[&2].contains_chunk(chunk), x == 64 || x == 256);
+        assert_eq!(deferred.contains_chunk(chunk), x != -32 && x != 32);
+    }
+}
+
 #[tokio::test]
 async fn cancelled_merge_resumes_before_publishing_replacement_owners() {
     use std::{sync::mpsc, time::Duration};
@@ -600,9 +798,20 @@ async fn cancelled_merge_resumes_before_publishing_replacement_owners() {
     let unpublished = world.directory.region_at(Vector2::new(0, 0)).is_none();
     drop(update);
     assert!(world.directory.needs_maintenance());
+    let fresh = Vector2::new(256, 0);
+    world.load(fresh.x, fresh.y);
+    let chunks = std::iter::once(fresh).collect();
+    assert!(
+        !world
+            .directory
+            .try_publish_new_cells(&chunks, |_| true)
+            .unwrap()
+    );
+    assert!(world.directory.region_at(fresh).is_none());
     release.send(()).unwrap();
     job.join().unwrap();
     world.maintain();
+    assert!(world.directory.region_at(fresh).is_some());
     assert!(!world.directory.needs_maintenance());
     assert!(pending);
     assert!(unpublished);
@@ -704,6 +913,122 @@ async fn foreign_maintenance_is_rejected_before_consuming_members_and_chunks()
     );
     assert_ne!(world.route(160, 0), local.route());
     Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_publications_finish_after_one_busy_owner_releases() {
+    let mut world = WorldRegions::default();
+    world.load(0, 0);
+    world.maintain();
+    let route = world.route(0, 0);
+    let owner = world.owner(route);
+    let held = owner.begin(route).await.unwrap();
+    let member = RegionMember::Player(103);
+    world.directory.add_member(member, || Vector2::new(0, 0));
+
+    let publish = || world.directory.maintain(|pos| world.loaded.contains(&pos));
+    let mut both = Box::pin(futures::future::join(publish(), publish()));
+    assert!(futures::poll!(&mut both).is_pending());
+    drop(held);
+    // The publishers can pass the permit back and forth forever without publishing.
+    for _ in 0..8 {
+        if let std::task::Poll::Ready((first, second)) = futures::poll!(&mut both) {
+            first.unwrap();
+            second.unwrap();
+            assert_eq!(
+                world.directory.published_region_for_member(member),
+                Some(route)
+            );
+            assert!(!world.directory.needs_maintenance());
+            return;
+        }
+    }
+    panic!("The publishers are still waiting for an idle owner");
+}
+
+#[tokio::test]
+async fn a_waiting_registration_does_not_hold_up_another_owner() {
+    let mut world = WorldRegions::default();
+    world.load(0, 0);
+    world.load(160, 0);
+    world.maintain();
+    let slow = world.route(0, 0);
+    let fast = world.route(160, 0);
+    let held = world.owner(slow).begin(slow).await.unwrap();
+    let first = RegionMember::Entity(4001);
+    let second = RegionMember::Entity(4002);
+    world.directory.add_member(first, || Vector2::new(0, 0));
+    let mut waiting = Box::pin(world.directory.maintain(|pos| world.loaded.contains(&pos)));
+    assert!(futures::poll!(&mut waiting).is_pending());
+    world.directory.add_member(second, || Vector2::new(160, 0));
+    let mut retry = Box::pin(world.directory.maintain(|pos| world.loaded.contains(&pos)));
+    assert!(futures::poll!(&mut retry).is_pending());
+    assert_eq!(world.directory.published_region_for_member(first), None);
+    assert_eq!(
+        world.directory.published_region_for_member(second),
+        Some(fast)
+    );
+    assert!(
+        world
+            .directory
+            .snapshots()
+            .iter()
+            .any(|region| region.route == fast && region.entities == [4002])
+    );
+    drop(retry);
+    world.directory.move_member(first, || Vector2::new(160, 0));
+    drop(held);
+    waiting.await.unwrap();
+    assert_eq!(
+        world.directory.published_region_for_member(first),
+        Some(fast)
+    );
+    assert!(!world.directory.needs_maintenance());
+}
+
+#[tokio::test]
+async fn a_transfer_finishes_while_both_owners_have_queued_jobs() {
+    let mut world = WorldRegions::default();
+    world.load(0, 0);
+    world.load(160, 0);
+    let member = RegionMember::Entity(4001);
+    world.directory.add_member(member, || Vector2::new(0, 0));
+    world.maintain();
+    let target = world.route(160, 0);
+    let owners = [world.owner(world.route(0, 0)), world.owner(target)];
+    let first = owners[0].begin(owners[0].route()).await.unwrap();
+    let second = owners[1].begin(target).await.unwrap();
+    world.directory.move_member(member, || Vector2::new(160, 0));
+    let mut publish = Box::pin(world.directory.maintain(|pos| world.loaded.contains(&pos)));
+    assert!(futures::poll!(&mut publish).is_pending());
+    let mut jobs = owners
+        .each_ref()
+        .map(|owner| Box::pin(owner.begin(owner.route())));
+    for job in &mut jobs {
+        assert!(futures::poll!(job).is_pending());
+    }
+    drop((first, second));
+    for _ in 0..8 {
+        if let std::task::Poll::Ready(result) = futures::poll!(&mut publish) {
+            result.unwrap();
+            assert_eq!(
+                world.directory.published_region_for_member(member),
+                Some(target)
+            );
+            assert!(!world.directory.needs_maintenance());
+            return;
+        }
+        // Keep both queues busy so the transfer can't rely on a gap between jobs.
+        for (owner, job) in owners.iter().zip(&mut jobs) {
+            if let std::task::Poll::Ready(result) = futures::poll!(&mut *job) {
+                let held = result.unwrap();
+                *job = Box::pin(owner.begin(owner.route()));
+                assert!(futures::poll!(&mut *job).is_pending());
+                drop(held);
+            }
+        }
+    }
+    panic!("The transfer requires both queues to empty at the same time");
 }
 
 #[tokio::test]
@@ -850,7 +1175,11 @@ async fn a_delayed_region_resumes_without_replaying_other_regions_ticks() {
     assert!(deferred.contains(near));
     assert!(!deferred.contains(far));
     drop(held);
-    assert!(pulse(50, 150, 50).await.is_empty());
+    let next_job = world.owner(near).begin(near).await.unwrap();
+    let mut resumed = std::pin::pin!(pulse(50, 150, 50));
+    assert!(futures::poll!(&mut resumed).is_pending());
+    drop(next_job);
+    assert!(resumed.await.is_empty());
     let catch_up = pulse(100, 150, 50).await;
     assert!(catch_up.contains(near));
     assert!(!catch_up.contains(far));
@@ -867,7 +1196,10 @@ async fn a_delayed_region_resumes_without_replaying_other_regions_ticks() {
     let mut tick = std::pin::pin!(pulse(325, 325, 25));
     assert!(futures::poll!(&mut tick).is_pending());
     drop(held);
-    let next = world.owner(near).begin(near).await.unwrap();
+    let next = tokio::time::timeout(Duration::from_secs(1), world.owner(near).begin(near))
+        .await
+        .expect("the clock took a place in the owner queue")
+        .unwrap();
     assert!(tick.await.is_empty());
     drop(next);
 }
@@ -898,6 +1230,30 @@ fn a_body_in_an_empty_cell_still_requires_its_merged_source() {
     world.directory.move_member(member, || Vector2::new(63, 0));
     let edge = Vector2::new(64, 0);
     assert_eq!(world.directory.routes_in_area(edge, edge), [source]);
+}
+
+#[tokio::test]
+async fn a_cpu_worker_cannot_close_a_directory_it_cannot_drain() -> Result<(), SchedulerError> {
+    use futures::FutureExt;
+    use pumpkin_scheduler::{CpuExecutor, CpuWorkClass};
+
+    let mut world = WorldRegions::default();
+    world.load(0, 0);
+    world.maintain();
+    let route = world.route(0, 0);
+    let session = world.owner(route).begin(route).await?;
+    let invocation = session.context().retain()?;
+    drop(session);
+    let world = Arc::new(world);
+    let worker = world.clone();
+    let result = CpuExecutor::shared(CpuWorkClass::Simulation)?
+        .run(move || worker.directory.close_and_wait().now_or_never())
+        .await?;
+    drop(invocation);
+    assert!(matches!(result, Some(Err(_))));
+    assert!(!world.directory.is_closed());
+    assert_eq!(world.route(0, 0), route);
+    world.directory.close_and_wait().await
 }
 
 #[tokio::test]

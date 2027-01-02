@@ -112,6 +112,252 @@ fn start(
     .unwrap()
 }
 
+#[tokio::test]
+async fn progress_observers_wake_without_reserving_the_next_turn() {
+    use futures::FutureExt;
+    let region = start(50, 1, 0, 2, 8192);
+    let owner = region.owner();
+    let held = owner.begin(region.route()).await.unwrap();
+    let last = owner.completed_operations();
+    let mut observer = std::pin::pin!(owner.wait_for_progress(last));
+    let mut second = std::pin::pin!(owner.wait_for_progress(last));
+    assert!(futures::poll!(&mut observer).is_pending());
+    assert!(futures::poll!(&mut second).is_pending());
+    assert!(owner.wait_for_progress(last).now_or_never().is_none());
+    drop(held);
+    let _next = owner.begin(region.route()).now_or_never().unwrap().unwrap();
+    observer.now_or_never().unwrap().unwrap();
+    second.now_or_never().unwrap().unwrap();
+    owner
+        .wait_for_progress(last)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_queued_callback_can_use_its_submitters_cpu_pool() {
+    use pumpkin_scheduler::{CpuExecutor, CpuWorkClass};
+    let region = start(51, 1, 0, 2, 8192);
+    let target = region.clone();
+    let simulation = CpuExecutor::shared(CpuWorkClass::Simulation).unwrap();
+    let (release, wait) = oneshot::channel();
+    let result = region
+        .submit_owned(region.route(), 0, move |_| async move {
+            let nested = simulation.clone();
+            let owner = target.owner().clone();
+            let child = owner
+                .run_on(owner.route(), &simulation, move |parent| {
+                    target.submit_callback(&parent, 0, move |_| async move {
+                        wait.await.unwrap();
+                        nested.run(|| 42).await
+                    })
+                })
+                .await?;
+            release.send(()).unwrap();
+            child.await
+        })
+        .unwrap()
+        .await;
+    assert_eq!(result.unwrap(), 42);
+}
+
+#[tokio::test]
+async fn a_rejected_worker_wait_stops_a_root_still_waiting_for_its_execution_permit() {
+    use futures::FutureExt;
+    use pumpkin_scheduler::{CpuExecutor, CpuWorkClass};
+    let source = start(52, 1, 0, 2, 8192);
+    let target = start(53, 1, 0, 2, 8192);
+    let ran = Arc::new(AtomicBool::new(false));
+    let submission = target.clone();
+    let changed = ran.clone();
+    let (admitted, wait) = std::sync::mpsc::channel();
+    let (rejected, rejected_wait) = oneshot::channel();
+    let (released, release_wait) = std::sync::mpsc::channel();
+    let simulation = CpuExecutor::shared(CpuWorkClass::Simulation).unwrap();
+    let worker = source
+        .owner()
+        .run_on(source.route(), &simulation, move |_| {
+            let mut task = submission.submit_owned(submission.route(), 0, move |_| async move {
+                changed.store(true, Ordering::Release);
+                Ok(())
+            })?;
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(matches!(
+                (&mut task).into_future().now_or_never(),
+                Some(Err(SchedulerError::RegionBusy { .. }))
+            ));
+            rejected.send(()).unwrap();
+            release_wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(task)
+        });
+    // The root holds the target but cannot use the submitter's execution permit yet.
+    let gate = async {
+        while !target.owner().has_active_operation() || target.snapshot().pending() != 1 {
+            tokio::task::yield_now().await;
+        }
+        admitted.send(()).unwrap();
+        rejected_wait.await.unwrap();
+        while target.owner().has_active_operation() {
+            tokio::task::yield_now().await;
+        }
+        released.send(()).unwrap();
+    };
+    let (task, ()) =
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(worker, gate) })
+            .await
+            .unwrap();
+    assert!(matches!(task.unwrap().await, Err(SchedulerError::Stopped)));
+    assert!(!ran.load(Ordering::Acquire));
+    assert_eq!(target.retained_bytes(), 0);
+}
+
+#[tokio::test]
+async fn a_worker_cannot_block_on_a_running_task_without_region_access() {
+    use futures::FutureExt;
+    use pumpkin_scheduler::{CpuExecutor, CpuWorkClass};
+    let region = start(58, 1, 0, 2, 8192);
+    let route = region.route();
+    let (entered, started) = oneshot::channel();
+    let (release, wait) = oneshot::channel();
+    let mut task = region
+        .submit(
+            route,
+            TaskRequest::new(region.domain(), move |_| async move {
+                entered.send(()).unwrap();
+                wait.await.unwrap();
+                Ok(42)
+            }),
+        )
+        .unwrap();
+    started.await.unwrap();
+    let (poll, task) = CpuExecutor::shared(CpuWorkClass::Simulation)
+        .unwrap()
+        .run(move || ((&mut task).into_future().now_or_never(), task))
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    assert!(matches!(poll, Some(Err(SchedulerError::RegionBusy { region })) if region == route.id));
+    assert_eq!(task.await.unwrap(), 42);
+}
+
+#[tokio::test]
+async fn an_unreserved_task_does_not_create_a_dependency_on_its_region() {
+    let a = start(58, 1, 0, 2, 8192);
+    let b = start(59, 1, 0, 2, 8192);
+    let source = a.owner().begin(a.route()).await.unwrap();
+    let target = b.owner().begin(b.route()).await.unwrap();
+    let (release, wait) = oneshot::channel();
+    let task = b
+        .submit(
+            b.route(),
+            TaskRequest::new(b.domain(), move |_| async move {
+                wait.await.unwrap();
+                Ok(42)
+            }),
+        )
+        .unwrap();
+    let mut pending = Box::pin(source.context().scope(task));
+    assert!(futures::poll!(&mut pending).is_pending());
+    let mut reverse = Box::pin(target.context().scope(a.owner().begin(a.route())));
+    assert!(futures::poll!(&mut reverse).is_pending());
+    release.send(()).unwrap();
+    assert_eq!(pending.await.unwrap(), 42);
+    drop(source);
+    reverse.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_worker_cannot_wait_on_a_callback_submitted_from_another_thread() {
+    use futures::FutureExt;
+    use pumpkin_scheduler::{CpuExecutor, CpuWorkClass};
+    let region = start(50, 1, 0, 2, 8192);
+    let target = region.clone();
+    let (entered, started) = oneshot::channel();
+    let (release, wait) = oneshot::channel();
+    let mut callback = region
+        .submit_owned(region.route(), 0, move |parent| async move {
+            let child = target.submit_callback(&parent, 0, move |_| async move {
+                entered.send(()).unwrap();
+                wait.await.unwrap();
+                Ok(42)
+            })?;
+            started.await.unwrap();
+            Ok(child)
+        })
+        .unwrap()
+        .await
+        .unwrap();
+    let (rejected, callback) = CpuExecutor::shared(CpuWorkClass::Simulation)
+        .unwrap()
+        .run(move || {
+            let result = (&mut callback).into_future().now_or_never();
+            (
+                matches!(result, Some(Err(SchedulerError::RegionBusy { .. }))),
+                callback,
+            )
+        })
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    assert_eq!(callback.await.unwrap(), 42);
+    assert!(rejected);
+}
+
+#[tokio::test]
+async fn worker_rejects_a_queued_owner_wait_without_running_the_mutation() {
+    use futures::FutureExt;
+    use pumpkin_scheduler::{CpuExecutor, CpuWorkClass};
+    let region = start(51, 1, 0, 2, 8192);
+    let held = region.owner().begin(region.route()).await.unwrap();
+    let mut task = region
+        .submit_owned(region.route(), 0, |_| async {
+            panic!("cancelled admission ran")
+        })
+        .unwrap();
+    let mut task = CpuExecutor::shared(CpuWorkClass::Simulation)
+        .unwrap()
+        .run(move || {
+            assert!(matches!(
+                (&mut task).into_future().now_or_never(),
+                Some(Err(SchedulerError::RegionBusy { .. }))
+            ));
+            task
+        })
+        .await
+        .unwrap();
+    drop(held);
+    let result: Result<(), _> = (&mut task).await;
+    assert!(matches!(result, Err(SchedulerError::Stopped)));
+    assert_eq!(region.run_sync(0, |_| 42).await.unwrap(), 42);
+}
+
+#[tokio::test]
+async fn a_cpu_worker_can_retry_a_busy_group_without_partially_running_it() {
+    use pumpkin_scheduler::{CpuExecutor, CpuWorkClass};
+    let first = start(52, 1, 0, 2, 8192);
+    let second = start(53, 1, 0, 2, 8192);
+    let owners = vec![first.owner().clone(), second.owner().clone()];
+    let held = second.owner().begin(second.route()).await.unwrap();
+    let trial = owners.clone();
+    let result: Option<()> = CpuExecutor::shared(CpuWorkClass::Simulation)
+        .unwrap()
+        .run(move || RegionOwner::try_run_group(trial, |_| panic!("busy group ran")))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(result.is_none());
+    assert!(!first.owner().is_busy());
+    drop(held);
+    let result = RegionOwner::try_run_group(owners, |context| {
+        assert!(context.contains_route(first.route()));
+        assert!(context.contains_route(second.route()));
+        42
+    })
+    .unwrap();
+    assert_eq!(result, Some(42));
+}
+
 // The FIFO driver polls all earlier ready entries before this one.
 async fn drain_ready(region: &RegionScheduler<u64>) {
     region
@@ -1257,6 +1503,28 @@ async fn queued_work_and_inline_ticks_share_one_region() {
     ));
     assert_eq!(owner.completed_operations(), 2);
     region.stop();
+}
+
+#[test]
+fn new_region_work_cannot_overtake_a_waiting_tick() {
+    use futures::FutureExt;
+
+    let route = RegionRoute {
+        id: RegionDomainId::new(9923),
+        generation: 1,
+    };
+    let owner = RegionOwner::new(route, ());
+    let active = owner.begin(route).now_or_never().unwrap().unwrap();
+    let mut tick = Box::pin(owner.begin(route));
+    assert!(tick.as_mut().now_or_never().is_none());
+    drop(active);
+
+    let mut next = std::pin::pin!(owner.begin(route));
+    assert!(next.as_mut().now_or_never().is_none());
+    assert!(owner.try_run(|_| ()).unwrap().is_none());
+
+    drop(tick);
+    assert!(matches!(next.as_mut().now_or_never(), Some(Ok(_))));
 }
 
 #[test]

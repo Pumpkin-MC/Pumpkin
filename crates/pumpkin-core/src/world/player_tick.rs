@@ -67,12 +67,7 @@ impl PlayerTurn {
     }
 
     fn active(&self, world: &Arc<World>, packets: bool) -> bool {
-        !self.player.client.closed()
-            && Arc::ptr_eq(&self.player.world(), world)
-            && (world
-                .get_player_by_id(self.player.entity_id())
-                .is_some_and(|current| Arc::ptr_eq(&self.player, &current))
-                || (packets && self.player.is_out_of_level()))
+        world.can_tick_player(&self.player, packets)
     }
 
     /// Includes interactions that can outlast the packet that started them.
@@ -217,11 +212,55 @@ impl Player {
 }
 
 impl World {
-    pub(super) fn player_turn_routes(&self, player: &Arc<Player>) -> Vec<RegionRoute> {
-        let published = self
-            .regions()
-            .published_region_for_member(player.get_entity().region_member());
-        PlayerTurn::new(0, player.clone()).regions(self, published)
+    /// A single owner makes dependency planning unnecessary. Workers still recheck ownership.
+    pub(super) fn single_player_region<'a>(
+        &self,
+        mut players: impl Iterator<Item = &'a Arc<Player>>,
+    ) -> Option<RegionRoute> {
+        let directory = self.regions();
+        let route = directory.single_region()?;
+        players
+            .all(|player| {
+                directory.published_region_for_member(player.get_entity().region_member())
+                    == Some(route)
+            })
+            .then_some(route)
+    }
+
+    pub(super) fn player_turn_routes(
+        &self,
+        player: &Arc<Player>,
+        published: RegionRoute,
+    ) -> Vec<RegionRoute> {
+        PlayerTurn::new(0, player.clone()).regions(self, Some(published))
+    }
+
+    pub(super) fn player_route_is_current(&self, player: &Player) -> bool {
+        let entity = player.get_entity();
+        let directory = self.regions();
+        directory
+            .published_region_for_member(entity.region_member())
+            .is_some_and(|route| directory.region_at(entity.chunk_pos.load()) == Some(route))
+    }
+
+    // ASYNC: Wait for pending region changes only if a player's route is stale.
+    pub(super) async fn publish_player_routes<'a>(
+        &self,
+        players: impl IntoIterator<Item = &'a Arc<Player>>,
+    ) -> Result<(), SchedulerError> {
+        if self.regions().needs_maintenance() {
+            self.try_maintain_regions()?;
+            if self.regions().needs_maintenance()
+                && players.into_iter().any(|player| {
+                    !player.get_entity().is_removed()
+                        && std::ptr::eq(player.world().as_ref(), self)
+                        && !self.player_route_is_current(player)
+                })
+            {
+                self.maintain_regions().await?;
+            }
+        }
+        Ok(())
     }
 
     /// Recheck a lone player's mining target, vehicle and other links after
@@ -231,6 +270,7 @@ impl World {
         server: &Server,
         player: &Arc<Player>,
         route: RegionRoute,
+        terrain_deadline: Option<std::time::Instant>,
     ) -> bool {
         let turn = PlayerTurn::new(0, player.clone());
         if !turn.active(self, false)
@@ -242,8 +282,17 @@ impl World {
         {
             return false;
         }
-        player.tick(server);
+        player.tick_with_chunk_deadline(server, terrain_deadline);
         true
+    }
+
+    pub(super) fn can_tick_player(self: &Arc<Self>, player: &Arc<Player>, packets: bool) -> bool {
+        !player.client.closed()
+            && Arc::ptr_eq(&player.world(), self)
+            && (self
+                .get_player_by_id(player.entity_id())
+                .is_some_and(|current| Arc::ptr_eq(player, &current))
+                || (packets && player.is_out_of_level()))
     }
 
     /// Runs a callback for each player still in this world when their turn starts.
@@ -262,12 +311,24 @@ impl World {
             .is_some_and(|server| server.advanced_config.world.region_tick_scheduler)
         {
             return self
-                .run_player_turns(players, false, move |world, turn, _| {
+                .run_player_turns(players, None, move |world, turn, _| {
                     work(world, turn.player.clone());
                     TurnResult::Done
                 })
                 .await;
         }
+        self.run_player_groups(players, false, work).await
+    }
+
+    async fn run_player_groups<F>(
+        self: &Arc<Self>,
+        players: Vec<Arc<Player>>,
+        packets: bool,
+        work: F,
+    ) -> Result<(), RegionAccessError>
+    where
+        F: Fn(&Arc<Self>, Arc<Player>) + Send + Sync + 'static,
+    {
         let world = self.clone();
         self.run_batches(
             players,
@@ -275,17 +336,21 @@ impl World {
                 Arc::ptr_eq(&player.world(), &world).then(|| player.get_entity().chunk_pos.load())
             },
             true,
-            move |world, player| {
-                // Teleports can move a player while this batch waits for its region.
-                if Arc::ptr_eq(&player.world(), world)
-                    && RegionContext::current().is_some_and(|context| {
-                        world
-                            .regions()
-                            .region_at(player.get_entity().chunk_pos.load())
-                            == Some(context.route())
-                    })
-                {
-                    work(world, player);
+            move |world, players| {
+                let _batch = packets
+                    .then(|| crate::net::java::PacketBatch::new(players.iter().map(AsRef::as_ref)));
+                for player in players {
+                    // A disconnect can leave the player's world pointer intact.
+                    if world.can_tick_player(&player, packets)
+                        && RegionContext::current().is_some_and(|context| {
+                            world
+                                .regions()
+                                .region_at(player.get_entity().chunk_pos.load())
+                                == Some(context.route())
+                        })
+                    {
+                        work(world, player);
+                    }
                 }
             },
         )
@@ -343,23 +408,26 @@ impl World {
         server: &Arc<Server>,
         deferred: &pumpkin_world::region::DeferredRegions,
     ) -> Result<(), RegionAccessError> {
-        self.process_packet_batch(server, Arc::unwrap_or_clone(self.packet_players(deferred)))
-            .await
+        self.process_packet_batch(
+            server,
+            Arc::unwrap_or_clone(self.packet_players(deferred)),
+            Vec::new(),
+        )
+        .await
     }
 
     pub(super) async fn process_packet_batch(
         self: &Arc<Self>,
         server: &Arc<Server>,
         players: Vec<Arc<Player>>,
+        idle_viewers: Vec<Arc<Player>>,
     ) -> Result<(), RegionAccessError> {
         let server = server.clone();
         if !server.advanced_config.world.region_tick_scheduler {
             return self
-                .run_player_batches(players, move |world, player| {
-                    if !player.client.closed() {
-                        player.acknowledge_block_changes(&rustc_hash::FxHashSet::default());
-                        PlayerTurn::new(0, player).process_packets(world, &server, None);
-                    }
+                .run_player_groups(players, true, move |world, player| {
+                    player.acknowledge_block_changes(&rustc_hash::FxHashSet::default());
+                    PlayerTurn::new(0, player).process_packets(world, &server, None);
                 })
                 .await;
         }
@@ -372,12 +440,16 @@ impl World {
             .keys()
             .map(pumpkin_util::math::position::BlockPos::chunk_position)
             .collect();
-        self.run_player_turns(players, true, move |world, turn, context| {
-            if turn.remaining == Player::MAX_PACKETS_PER_TICK {
-                turn.player.acknowledge_block_changes(&pending);
-            }
-            turn.process_packets(world, &server, Some(context))
-        })
+        self.run_player_turns(
+            players,
+            Some(idle_viewers.into()),
+            move |world, turn, context| {
+                if turn.remaining == Player::MAX_PACKETS_PER_TICK {
+                    turn.player.acknowledge_block_changes(&pending);
+                }
+                turn.process_packets(world, &server, Some(context))
+            },
+        )
         .await
     }
 
@@ -385,7 +457,7 @@ impl World {
     async fn run_player_turns<F>(
         self: &Arc<Self>,
         players: Vec<Arc<Player>>,
-        packets: bool,
+        packet_viewers: Option<Arc<[Arc<Player>]>>,
         work: F,
     ) -> Result<(), RegionAccessError>
     where
@@ -397,43 +469,56 @@ impl World {
             .map(|(index, player)| PlayerTurn::new(index, player))
             .collect();
         let work: Arc<PlayerAction> = Arc::new(work);
+        let mut first_attempt = true;
         while !pending.is_empty() {
-            self.level
-                .maintain_regions_for(
-                    pending
-                        .iter_mut()
-                        .filter_map(|turn| turn.unpublished_chunk.take()),
-                )
-                .await?;
-            let revision = self.regions().revision();
-            let mut items = Vec::with_capacity(pending.len());
-            let mut waiting = Vec::new();
-            for turn in pending {
-                if !turn.active(self, packets) {
-                    continue;
-                }
-                let published = self
-                    .regions()
-                    .published_region_for_member(turn.player.get_entity().region_member());
-                if published.is_none() {
-                    // New arrivals still have their packets in the inbound queue.
-                    // A turn interrupted by a merge has already removed its packet.
-                    if turn.pending.is_some()
-                        && (self.regions().needs_maintenance()
-                            || self.regions().revision() != revision)
-                    {
-                        waiting.push(turn);
-                    }
-                    continue;
-                }
-                items.push((turn.regions(self, published), turn));
+            if pending.iter().any(|turn| turn.unpublished_chunk.is_some()) {
+                self.level
+                    .maintain_regions_for(
+                        pending
+                            .iter_mut()
+                            .filter_map(|turn| turn.unpublished_chunk.take()),
+                    )
+                    .await?;
+            } else {
+                self.publish_player_routes(pending.iter().map(|turn| &turn.player))
+                    .await?;
             }
+            pending.retain(|turn| turn.active(self, packet_viewers.is_some()));
             let work = work.clone();
-            pending = self
-                .run_region_groups(items, move |world, context, turns| {
-                    world.apply_player_turns(turns, context, packets, &*work)
-                })
-                .await?;
+            let viewers = packet_viewers.clone();
+            let apply = move |world: &Arc<Self>, context: &RegionContext, turns| {
+                world.apply_player_turns(turns, context, viewers.as_deref(), &*work)
+            };
+            let mut waiting = Vec::new();
+            pending = if first_attempt
+                && !pending.is_empty()
+                && let Some(route) =
+                    self.single_player_region(pending.iter().map(|turn| &turn.player))
+            {
+                self.run_single_region_group(route, pending, apply).await?
+            } else {
+                let revision = self.regions().revision();
+                let mut items = Vec::with_capacity(pending.len());
+                for turn in pending {
+                    let published = self
+                        .regions()
+                        .published_region_for_member(turn.player.get_entity().region_member());
+                    if published.is_none() {
+                        // After a merge, retry a dequeued packet here. New arrivals still have
+                        // their packets in the inbound queue.
+                        if turn.pending.is_some()
+                            && (self.regions().needs_maintenance()
+                                || self.regions().revision() != revision)
+                        {
+                            waiting.push(turn);
+                        }
+                        continue;
+                    }
+                    items.push((turn.regions(self, published), turn));
+                }
+                self.run_region_groups(items, apply).await?
+            };
+            first_attempt = false;
             #[cfg(test)]
             for route in pending.iter().flat_map(|turn| &turn.targets) {
                 let _ = super::region_tests::PACKET_RETRY_ROUTE.try_with(|tx| tx.send(*route));
@@ -448,15 +533,20 @@ impl World {
         self: &Arc<Self>,
         turns: Vec<PlayerTurn>,
         context: &RegionContext,
-        packets: bool,
+        packet_viewers: Option<&[Arc<Player>]>,
         work: &PlayerAction,
     ) -> Result<Vec<PlayerTurn>, SchedulerError> {
-        let _batch = packets.then(|| {
-            crate::net::java::PacketBatch::new(turns.iter().map(|turn| turn.player.as_ref()))
+        let _batch = packet_viewers.map(|idle| {
+            crate::net::java::PacketBatch::new(
+                turns
+                    .iter()
+                    .map(|turn| turn.player.as_ref())
+                    .chain(idle.iter().map(AsRef::as_ref)),
+            )
         });
         let mut retry = Vec::new();
         for mut turn in turns {
-            if !turn.active(self, packets) {
+            if !turn.active(self, packet_viewers.is_some()) {
                 continue;
             }
             let Some(route) = turn.current_route(self) else {

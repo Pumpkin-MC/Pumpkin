@@ -7,3 +7,4 @@ mod items;
 mod query;
 mod registry;
 pub use registry::EntityRegistry;
+pub(super) type EntitySnapshot = Vec<std::sync::Arc<dyn crate::entity::EntityBase>>;

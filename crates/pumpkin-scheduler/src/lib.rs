@@ -32,6 +32,7 @@ mod global;
 mod region;
 mod scheduler;
 mod task;
+mod wait;
 mod world;
 
 pub use backend::{ExecutorFuture, TaskExecutor};
@@ -50,4 +51,5 @@ pub use task::{
     SchedulerTaskId, TaskCompletion, TaskContext, TaskFuture, TaskHandle, TaskRequest, TaskWork,
 };
 
+pub use wait::WaitScope;
 pub use world::WorldScheduler;

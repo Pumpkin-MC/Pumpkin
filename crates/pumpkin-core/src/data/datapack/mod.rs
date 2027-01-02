@@ -1283,6 +1283,24 @@ impl DatapackManager {
         names
     }
 
+    pub(crate) fn has_tick_functions(&self) -> bool {
+        let Some(ids) = self
+            .function_tags
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get("minecraft:tick")
+            .cloned()
+        else {
+            return false;
+        };
+        let functions = self
+            .functions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ids.iter()
+            .any(|id| functions.get(id).is_some_and(|lines| !lines.is_empty()))
+    }
+
     /// Runs every line of a function or function tag; also the single place chains are bounded.
     pub fn execute_function(
         &self,

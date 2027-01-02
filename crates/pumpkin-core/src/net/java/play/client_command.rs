@@ -12,21 +12,20 @@ impl JavaClient {
                 if player.finish_end_credits() {
                     return;
                 }
-                // Perform respawn
+                let world = player.world();
+                let Some(respawn) = world.prepare_respawn(player, false) else {
+                    return;
+                };
                 if player.living_entity.health.load() > 0.0 {
                     return;
                 }
                 let player_c = player.clone();
-                let Some(server) = player.world().server.upgrade() else {
+                let Some(server) = world.server.upgrade() else {
                     return;
                 };
                 let hardcore = server.basic_config.hardcore;
                 server.spawn_task(async move {
-                    player_c
-                        .world()
-                        .clone()
-                        .respawn_player(&player_c, false)
-                        .await;
+                    respawn.await;
                     if hardcore {
                         player_c.set_gamemode(GameMode::Spectator);
                     }

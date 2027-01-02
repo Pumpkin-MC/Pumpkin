@@ -292,7 +292,11 @@ pub fn tick_raider(raider: &dyn Raider) {
         {
             let wave = raid.get_groups_spawned();
             raid.join_existing_raider(wave, entity.entity_uuid, raider);
-            raid.update_bossbar(&world);
+            let update = raid.prepare_bossbar_update(&world);
+            drop(raids);
+            if let Some(update) = update {
+                update.apply(&world);
+            }
         }
     }
 }
@@ -312,16 +316,23 @@ pub fn on_raider_damaged(raider: &dyn Raider, cause: Option<&dyn crate::entity::
     let Some(raid) = raids.get_mut(raid_id) else {
         return;
     };
-    if living.dead.load(Ordering::Relaxed) {
+    let changed = if living.dead.load(Ordering::Relaxed) {
         if raider.is_patrol_leader() {
             raid.remove_leader(raider.get_wave());
         }
         if let Some(player) = cause.and_then(|c| c.get_player()) {
             raid.add_hero_of_the_village(player.gameprofile.id);
         }
-        raid.remove_from_raid(&world, entity.entity_uuid, raider, false);
-    } else if raid.is_active() {
-        raid.update_bossbar(&world);
+        raid.detach_raider(entity.entity_uuid, raider, false)
+    } else {
+        raid.is_active()
+    };
+    if changed {
+        let update = raid.prepare_bossbar_update(&world);
+        drop(raids);
+        if let Some(update) = update {
+            update.apply(&world);
+        }
     }
 }
 

@@ -2,6 +2,47 @@ mod late_peaceful_tests;
 mod tnt_bench;
 
 #[tokio::test]
+async fn a_failed_poi_flush_still_closes_the_level_and_reaches_every_waiter()
+-> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let blocked = folder.path().join("blocked-poi");
+    std::fs::write(&blocked, [])?;
+    *world.portal_poi.lock().unwrap() = super::portal::PortalPoiStorage::new(blocked);
+    let error = world.shutdown().await.unwrap_err();
+    assert!(error.contains("points of interest"), "{error}");
+    assert!(
+        world
+            .level
+            .shut_down_chunk_system
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
+    assert_eq!(world.shutdown().await.unwrap_err(), error);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unloading_reports_a_failed_spawn_save_after_retiring_the_world()
+-> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.try_create_world_with_seed(
+        "closing".into(),
+        pumpkin_data::dimension::Dimension::OVERWORLD,
+        Some(42),
+    )?;
+    let path = world.level.level_folder.root_folder.join("level.dat");
+    std::fs::write(&path, b"bad header")?;
+    let error = server.unload_world("closing").await.unwrap_err();
+    assert!(error.contains("level.dat"), "{error}");
+    assert!(server.get_world_by_name("closing").is_none());
+    assert_eq!(world.shutdown().await.unwrap_err(), error);
+    assert_eq!(std::fs::read(&path)?, b"bad header");
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn shutdown_reports_save_and_storage_failures_together()
 -> Result<(), Box<dyn std::error::Error>> {
     let folder = tempfile::tempdir()?;
@@ -18,6 +59,7 @@ async fn shutdown_reports_save_and_storage_failures_together()
         .write_chunks(vec![(pos, Arc::new(terrain_with_pending_spawns()))])
         .await;
     let error = world.shutdown().await.unwrap_err();
+    assert_eq!(world.shutdown().await.unwrap_err(), error);
     assert!(error.contains("Failed to save raids"), "{error}");
     assert!(
         error.contains("Failed to save generated entities"),
@@ -264,16 +306,33 @@ async fn a_player_portal_keeps_the_exit_loaded_during_admission()
 #[tokio::test]
 async fn a_regional_transfer_changes_rosters_before_waiting_for_a_save()
 -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::regional_server(&folder).await?;
+    transfer_during_save(&server).await?;
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_ordered_transfer_cannot_pause_between_rosters() -> Result<(), Box<dyn std::error::Error>>
+{
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    transfer_during_save(&server).await?;
+    server.shutdown().await;
+    Ok(())
+}
+
+async fn transfer_during_save(
+    server: &std::sync::Arc<crate::server::Server>,
+) -> Result<(), Box<dyn std::error::Error>> {
     use crate::entity::ai::test_support;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_world::chunk::ChunkData;
     use std::time::Duration;
-
-    let folder = tempfile::tempdir()?;
-    let server = test_support::regional_server(&folder).await?;
     let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let destination = server.create_world("arena".into(), Dimension::OVERWORLD);
-    let (player, _peer) = test_support::java_sound_recipient(&server, &source, "Transfer")?;
+    let (player, _peer) = test_support::java_sound_recipient(server, &source, "Transfer")?;
     let id = player.gameprofile.id;
     let pos = BlockPos::new(2, 64, 2);
     let chunk = pos.chunk_position();
@@ -299,6 +358,55 @@ async fn a_regional_transfer_changes_rosters_before_waiting_for_a_save()
             .is_some_and(|p| Arc::ptr_eq(&p, &player))
     );
     drop(save);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persistent_simulated_login_reserves_the_profile_until_cancelled()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        entity::{ai::test_support, player::simulated_player::SimulatedPlayer},
+        plugin::{EventPriority, player::player_login::PlayerLoginEvent},
+    };
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::{GameMode, math::vector3::Vector3};
+
+    async fn join(server: &Arc<Server>, name: &str) -> Result<Arc<SimulatedPlayer>, String> {
+        server
+            .spawn_simulated_player_with_persistence(
+                &server.get_world_from_dimension(&Dimension::OVERWORLD),
+                name,
+                Vector3::new(0.5, 64.0, 0.5),
+                GameMode::Survival,
+                true,
+            )
+            .await
+    }
+
+    struct RetryLogin;
+    impl EventRwHandler<PlayerLoginEvent> for RetryLogin {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut PlayerLoginEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.player.gameprofile.name == "Scout" {
+                    assert!(join(server, "scout").await.is_err());
+                    event.cancelled = true;
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    server
+        .plugin_manager
+        .register_blocking(Arc::new(RetryLogin), EventPriority::Normal, None);
+    assert!(join(&server, "Scout").await.is_err());
+    let player = join(&server, "scout").await?;
+    player.disconnect().await?;
     server.shutdown().await;
     Ok(())
 }
@@ -331,6 +439,7 @@ async fn a_mount_retry_does_not_follow_a_reconnecting_player()
         .remove_player(previous.player(), false)
         .await
         .ok_or("missing rider")?;
+    server.remove_player(previous.player());
     let current = join().await?;
     assert_eq!(
         previous.player().gameprofile.id,
@@ -483,11 +592,30 @@ async fn tab_list_cleanup_keeps_a_reconnected_players_entry()
             .await
             .is_some()
     );
+    server.remove_player(previous.player());
     let successor = spawn_player().await?;
     assert_eq!(
         previous.player().gameprofile.id,
         successor.player().gameprofile.id
     );
+    server.initialize_scoreboard(previous.player());
+    server.initialize_scoreboard(successor.player());
+    let sessions = server.player_sessions();
+    for session in [previous.player(), successor.player()] {
+        assert_eq!(
+            sessions
+                .iter()
+                .filter(|player| Arc::ptr_eq(player, session))
+                .count(),
+            1
+        );
+    }
+    server.forget_player(previous.player());
+    {
+        let current = server.player_list_membership();
+        assert!(!current(previous.player()));
+        assert!(current(successor.player()));
+    };
     world.broadcast_player_list_removal(previous.player());
 
     let marker = 2468;
@@ -2004,7 +2132,7 @@ async fn pistons_finish_in_the_block_ticking_ring() -> Result<(), Box<dyn std::e
     assert_eq!(world.get_block(&head), &Block::MOVING_PISTON);
     let active = super::TickingChunks {
         area: active,
-        deferred: None,
+        ..super::TickingChunks::default()
     };
     assert!(world.block_entities_to_tick(&active).is_empty());
     wait_for_entities(&world, head.chunk_position()).await?;
@@ -2072,7 +2200,7 @@ async fn saved_moving_blocks_resume_in_the_block_ticking_ring()
     assert!(!active.contains(&pos.chunk_position()));
     let active = super::TickingChunks {
         area: active,
-        deferred: None,
+        ..super::TickingChunks::default()
     };
     assert!(world.block_entities_to_tick(&active).is_empty());
     wait_for_entities(&world, pos.chunk_position()).await?;
@@ -2768,6 +2896,35 @@ async fn listener_collision_changes_in_ticking_chunks_invalidate_nearby_routes()
 }
 
 #[tokio::test]
+async fn a_queued_sweep_cannot_detach_entities_after_the_final_snapshot()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{Entity, EntityBase, ai::test_support, passive::cow::CowEntity};
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
+
+    let folder = tempfile::tempdir()?;
+    let world = test_support::world(&folder);
+    let cow = CowEntity::new(Entity::new(
+        world.clone(),
+        Vector3::new(352.5, 64.0, -43.5),
+        &EntityType::COW,
+    ));
+    let pos = cow.get_entity().chunk_pos.load();
+    world.spawn_entity_non_save(cow);
+    let sweep = super::chunker::clean_unwatched_chunks(&world, world.entity_chunks_to_clean());
+    let closing = world.save_for_unload().await?;
+    let stored = world.level.get_entity_chunk_sync(&pos);
+    sweep.await;
+    assert_eq!(world.entities.load().len(), 1);
+    assert_eq!(
+        world.level.get_entity_chunk_sync(&pos).is_some(),
+        stored.is_some()
+    );
+    closing.finish(world.close_storage().await)?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn unwatched_worldgen_entity_survives_unload() -> Result<(), Box<dyn std::error::Error>> {
     use crate::entity::{
         Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
@@ -3157,7 +3314,8 @@ async fn unload_keeps_pending_spawns_when_the_entity_file_is_unreadable()
         .level
         .write_chunks(vec![(pos, Arc::new(terrain_with_pending_spawns()))])
         .await;
-    assert!(server.unload_world("arena").await.is_err());
+    let error = server.unload_world("arena").await.unwrap_err();
+    assert_eq!(world.shutdown().await.unwrap_err(), error);
     assert!(server.get_world_by_name("arena").is_none());
     assert!(world.level.world_portal.load().is_none());
     assert_eq!(std::fs::read(path)?, original);
@@ -5506,5 +5664,35 @@ async fn generated_shape_removal_respects_cancellation_and_retries_replacements(
             .contains_key(ProtoChunk::POST_PROCESSING)
     );
     server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn world_shutdown_releases_queued_portal_tickets() -> Result<(), Box<dyn std::error::Error>> {
+    use pumpkin_util::math::vector3::Vector3;
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let exit = Vector3::new(0.5, 64.0, 0.5);
+    let chunk = BlockPos::floored_v(exit).chunk_position();
+    world
+        .level
+        .insert_loaded_chunk(chunk, pumpkin_world::chunk::ChunkData::empty_sync(0, 0));
+    world
+        .queue_portal_teleport(
+            17,
+            0,
+            TeleportCause::NetherPortal,
+            super::portal::PortalDestination::Ready(super::portal::TeleportTransition::absolute(
+                world.clone(),
+                exit,
+                None,
+                None,
+            )),
+        )
+        .await;
+    assert!(world.level.is_chunk_retained(&chunk));
+    world.shutdown().await?;
+    assert!(world.pending_portal_teleports.is_empty());
+    assert!(!world.level.is_chunk_retained(&chunk));
     Ok(())
 }

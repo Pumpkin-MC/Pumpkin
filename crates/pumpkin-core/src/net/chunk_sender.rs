@@ -1,5 +1,4 @@
 use bytes::Bytes;
-use crossbeam::atomic::AtomicCell;
 use dashmap::DashMap;
 use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
@@ -166,35 +165,17 @@ impl EncodedChunk {
 #[derive(Default)]
 pub(crate) struct ChunkEncodeCache {
     pub(crate) chunks: DashMap<Vector2<i32>, EncodedChunk>,
-    deadline: AtomicCell<Option<Instant>>,
 }
 
 impl ChunkEncodeCache {
     pub(crate) fn clear(&self) {
         self.chunks.clear();
-        self.deadline.store(None);
-    }
-
-    pub(crate) fn begin_tick(&self, time: pumpkin_world::region::RegionTickTime) {
-        self.chunks.clear();
-        // Leave time for entities, tracking and block entities after player ticks.
-        self.deadline.store(Some(time.now + time.interval / 4));
-    }
-
-    pub(crate) fn begin_tick_budget(&self, budget: std::time::Duration) {
-        self.chunks.clear();
-        self.deadline.store(Some(Instant::now() + budget));
     }
 
     /// Late in a tick, send the nearest ready chunk and any cached chunks
     /// that follow it. Leave the rest in order for the next tick.
-    pub(crate) fn limit_batch(&self, batch: &mut PreparedBatch) {
-        if batch.chunks.len() <= 1
-            || self
-                .deadline
-                .load()
-                .is_none_or(|deadline| Instant::now() < deadline)
-        {
+    pub(crate) fn limit_batch(&self, batch: &mut PreparedBatch, deadline: Option<Instant>) {
+        if batch.chunks.len() <= 1 || deadline.is_none_or(|deadline| Instant::now() < deadline) {
             return;
         }
         if let Some(index) = batch
@@ -831,13 +812,6 @@ mod tests {
     fn exhausted_tick_budget_sends_the_center_and_leaves_the_rest_pending() {
         let cache = ChunkEncodeCache::default();
         let now = Instant::now();
-        let mut time = pumpkin_world::region::RegionTickTime {
-            scheduled: now,
-            now,
-            interval: std::time::Duration::ZERO,
-        };
-        cache.begin_tick(time);
-
         let mut batch = terrain_batch(3);
         let mut sender = ChunkSender::new();
         sender.send_quota = 3.0;
@@ -845,7 +819,7 @@ mod tests {
             sender.enqueue_chunk(candidate.position);
         }
 
-        cache.limit_batch(&mut batch);
+        cache.limit_batch(&mut batch, Some(now));
         assert_eq!(batch.chunks.len(), 1);
         let center = &batch.chunks[0];
         let encoded = EncodedChunk {
@@ -861,17 +835,16 @@ mod tests {
         assert_eq!(sender.pending_chunks.len(), 2);
         assert!(sender.encode_failures.is_empty());
 
-        time.interval = std::time::Duration::from_secs(60);
-        cache.begin_tick(time);
+        let later = now + std::time::Duration::from_secs(60);
         let mut next = terrain_batch(6);
-        cache.limit_batch(&mut next);
+        cache.limit_batch(&mut next, Some(later));
         assert_eq!(next.chunks.len(), 6);
     }
 
     #[test]
     fn a_late_batch_keeps_cached_chunks_until_the_first_replacement() {
         let cache = ChunkEncodeCache::default();
-        cache.deadline.store(Some(Instant::now()));
+        let now = Instant::now();
         let mut batch = terrain_batch(4);
         for candidate in &batch.chunks[1..] {
             cache.chunks.insert(
@@ -885,7 +858,7 @@ mod tests {
             );
         }
         let _old = std::mem::replace(&mut batch.chunks[2].chunk, ChunkData::empty_sync(2, 0));
-        cache.limit_batch(&mut batch);
+        cache.limit_batch(&mut batch, Some(now));
         assert_eq!(batch.chunks.len(), 2);
         assert_eq!(batch.chunks[1].position, Vector2::new(1, 0));
     }

@@ -73,12 +73,12 @@ pub struct Ticker;
 impl Ticker {
     pub(crate) fn spawn(server: Arc<Server>) -> std::io::Result<()> {
         // Register before spawning so shutdown cannot miss the last tick.
-        let token = server.tasks.token();
+        let token = server.tick_tasks.token();
         std::thread::Builder::new()
             .name("Server-Ticker".into())
             .spawn(move || {
                 let _token = token;
-                Self::run(&server);
+                Self::run_ticks(&server);
             })?;
         Ok(())
     }
@@ -89,6 +89,14 @@ impl Ticker {
     /// regional callback that missed its deadline may still be running when
     /// the event fires.
     pub fn run(server: &Arc<Server>) {
+        let _token = server.tick_tasks.token();
+        Self::run_ticks(server);
+    }
+
+    fn run_ticks(server: &Arc<Server>) {
+        if server.stop_token.is_cancelled() {
+            return;
+        }
         // Single monotonic base, the schedule is plain nanosecond arithmetic.
         let base = Instant::now();
         let mut schedule = TickSchedule::new();

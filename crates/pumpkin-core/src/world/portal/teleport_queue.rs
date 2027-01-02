@@ -13,10 +13,12 @@ use pumpkin_util::math::vector2::Vector2;
 use rustc_hash::FxHashSet;
 use std::sync::Arc;
 
-/// A portal crossing waiting for access to the source and destination.
-///
-/// The world looks up the entity by ID when it processes the crossing.
-/// If the entity has left the world in the meantime, the request is discarded.
+use crate::world::shared_gameplay;
+use pumpkin_world::region::DeferredRegions;
+use tokio::sync::OwnedSemaphorePermit;
+
+/// A portal transfer waits for both regions. The request expires if the entity leaves
+/// the source world or a newer teleport supersedes it.
 pub(in crate::world) struct PendingPortalTeleport {
     revision: u64,
     destination: Option<Arc<pumpkin_world::level::FetchTicket>>,
@@ -25,8 +27,82 @@ pub(in crate::world) struct PendingPortalTeleport {
     transition: portal::PortalDestination,
 }
 
+enum Transfer {
+    Portal(PendingPortalTeleport),
+    Mount { vehicle: i32, player: Arc<Player> },
+}
+
+struct TransferJob {
+    world: Arc<World>,
+    pending: Option<Transfer>,
+}
+
+impl TransferJob {
+    fn complete(mut self, entity: &Arc<dyn EntityBase>) {
+        match self.pending.take() {
+            Some(Transfer::Portal(pending)) => match pending.transition {
+                portal::PortalDestination::Gateway(request, exit) => {
+                    self.world
+                        .complete_gateway(entity, pending.revision, &request, exit);
+                }
+                portal::PortalDestination::Ready(transition) => {
+                    if entity.get_entity().teleport_revision() == pending.revision {
+                        Entity::complete_portal_teleport(
+                            &self.world,
+                            entity,
+                            pending.cause,
+                            transition,
+                            pending.destination,
+                        );
+                    }
+                }
+            },
+            Some(Transfer::Mount { player, .. })
+                if !player.get_entity().is_removed()
+                    && !player.get_entity().has_vehicle()
+                    && Arc::ptr_eq(&player.get_entity().world.load(), &self.world) =>
+            {
+                entity
+                    .get_entity()
+                    .add_passenger_forced(entity.clone(), player);
+            }
+            _ => (),
+        }
+    }
+}
+
+// Cancellation before dispatch must preserve the destination ticket or the original rider.
+impl Drop for TransferJob {
+    fn drop(&mut self) {
+        match self.pending.take() {
+            Some(Transfer::Portal(pending)) => {
+                if let portal::PortalDestination::Ready(exit) = &pending.transition
+                    && exit.new_world.regions().is_closed()
+                {
+                    return;
+                }
+                self.world.pending_portal_teleports.push(pending);
+                if self.world.transfers.is_closed() {
+                    self.world.release_pending_portals();
+                }
+            }
+            Some(Transfer::Mount { vehicle, player }) if !self.world.transfers.is_closed() => {
+                self.world.queue_pending_mount(vehicle, &player);
+            }
+            _ => (),
+        }
+    }
+}
+
 impl World {
-    /// Vanilla `ServerLevel.isAllowedToEnterPortal`.
+    // Keep both worlds loaded until the entity reaches its destination.
+    pub(crate) fn admit_transfer(&self, destination: &Self) -> Option<[OwnedSemaphorePermit; 2]> {
+        Some([
+            self.transfers.clone().try_acquire_owned().ok()?,
+            destination.transfers.clone().try_acquire_owned().ok()?,
+        ])
+    }
+
     pub(crate) fn is_allowed_to_enter_portal(&self, to: &Self) -> bool {
         to.dimension != Dimension::THE_NETHER
             || self
@@ -36,9 +112,8 @@ impl World {
                 .allow_entering_nether_using_portals
     }
 
-    // Java's radius 3 portal ticket keeps the central 3x3 entity-ticking for 300 ticks.
+    // Java's radius 3 portal ticket keeps entities ticking in the central 3x3 chunks for 300 ticks.
     pub(in crate::world) const PORTAL_TICKET_TIMEOUT: i64 = 300;
-
     const PORTAL_TICKET_LEVEL: i8 =
         pumpkin_world::chunk_system::ChunkLoading::get_level_from_simulation_distance(1);
 
@@ -99,7 +174,7 @@ impl World {
             });
     }
 
-    // ASYNC: Load the exit in the portal lookup task, before the world tick waits on its owners.
+    // Load the exit during portal lookup so the world tick only waits for region access.
     pub(crate) async fn queue_portal_teleport(
         &self,
         entity_id: i32,
@@ -130,10 +205,18 @@ impl World {
             cause,
             transition,
         });
+        // A lookup can finish after shutdown empties the queue.
+        if self.transfers.is_closed() {
+            self.release_pending_portals();
+        }
+    }
+
+    pub(in crate::world) fn release_pending_portals(&self) {
+        while self.pending_portal_teleports.pop().is_some() {}
     }
 
     pub(crate) fn queue_pending_mount(&self, vehicle_id: i32, player: &Player) {
-        // Reconnecting gives the same account a new entity ID.
+        // A reconnect must not inherit the previous rider's mount.
         self.pending_mounts.push((vehicle_id, player.entity_id()));
     }
 
@@ -148,7 +231,7 @@ impl World {
         if !Arc::ptr_eq(&entity.world.load(), self) {
             return;
         }
-        // Release a suspended pearl even when lookup failed or a newer teleport won.
+        // Release the pearl even if the exit lookup failed or a newer teleport took over.
         let accepted = entity
             .portal_manager
             .lock()
@@ -176,12 +259,26 @@ impl World {
         );
     }
 
-    // ASYNC: A portal crossing may need regions in both worlds before it can move the riders.
     pub(in crate::world) async fn drain_pending_portal_teleports(
         self: &Arc<Self>,
     ) -> Result<(), region::RegionAccessError> {
-        // A region can disappear between planning and dispatch. Leave retries
-        // for the next drain so one missing destination cannot stall the tick.
+        self.drain_pending_transfers(
+            None,
+            FxHashSet::default(),
+            &mut shared_gameplay::SharedTurn::default(),
+        )
+        .await
+    }
+
+    pub(in crate::world) async fn drain_pending_transfers(
+        self: &Arc<Self>,
+        turn: Option<(&DeferredRegions, std::time::Instant)>,
+        mut delayed: FxHashSet<i32>,
+        transfers: &mut shared_gameplay::SharedTurn,
+    ) -> Result<(), region::RegionAccessError> {
+        transfers.begin_batch();
+        let deferred = turn.map(|(regions, _)| regions);
+        // Limit retries to one attempt per tick so a missing destination can't stall the queue.
         for _ in 0..self.pending_portal_teleports.len() {
             let Some(pending) = self.pending_portal_teleports.pop() else {
                 break;
@@ -189,51 +286,76 @@ impl World {
             let Some(entity) = self.get_entity_by_id(pending.entity_id) else {
                 continue;
             };
-            let transition = match pending.transition {
-                portal::PortalDestination::Ready(ref transition) => transition,
-                portal::PortalDestination::Gateway(request, exit) => {
-                    // Resolving an exit can build an island before the landing region is known.
-                    self.run_shared_gameplay(move |world| {
-                        world.complete_gateway(&entity, pending.revision, &request, exit);
-                    })
-                    .await?;
-                    continue;
-                }
-            };
-            if entity.get_entity().teleport_revision() != pending.revision {
+            if let portal::PortalDestination::Ready(exit) = &pending.transition
+                && (entity.get_entity().teleport_revision() != pending.revision
+                    || entity.get_entity().is_removed()
+                    || !Arc::ptr_eq(&entity.get_entity().world.load(), self)
+                    || exit.new_world.regions().is_closed())
+            {
                 continue;
             }
-            let position = BlockPos::floored_v(transition.position);
-            let crossing = transition.clone();
-            let destination = pending.destination.clone();
-            let result = self
-                .run_entity_transition(
+            if delayed.contains(&pending.entity_id)
+                || deferred.is_some_and(|skipped| {
+                    skipped.contains_player(pending.entity_id, entity.get_entity().chunk_pos.load())
+                })
+            {
+                delayed.insert(pending.entity_id);
+                self.pending_portal_teleports.push(pending);
+                continue;
+            }
+            let id = pending.entity_id;
+            let target = match &pending.transition {
+                portal::PortalDestination::Ready(exit) => {
+                    Some((exit.new_world.clone(), BlockPos::floored_v(exit.position)))
+                }
+                portal::PortalDestination::Gateway(..) => None,
+            };
+            let job = TransferJob {
+                world: self.clone(),
+                pending: Some(Transfer::Portal(pending)),
+            };
+            let result = if let Some((destination, position)) = target {
+                self.run_pending_transfer(
+                    turn.map(|(deferred, deadline)| (deferred, deadline, &mut *transfers)),
                     entity,
-                    transition.new_world.clone(),
+                    destination,
                     position,
                     Vec::new(),
-                    move |world, entity| {
-                        if entity.get_entity().teleport_revision() == pending.revision {
-                            Entity::complete_portal_teleport(
-                                world,
-                                entity,
-                                pending.cause,
-                                crossing,
-                                destination,
-                            );
-                        }
-                    },
+                    move |_, entity| job.complete(entity),
                 )
-                .await;
-            if let Err(error) = result {
-                if !error.is_owner_unavailable() {
-                    return Err(error);
-                }
-                if !self.regions().is_closed() && !transition.new_world.regions().is_closed() {
-                    self.pending_portal_teleports.push(pending);
+                .await
+            } else {
+                // An unknown gateway exit can require generating an island anywhere in the world.
+                let admission = turn
+                    .map_or(shared_gameplay::TurnAdmission::Drain, |(_, deadline)| {
+                        shared_gameplay::TurnAdmission::Retry(deadline)
+                    });
+                transfers
+                    .run(self, admission, move |_| job.complete(&entity))
+                    .await
+            };
+            match result {
+                Ok(true) => (),
+                Err(error) if !error.is_owner_unavailable() => return Err(error),
+                _ => {
+                    delayed.insert(id);
                 }
             }
         }
+        self.drain_pending_mounts(turn, delayed, transfers).await?;
+        if self.pending_portal_teleports.is_empty() && self.pending_mounts.is_empty() {
+            transfers.clear();
+        }
+        Ok(())
+    }
+
+    async fn drain_pending_mounts(
+        self: &Arc<Self>,
+        turn: Option<(&DeferredRegions, std::time::Instant)>,
+        mut delayed: FxHashSet<i32>,
+        transfers: &mut shared_gameplay::SharedTurn,
+    ) -> Result<(), region::RegionAccessError> {
+        let deferred = turn.map(|(regions, _)| regions);
         for _ in 0..self.pending_mounts.len() {
             let Some((vehicle_id, player_id)) = self.pending_mounts.pop() else {
                 break;
@@ -244,33 +366,44 @@ impl World {
             let Some(player) = self.get_player_by_id(player_id) else {
                 continue;
             };
+            if vehicle.get_entity().is_removed()
+                || !Arc::ptr_eq(&vehicle.get_entity().world.load(), self)
+            {
+                continue;
+            }
+            // A rider must wait for the vehicle to finish crossing.
+            if delayed.contains(&vehicle_id)
+                || delayed.contains(&player_id)
+                || deferred.is_some_and(|skipped| {
+                    skipped.contains_player(player_id, player.get_entity().chunk_pos.load())
+                })
+            {
+                delayed.extend([vehicle_id, player_id]);
+                self.pending_mounts.push((vehicle_id, player_id));
+                continue;
+            }
             let position = vehicle.get_entity().block_pos.load();
+            let job = TransferJob {
+                world: self.clone(),
+                pending: Some(Transfer::Mount {
+                    vehicle: vehicle_id,
+                    player: player.clone(),
+                }),
+            };
             let result = self
-                .run_entity_transition(
+                .run_pending_transfer(
+                    turn.map(|(deferred, deadline)| (deferred, deadline, &mut *transfers)),
                     vehicle,
                     self.clone(),
                     position,
-                    vec![player.clone()],
-                    move |world, vehicle| {
-                        if player.get_entity().is_removed()
-                            || player.get_entity().has_vehicle()
-                            || !Arc::ptr_eq(&player.get_entity().world.load(), world)
-                        {
-                            return;
-                        }
-                        vehicle
-                            .get_entity()
-                            .add_passenger_forced(vehicle.clone(), player);
-                    },
+                    vec![player],
+                    move |_, entity| job.complete(entity),
                 )
                 .await;
-            if let Err(error) = result {
-                if !error.is_owner_unavailable() {
-                    return Err(error);
-                }
-                if !self.regions().is_closed() {
-                    self.pending_mounts.push((vehicle_id, player_id));
-                }
+            match result {
+                Ok(true) => (),
+                Err(error) if !error.is_owner_unavailable() => return Err(error),
+                _ => delayed.extend([vehicle_id, player_id]),
             }
         }
         Ok(())

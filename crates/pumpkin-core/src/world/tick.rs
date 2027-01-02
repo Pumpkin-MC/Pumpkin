@@ -33,9 +33,16 @@
 //! Loaded plugins require every turn to finish before the next server tick.
 
 mod entity;
+mod players;
+use super::{PlayerRegistry, entities::EntitySnapshot};
+#[cfg(test)]
+mod raid_packets;
 mod regional;
+mod scheduled;
+mod selection;
 pub(super) use entity::EntityRegions;
 pub(super) use regional::RegionalTicks;
+pub(super) use selection::EntitySelection;
 
 use super::{
     TickingChunks, World, dragon_fight, entity_islands, order, pickup_body, tick_entity,
@@ -44,7 +51,7 @@ use super::{
 use crate::{
     block::{OnScheduledTickArgs, RandomTickArgs, entities::BlockEntity},
     entity::EntityBase,
-    server::Server,
+    server::{Server, tick_task::TickOrigin},
 };
 use pumpkin_data::{Block, entity::EntityType};
 use pumpkin_util::{
@@ -333,6 +340,14 @@ impl ChunkTick {
     }
 }
 
+struct EntityTimings {
+    entity_count: usize,
+    entities: std::time::Duration,
+    tracking: std::time::Duration,
+    block_entity_count: usize,
+    block_entities: std::time::Duration,
+}
+
 /// The ordered list of entities selected for one world tick.
 ///
 /// A world can gain or lose entities while a worker waits for a region.
@@ -343,11 +358,7 @@ impl ChunkTick {
 /// Indices passed to [`Self::entity`] refer to `tickable`. Each entry there
 /// records an index into `entities` and the chunk used to select it.
 struct EntityTicks {
-    #[expect(
-        clippy::rc_buffer,
-        reason = "retain the roster snapshot without cloning each entity"
-    )]
-    entities: Arc<Vec<Arc<dyn EntityBase>>>,
+    entities: Arc<EntitySnapshot>,
     tickable: Vec<(usize, Vector2<i32>)>,
     entity_count: usize,
     active_chunks: TickingChunks,
@@ -368,6 +379,15 @@ struct EntityTicks {
 }
 
 impl EntityTicks {
+    fn ticking_ids(&self) -> &FxHashSet<i32> {
+        self.ticking.get_or_init(|| {
+            self.tickable
+                .iter()
+                .map(|(index, _)| self.entities[*index].get_entity().entity_id)
+                .collect()
+        })
+    }
+
     fn take_deferred(&self) -> Vec<usize> {
         let Some(deferred) = &self.deferred else {
             return Vec::new();
@@ -516,7 +536,28 @@ impl World {
     pub(crate) async fn finish_regional_ticks(
         &self,
     ) -> Result<(), super::region::RegionAccessError> {
-        self.regional_ticks.lock().await.reap(true).await
+        // A plugin callback that waits for its own tick would deadlock.
+        if self
+            .server
+            .upgrade()
+            .is_some_and(|server| server.plugin_manager.dispatching_callback())
+        {
+            if self.turn.try_lock().is_ok_and(|turn| {
+                !turn.pending()
+                    && self
+                        .regional_ticks
+                        .try_lock()
+                        .is_ok_and(|ticks| ticks.is_idle())
+            }) {
+                return Ok(());
+            }
+            return Err(pumpkin_scheduler::SchedulerError::Backend(
+                "A plugin callback cannot wait for a world tick to finish".into(),
+            )
+            .into());
+        }
+        pumpkin_world::region::RegionDirectory::check_can_drain()?;
+        self.turn.lock().await.drain(self).await
     }
 
     /// Runs one world tick to completion.
@@ -534,7 +575,46 @@ impl World {
         self: &Arc<Self>,
         server: &Arc<Server>,
     ) -> Result<(), super::region::RegionAccessError> {
-        self.tick_at(server, None).await
+        self.tick_in_order(server, TickOrigin::Manual, Self::terrain_budget(None))
+            .await
+    }
+
+    pub(crate) async fn tick_in_order(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        origin: TickOrigin,
+        terrain_budget: std::time::Duration,
+    ) -> Result<(), super::region::RegionAccessError> {
+        let world = self.clone();
+        let ticking = server.clone();
+        self.ordered_tick(server, origin, async move {
+            world.tick_with_budget(&ticking, None, terrain_budget).await
+        })
+        .await
+    }
+
+    pub(crate) async fn ordered_tick(
+        &self,
+        server: &Server,
+        origin: TickOrigin,
+        tick: impl Future<Output = Result<(), super::region::RegionAccessError>> + Send + 'static,
+    ) -> Result<(), super::region::RegionAccessError> {
+        server.check_tick_context()?;
+        let mut turn = self.turn.lock().await;
+        // During shutdown, an active server tick must still finish its remaining worlds.
+        if matches!(origin, TickOrigin::Manual) && server.tick_tasks.is_closed() {
+            return Err(pumpkin_scheduler::SchedulerError::Stopped.into());
+        }
+        turn.finish().await?;
+        if self.regions().is_closed() {
+            return Ok(());
+        }
+        turn.start(server, std::time::Instant::now(), tick);
+        turn.finish().await
+    }
+
+    pub(crate) fn terrain_budget(time: Option<RegionTickTime>) -> std::time::Duration {
+        time.map_or(std::time::Duration::from_millis(12), |t| t.interval / 4)
     }
 
     // ASYNC: Wait for eligible regions to finish or reach the server tick deadline.
@@ -542,6 +622,16 @@ impl World {
         self: &Arc<Self>,
         server: &Arc<Server>,
         time: Option<RegionTickTime>,
+    ) -> Result<(), super::region::RegionAccessError> {
+        self.tick_with_budget(server, time, Self::terrain_budget(time))
+            .await
+    }
+
+    async fn tick_with_budget(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        time: Option<RegionTickTime>,
+        encode_budget: std::time::Duration,
     ) -> Result<(), super::region::RegionAccessError> {
         if self.regions().is_closed() {
             return Ok(());
@@ -551,22 +641,8 @@ impl World {
         if ticks.closed {
             return Ok(());
         }
-        let independent = time.filter(|_| {
-            server.advanced_config.world.region_tick_scheduler
-                && !server.plugin_manager.has_loaded_plugins()
-                && !entity_islands::plugins_observe_entity_ticks(&server.plugin_manager)
-        });
-        ticks.reap(independent.is_none()).await?;
-        let mut deferred = if let Some(time) = independent {
-            self.try_maintain_regions()?;
-            self.regions()
-                .begin_tick_except(time, &ticks.running(self))
-                .await
-        } else {
-            self.maintain_regions().await?;
-            DeferredRegions::default()
-        };
-        ticks.defer_pending_players(&mut deferred);
+        let independent = time.filter(|_| Self::independent_ticks(server));
+        let mut deferred = ticks.begin_tick(self, independent).await?;
         if self.has_pending_block_updates() {
             self.flush_tick_blocks_except(&deferred).await?;
             self.scan_tick_pois(&deferred).await?;
@@ -576,6 +652,7 @@ impl World {
             self.tick_player_groups(server, &mut ticks, &mut deferred, time, true)
                 .await?
         } else {
+            self.encoded_chunk_cache.clear();
             self.process_packets_except(server, &deferred).await?;
             None
         };
@@ -611,22 +688,19 @@ impl World {
         let player_count = players.len();
 
         let t_players = std::time::Instant::now();
-        let encode_budget = time.map_or(std::time::Duration::from_millis(12), |t| t.interval / 4);
-        self.encoded_chunk_cache.begin_tick_budget(encode_budget);
-        self.tick_players(server, &players).await?;
-        self.encoded_chunk_cache.clear();
+        self.tick_players(
+            server,
+            &players,
+            time.is_some() || server.tick_rate_manager.runs_normally(),
+            Some(t_players + encode_budget),
+        )
+        .await?;
         let player_elapsed = t_players.elapsed();
 
         self.drain_pending_portal_teleports().await?;
-        let t_entities = std::time::Instant::now();
-        let (entity_count, active_chunks) = self.tick_entities(server, &players, &deferred).await?;
-        let entity_elapsed = t_entities.elapsed();
-
-        self.tick_entity_tracking(server, &players, deferred)
+        let phases = self
+            .tick_entity_phases(server, players, self.ticking_chunks(&deferred))
             .await?;
-        let t_be = std::time::Instant::now();
-        let block_entity_count = self.tick_block_entities(server, active_chunks).await?;
-        let block_entity_elapsed = t_be.elapsed();
 
         self.finish_world_tick().await?;
         self.maintain_regions().await?;
@@ -634,29 +708,23 @@ impl World {
 
         if total_elapsed.as_millis() > 50 {
             debug!(
-                "Slow Tick [{}ms]: Packets: {:?} | Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Block Entities({}): {:?}",
+                "Slow Tick [{}ms]: Packets: {:?} | Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Tracking: {:?} | Block Entities({}): {:?}",
                 total_elapsed.as_millis(),
                 packet_elapsed,
                 chunk_elapsed,
                 player_count,
                 player_elapsed,
-                entity_count,
-                entity_elapsed,
-                block_entity_count,
-                block_entity_elapsed,
+                phases.entity_count,
+                phases.entities,
+                phases.tracking,
+                phases.block_entity_count,
+                phases.block_entities,
             );
         }
         Ok(())
     }
 
-    #[expect(
-        clippy::rc_buffer,
-        reason = "reuse the published player list when every region is ready"
-    )]
-    pub(super) fn ticking_players(
-        &self,
-        deferred: &DeferredRegions,
-    ) -> Arc<Vec<Arc<crate::entity::player::Player>>> {
+    pub(super) fn ticking_players(&self, deferred: &DeferredRegions) -> Arc<PlayerRegistry> {
         let mut players = self.players.load_full();
         if !deferred.is_empty() || players.iter().any(|player| player.client.spawn_pending()) {
             Arc::make_mut(&mut players).retain(|player| {
@@ -676,6 +744,7 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
             deferred: (!deferred.is_empty()).then(|| Arc::new(deferred.clone())),
+            entities: None,
         }
     }
 
@@ -791,10 +860,17 @@ impl World {
         {
             return Ok(());
         }
-        let active = self.ticking_chunks(deferred);
+        self.dispatch_block_events(&self.ticking_chunks(deferred))
+            .await
+    }
+
+    async fn dispatch_block_events(
+        self: &Arc<Self>,
+        active: &TickingChunks,
+    ) -> Result<(), super::region::RegionAccessError> {
         let mut waiting = FxHashSet::default();
         loop {
-            let events = self.ready_block_events(&active, &waiting);
+            let events = self.ready_block_events(active, &waiting);
             if events.is_empty() {
                 return Ok(());
             }
@@ -829,30 +905,56 @@ impl World {
         Ok(())
     }
 
+    // Entities can replace block entities, so even late turns must tick them in this order.
+    async fn tick_entity_phases(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        players: Arc<PlayerRegistry>,
+        active: TickingChunks,
+    ) -> Result<EntityTimings, super::region::RegionAccessError> {
+        let start = std::time::Instant::now();
+        let (entity_count, active) = self.tick_entities(server, players.clone(), active).await?;
+        let entities = start.elapsed();
+        let start = std::time::Instant::now();
+        self.tick_entity_tracking(server, players, &active).await?;
+        let tracking = start.elapsed();
+        let start = std::time::Instant::now();
+        let block_entity_count = self.tick_block_entities(server, active).await?;
+        Ok(EntityTimings {
+            entity_count,
+            entities,
+            tracking,
+            block_entity_count,
+            block_entities: start.elapsed(),
+        })
+    }
+
     // ASYNC: Busy regions and player pairing may need to wait for other regions.
     async fn tick_entity_tracking(
         self: &Arc<Self>,
         server: &Server,
-        players: &[Arc<crate::entity::player::Player>],
-        deferred: DeferredRegions,
+        players: Arc<PlayerRegistry>,
+        active: &TickingChunks,
     ) -> Result<(), super::region::RegionAccessError> {
         let regional = server.advanced_config.world.region_tick_scheduler
             && !entity_islands::plugins_observe_entity_ticks(&server.plugin_manager);
         let batches = if regional {
-            let deferred = deferred.clone();
-            self.run_simulation(move |world| world.entity_tracker.update_regions(&world, &deferred))
-                .await??
+            let active = active.clone();
+            let players = players.clone();
+            self.run_simulation(move |world| {
+                world
+                    .entity_tracker
+                    .update_regions(&world, &active, &players)
+            })
+            .await??
         } else {
             None
         };
         let Some(batches) = batches else {
-            let players = players.to_vec();
+            let active = active.clone();
             return self
                 .run_shared_gameplay(move |world| {
-                    for player in players {
-                        player.send_velocity_changes();
-                    }
-                    world.entity_tracker.update_all_except(&world, &deferred);
+                    super::entity_tracker::TrackingBatch::apply_all(&world, &players, &active);
                 })
                 .await;
         };
@@ -1072,7 +1174,7 @@ impl World {
     }
 
     fn tick_raids(self: &Arc<Self>) {
-        let _tick_lock = self
+        let tick_lock = self
             .raids_tick_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1083,7 +1185,8 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             std::mem::take(&mut *guard)
         };
-        raids.tick(self);
+        let mut actions = Vec::new();
+        raids.tick_with_actions(self, &mut |action| actions.push(action));
         {
             let mut guard = self
                 .raids
@@ -1098,6 +1201,11 @@ impl World {
             raids.next_id = raids.next_id.max(guard.next_id);
             *guard = raids;
         };
+        // A callback may save the world and must see the new wave without waiting on this lock.
+        drop(tick_lock);
+        for action in actions {
+            action.apply(self);
+        }
     }
 
     // Sending ticket changes can block on the chunk loader. Only the dragon
@@ -1154,20 +1262,27 @@ impl World {
             || !self.pending_poi_scans.is_empty()
     }
 
-    #[expect(clippy::too_many_lines)]
     async fn tick_players(
         self: &Arc<Self>,
         server: &Arc<Server>,
         players: &[Arc<crate::entity::player::Player>],
+        push_entities: bool,
+        terrain_deadline: Option<std::time::Instant>,
     ) -> Result<(), super::region::RegionAccessError> {
-        let ticking_server = server.clone();
-        let push_entities = server.tick_rate_manager.runs_normally();
-        if server.advanced_config.world.region_tick_scheduler {
+        if players.is_empty() {
+            return Ok(());
+        }
+        let regional = server.advanced_config.world.region_tick_scheduler;
+        let batched = regional || plugins_observe_world_tick(&server.plugin_manager);
+        if batched {
+            let ticking_server = server.clone();
             self.run_player_batches(players.to_vec(), move |_, player| {
-                player.tick(&ticking_server);
+                player.tick_with_chunk_deadline(&ticking_server, terrain_deadline);
             })
             .await?;
-            self.maintain_regions().await?;
+        }
+        if regional {
+            self.publish_player_routes(players).await?;
             // Everyone in the group must finish pushing before anyone picks
             // up an item. A lone player can do both in the same turn.
             if push_entities && players.len() > 1 {
@@ -1182,314 +1297,52 @@ impl World {
             .await?;
         } else {
             let players = players.to_vec();
-            let serial_for_plugins = plugins_observe_world_tick(&server.plugin_manager);
-            if serial_for_plugins {
-                self.run_player_batches(players.clone(), move |_, player| {
-                    player.tick(&ticking_server);
-                })
-                .await?;
-                self.run_all_regions(move |world| {
-                    if push_entities {
-                        for player in &players {
-                            player.push_entities();
-                        }
-                    }
-                    for player in &players {
-                        touch_entities(&world, player);
-                    }
-                })
-                .await?;
-                return Ok(());
-            }
+            let ticking_server = server.clone();
             self.run_all_regions(move |world| {
-                // Hold the registration read barrier across the synchronous parallel phase
-                // so a plugin cannot dynamically register a blocking gameplay handler mid-tick.
-                let phase_guard = ticking_server.plugin_manager.read_handler_registry();
-                if plugins_observe_world_tick(&ticking_server.plugin_manager) {
-                    drop(phase_guard);
-                    for player in &players {
-                        if Arc::ptr_eq(&player.world(), &world) {
-                            player.tick(&ticking_server);
-                        }
+                let tick = |player: &Arc<crate::entity::player::Player>| {
+                    if world.can_tick_player(player, false) {
+                        player.tick_with_chunk_deadline(&ticking_server, terrain_deadline);
                     }
-                } else if players.len() <= 1 {
-                    for player in &players {
-                        if Arc::ptr_eq(&player.world(), &world) {
-                            player.tick(&ticking_server);
-                        }
-                    }
-                } else {
-                    let unload_hold = world.level.hold_unloads();
-                    let mut read_only_players: Vec<(usize, &Arc<crate::entity::player::Player>)> =
-                        Vec::with_capacity(players.len());
-                    let mut local_write_players: Vec<(usize, &Arc<crate::entity::player::Player>)> =
-                        Vec::new();
-                    let mut serial_players: Vec<(usize, &Arc<crate::entity::player::Player>)> =
-                        Vec::new();
-                    let mut serial_chunks: rustc_hash::FxHashSet<(i32, i32)> =
-                        rustc_hash::FxHashSet::default();
-                    unload_hold.with_chunk_read_cache(|| {
-                        let contact_cache = entity_islands::ContactSectionCacheGuard::new();
-                        let mut contact_sections = rustc_hash::FxHashMap::default();
-                        for (player_idx, player) in players.iter().enumerate() {
-                        if !Arc::ptr_eq(&player.world(), &world) {
-                            continue;
-                        }
-                        let item_use_time = player
-                            .living_entity
-                            .item_use_time
-                            .load(std::sync::atomic::Ordering::Relaxed);
-                        let active_world_item_use = item_use_time == 1
-                            || (item_use_time > 0
-                                && player
-                                    .living_entity
-                                    .item_in_use
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .as_ref()
-                                    .is_some_and(|stack| {
-                                        stack.item == &pumpkin_data::item::Item::BRUSH
-                                            || stack
-                                                .get_data_component::<pumpkin_data::data_component_impl::KineticWeaponImpl>()
-                                                .is_some()
-                                    }));
-                        let has_world_effect = {
-                            let effects = player
-                                .living_entity
-                                .active_effects
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            !effects.is_empty()
-                                && (effects.contains_key(&pumpkin_data::effect::StatusEffect::RAID_OMEN)
-                                    || effects
-                                        .contains_key(&pumpkin_data::effect::StatusEffect::BAD_OMEN)
-                                    || effects.contains_key(
-                                        &pumpkin_data::effect::StatusEffect::WIND_CHARGED,
-                                    )
-                                    || effects
-                                        .contains_key(&pumpkin_data::effect::StatusEffect::WEAVING)
-                                    || effects
-                                        .contains_key(&pumpkin_data::effect::StatusEffect::OOZING)
-                                    || effects
-                                        .contains_key(&pumpkin_data::effect::StatusEffect::INFESTED))
-                        };
-                        let has_filled_map = pumpkin_util::Hand::all().iter().any(|&hand| {
-                            player
-                                .inventory()
-                                .get_stack_in_hand(hand)
-                                .get_data_component::<pumpkin_data::data_component_impl::MapIdImpl>()
-                                .is_some()
-                        });
-                        let is_mining = player.mining.load(std::sync::atomic::Ordering::Relaxed);
-                        let is_delayed_destroy = player
-                            .has_delayed_destroy
-                            .load(std::sync::atomic::Ordering::Relaxed);
-                        let has_cross_chunk_side_effects = is_mining
-                            || is_delayed_destroy
-                            || player.camera_target_id.load().is_some()
-                            || player.is_sleeping()
-                            || player
-                                .living_entity
-                                .auto_spin_attack_ticks
-                                .load(std::sync::atomic::Ordering::Relaxed)
-                                > 0
-                            || active_world_item_use
-                            || has_filled_map
-                            || has_world_effect
-                            || !entity_islands::links_of(player.as_ref()).is_empty();
-                        if has_cross_chunk_side_effects {
-                            let c = player.get_entity().chunk_pos.load();
-                            serial_chunks.insert((c.x, c.y));
-                            if is_mining {
-                                let mc = player
-                                    .mining_pos
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .chunk_position();
-                                serial_chunks.insert((mc.x, mc.y));
-                            }
-                            if is_delayed_destroy {
-                                let dc = player
-                                    .delayed_destroy_pos
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .chunk_position();
-                                serial_chunks.insert((dc.x, dc.y));
-                            }
-                            serial_players.push((player_idx, player));
-                            continue;
-                        }
-                        let has_boots = !player
-                            .living_entity
-                            .entity_equipment
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .get(&pumpkin_data::data_component_impl::EquipmentSlot::FEET)
-                            .is_empty();
-                        let bbox = player.get_entity().bounding_box.load();
-                        let may_write_locally = player.living_entity.is_dead_or_dying()
-                            || has_boots
-                            || entity_islands::area_may_change_blocks_on_contact(
-                                &world,
-                                &bbox,
-                                &mut contact_sections,
-                            );
-                        if may_write_locally {
-                            local_write_players.push((player_idx, player));
-                        } else {
-                            read_only_players.push((player_idx, player));
-                        }
-                    }
-                    drop(contact_cache);
-                    });
-                    // Transitively pull any local writer (within 3 chunks) and read-only player
-                    // (within 3 chunks) near a serial player or promoted writer into
-                    // `serial_players` so original world tick order is preserved across chains.
-                    if !serial_chunks.is_empty() {
-                        loop {
-                            let before = serial_chunks.len();
-                            local_write_players.retain(|&(idx, player)| {
-                                let c = player.get_entity().chunk_pos.load();
-                                let near = (-3..=3).any(|dx| {
-                                    (-3..=3).any(|dz| serial_chunks.contains(&(c.x + dx, c.y + dz)))
-                                });
-                                if near {
-                                    serial_chunks.insert((c.x, c.y));
-                                    serial_players.push((idx, player));
-                                    false
-                                } else {
-                                    true
-                                }
-                            });
-                            if serial_chunks.len() == before {
-                                break;
-                            }
-                        }
-                        read_only_players.retain(|&(idx, player)| {
-                            let c = player.get_entity().chunk_pos.load();
-                            let near = (-3..=3).any(|dx| {
-                                (-3..=3).any(|dz| serial_chunks.contains(&(c.x + dx, c.y + dz)))
-                            });
-                            if near {
-                                serial_players.push((idx, player));
-                                false
-                            } else {
-                                true
-                            }
-                        });
-                        serial_players.sort_unstable_by_key(|&(idx, _)| idx);
-                    }
-                    // Pull read-only players within 3 chunks of any local writer into
-                    // `local_write_players` (sorted by original index) so writers always run
-                    // before nearby readers in world order.
-                    if !local_write_players.is_empty() && !read_only_players.is_empty() {
-                        let writer_chunks: rustc_hash::FxHashSet<(i32, i32)> = local_write_players
-                            .iter()
-                            .map(|&(_, player)| {
-                                let c = player.get_entity().chunk_pos.load();
-                                (c.x, c.y)
-                            })
-                            .collect();
-                        let before = local_write_players.len();
-                        read_only_players.retain(|&(idx, player)| {
-                            let c = player.get_entity().chunk_pos.load();
-                            let near_writer = (-3..=3).any(|dx| {
-                                (-3..=3).any(|dz| writer_chunks.contains(&(c.x + dx, c.y + dz)))
-                            });
-                            if near_writer {
-                                local_write_players.push((idx, player));
-                                false
-                            } else {
-                                true
-                            }
-                        });
-                        if local_write_players.len() != before {
-                            local_write_players.sort_unstable_by_key(|&(idx, _)| idx);
-                        }
-                    }
-                    if !read_only_players.is_empty() {
-                        read_only_players.par_chunks(64).for_each(|chunk| {
-                            unload_hold.with_chunk_read_cache(|| {
-                                for &(_, player) in chunk {
-                                    if Arc::ptr_eq(&player.world(), &world) {
-                                        player.tick(&ticking_server);
-                                    }
-                                }
-                            });
-                        });
-                    }
-                    if local_write_players.len() <= 1 {
-                        for (_, player) in local_write_players {
-                            if Arc::ptr_eq(&player.world(), &world) {
-                                player.tick(&ticking_server);
-                            }
-                        }
+                };
+                if !batched {
+                    // A handler can register while this job waits for a worker.
+                    let phase_guard = ticking_server.plugin_manager.read_handler_registry();
+                    if players.len() == 1
+                        || plugins_observe_world_tick(&ticking_server.plugin_manager)
+                    {
+                        drop(phase_guard);
+                        players.iter().for_each(tick);
                     } else {
-                        let n = local_write_players.len();
-                        let mut parent: Vec<usize> = (0..n).collect();
-                        let find = |parent: &mut [usize], mut x: usize| {
-                            while parent[x] != x {
-                                parent[x] = parent[parent[x]];
-                                x = parent[x];
-                            }
-                            x
-                        };
-                        let mut chunk_owner: rustc_hash::FxHashMap<(i32, i32), usize> =
-                            rustc_hash::FxHashMap::with_capacity_and_hasher(
-                                n,
-                                rustc_hash::FxBuildHasher,
-                            );
-                        // Use 3-chunk radius (48-64 blocks) so writers on the same 41-block
-                        // tripwire line always share one ordered group.
-                        for (idx, &(_, player)) in local_write_players.iter().enumerate() {
-                            let chunk = player.get_entity().chunk_pos.load();
-                            for dx in -3..=3 {
-                                for dz in -3..=3 {
-                                    if let Some(&other) =
-                                        chunk_owner.get(&(chunk.x + dx, chunk.y + dz))
-                                    {
-                                        let ra = find(&mut parent, idx);
-                                        let rb = find(&mut parent, other);
-                                        if ra != rb {
-                                            parent[ra] = rb;
-                                        }
-                                    }
+                        let unload_hold = world.level.hold_unloads();
+                        let groups = unload_hold.with_chunk_read_cache(|| {
+                            players::PlayerTickGroups::collect(&world, &players)
+                        });
+                        groups.readers.par_chunks(64).for_each(|chunk| {
+                            unload_hold.with_chunk_read_cache(|| {
+                                for &index in chunk {
+                                    tick(&players[index]);
                                 }
-                            }
-                            chunk_owner.entry((chunk.x, chunk.y)).or_insert(idx);
-                        }
-                        let mut grouped: rustc_hash::FxHashMap<
-                            usize,
-                            Vec<&Arc<crate::entity::player::Player>>,
-                        > = rustc_hash::FxHashMap::default();
-                        for (idx, (_, player)) in local_write_players.into_iter().enumerate() {
-                            let root = find(&mut parent, idx);
-                            grouped.entry(root).or_default().push(player);
-                        }
-                        let groups: Vec<Vec<&Arc<crate::entity::player::Player>>> =
-                            grouped.into_values().collect();
-                        groups.par_iter().for_each(|group| {
-                            for player in group {
-                                if Arc::ptr_eq(&player.world(), &world) {
-                                    player.tick(&ticking_server);
-                                }
+                            });
+                        });
+                        groups.local.par_iter().for_each(|group| {
+                            for &index in group {
+                                tick(&players[index]);
                             }
                         });
-                    }
-                    drop(unload_hold);
-                    for (_, player) in serial_players {
-                        if Arc::ptr_eq(&player.world(), &world) {
-                            player.tick(&ticking_server);
+                        drop(unload_hold);
+                        for index in groups.serial {
+                            tick(&players[index]);
                         }
                     }
-                    drop(phase_guard);
                 }
+                // A push can remove a later player or move them to another world.
+                let current = || players.iter().filter(|p| world.can_tick_player(p, false));
                 if push_entities {
-                    for player in &players {
+                    for player in current() {
                         player.push_entities();
                     }
                 }
-                for player in &players {
+                for player in current() {
                     touch_entities(&world, player);
                 }
             })
@@ -1518,19 +1371,41 @@ impl World {
             .into_iter()
             .enumerate()
             .filter(|(_, player)| {
-                Arc::ptr_eq(&player.world(), self) && !player.get_entity().is_removed()
+                self.can_tick_player(player, false) && !player.get_entity().is_removed()
             })
             .map(|(index, player)| (index, player, push_first))
             .collect();
         let work = Arc::new(work);
-        let mut retrying = false;
+        let apply =
+            move |world: &Arc<Self>,
+                  context: &pumpkin_scheduler::RegionContext,
+                  mut players: Vec<(usize, Arc<crate::entity::player::Player>, bool)>| {
+                players.sort_unstable_by_key(|(index, _, _)| *index);
+                let mut retry = Vec::new();
+                for (index, player, mut push) in players {
+                    if !world.try_player_interactions(context, &player, &mut push, &*work)? {
+                        retry.push((index, player, push));
+                    }
+                }
+                Ok(retry)
+            };
+        let mut retrying = if !pending.is_empty()
+            && let Some(route) = self.single_player_region(pending.iter().map(|item| &item.1))
+        {
+            pending = self
+                .run_single_region_group(route, pending, apply.clone())
+                .await?;
+            true
+        } else {
+            false
+        };
         while !pending.is_empty() {
             let mut items = Vec::with_capacity(pending.len());
             for item in pending {
                 let mut regions = self.player_interaction_regions(&item.1);
                 while retrying
                     && regions.is_empty()
-                    && Arc::ptr_eq(&item.1.world(), self)
+                    && self.can_tick_player(&item.1, false)
                     && !item.1.get_entity().is_removed()
                 {
                     // A retired owner can disappear before the replacement is
@@ -1546,19 +1421,7 @@ impl World {
                 }
             }
             retrying = true;
-            let work = work.clone();
-            pending = self
-                .run_region_groups(items, move |world, context, mut players| {
-                    players.sort_unstable_by_key(|(index, _, _)| *index);
-                    let mut retry = Vec::new();
-                    for (index, player, mut push) in players {
-                        if !world.try_player_interactions(context, &player, &mut push, &*work)? {
-                            retry.push((index, player, push));
-                        }
-                    }
-                    Ok(retry)
-                })
-                .await?;
+            pending = self.run_region_groups(items, apply.clone()).await?;
         }
         Ok(())
     }
@@ -1570,7 +1433,7 @@ impl World {
         push: &mut bool,
         work: &impl Fn(&Self, &Arc<crate::entity::player::Player>),
     ) -> Result<bool, pumpkin_scheduler::SchedulerError> {
-        while Arc::ptr_eq(&player.world(), self) && !player.get_entity().is_removed() {
+        while self.can_tick_player(player, false) && !player.get_entity().is_removed() {
             let Some(route) = self
                 .regions()
                 .published_region_for_member(player.get_entity().region_member())
@@ -1664,70 +1527,70 @@ impl World {
     async fn tick_entities(
         self: &Arc<Self>,
         server: &Arc<Server>,
-        players: &[Arc<crate::entity::player::Player>],
-        deferred: &DeferredRegions,
+        players: Arc<PlayerRegistry>,
+        active: TickingChunks,
     ) -> Result<(usize, TickingChunks), super::region::RegionAccessError> {
-        let regional = server.advanced_config.world.region_tick_scheduler;
-        if !regional {
+        if !server.advanced_config.world.region_tick_scheduler {
             self.maintain_regions().await?;
-        }
-        let planning_server = server.clone();
-        let planning_players = players.to_vec();
-        let active_chunks = self.ticking_chunks(deferred);
-        let plan = Arc::new(
-            self.run_simulation(move |world| {
-                world.prepare_entity_ticks(&planning_server, &planning_players, active_chunks)
-            })
-            .await?,
-        );
-        if regional {
-            self.tick_entity_groups(plan.clone(), server.clone())
+            let server = server.clone();
+            return self
+                .run_simulation(move |world| {
+                    let plan = world.prepare_entity_ticks(&server, &players, active);
+                    let tick = |index| {
+                        world
+                            .tick_entity_turn(&plan, index, &server, None)
+                            .map(|_| ())
+                    };
+                    let unload_hold = world.level.hold_unloads();
+                    if let Some(islands) = &plan.islands {
+                        islands.islands.par_iter().with_max_len(1).try_for_each(|batch| {
+                            unload_hold.with_chunk_read_cache(|| {
+                                let _vis_cap = (!plan.planned_high_visibility).then(
+                                    crate::entity::ai::target_predicate::ParallelVisibilityCapGuard::enter,
+                                );
+                                let _scope = EntityTickScope;
+                                batch.iter().copied().try_for_each(tick)
+                            })
+                        })?;
+                    } else {
+                        unload_hold.with_chunk_read_cache(|| {
+                            let _scope = EntityTickScope;
+                            (0..plan.tickable.len()).try_for_each(tick)
+                        })?;
+                    }
+                    drop(unload_hold);
+                    world.finish_entity_ticks(&plan);
+                    Ok((plan.entity_count, plan.active_chunks))
+                })
                 .await?;
-            let finished = plan.clone();
-            self.run_simulation(move |world| finished.order_spawns(&world, |_| true))
-                .await?;
-        } else {
-            let executing = plan.clone();
-            let ticking_server = server.clone();
-            self.run_simulation(move |world| {
-                let unload_hold = world.level.hold_unloads();
-                let cap_visibility =
-                    executing.islands.is_some() && !executing.planned_high_visibility;
-                let batches = executing.islands.as_ref().map_or_else(
-                    || vec![(0..executing.tickable.len()).collect()],
-                    |islands| islands.islands.clone(),
-                );
-                batches.par_iter().with_max_len(1).try_for_each(|batch| {
-                    unload_hold.with_chunk_read_cache(|| {
-                        let _vis_cap = cap_visibility.then(
-                            crate::entity::ai::target_predicate::ParallelVisibilityCapGuard::enter,
-                        );
-                        let _scope = EntityTickScope;
-                        batch.iter().try_for_each(|&index| {
-                            world.tick_entity_turn(&executing, index, &ticking_server, None)
-                        })
-                    })
-                })?;
-                drop(unload_hold);
-                world.finish_entity_ticks(&executing);
-                Ok::<_, pumpkin_scheduler::SchedulerError>(())
-            })
-            .await??;
         }
-        Ok((plan.entity_count, plan.active_chunks.clone()))
+
+        let planning = server.clone();
+        let plan = self
+            .run_simulation(move |world| {
+                Arc::new(world.prepare_entity_ticks(&planning, &players, active))
+            })
+            .await?;
+        self.tick_entity_groups(plan.clone(), server.clone())
+            .await?;
+        let result = (plan.entity_count, plan.active_chunks.clone());
+        self.run_simulation(move |world| plan.order_spawns(&world, |_| true))
+            .await?;
+        Ok(result)
     }
 
+    // On `false`, retry this entity before ticking the rest of its group.
     fn tick_entity_turn(
         self: &Arc<Self>,
         plan: &EntityTicks,
         index: usize,
         server: &Arc<Server>,
         context: Option<super::EntityTurn<'_>>,
-    ) -> Result<(), pumpkin_scheduler::SchedulerError> {
+    ) -> Result<bool, pumpkin_scheduler::SchedulerError> {
         let entity = plan.entity(index);
         let base = entity.get_entity();
         if base.is_removed() || base.world.load().uuid != self.uuid {
-            return Ok(());
+            return Ok(true);
         }
         let operation = || {
             plan.set_order(index);
@@ -1747,8 +1610,20 @@ impl World {
             }
             if base.get_vehicle().is_some_and(|vehicle| {
                 let ticks_passengers = vehicle.get_player().is_none() || vehicle.is_passenger();
-                let vehicle = vehicle.get_entity();
-                ticks_passengers && !vehicle.is_removed() && vehicle.has_passenger(base.entity_id)
+                let carrier = vehicle.get_entity();
+                ticks_passengers
+                    && !carrier.is_removed()
+                    && carrier.has_passenger(base.entity_id)
+                    && plan
+                        .active_chunks
+                        .entities
+                        .as_ref()
+                        .is_none_or(|selection| {
+                            !(selection.ticked(&vehicle)
+                                || (plan.active_chunks.has_separate_turn(&vehicle)
+                                    && self.can_tick_entity(plan, &vehicle)
+                                    && self.level.is_chunk_loaded(&carrier.chunk_pos.load())))
+                        })
             }) {
                 return Ok(());
             }
@@ -1758,24 +1633,35 @@ impl World {
             {
                 entity_islands::enter(islands, base.entity_id);
             }
+            if let Some(selection) = &plan.active_chunks.entities
+                && !selection.claim(entity)
+            {
+                return Ok(());
+            }
             tick_entity(entity.as_ref(), server);
+            if plan.active_chunks.entities.is_some() && !base.is_removed() && base.has_vehicle() {
+                crate::entity::ride_tick(entity.as_ref());
+            }
             if !base.is_removed() && base.has_passengers() {
-                let ticking = plan.ticking.get_or_init(|| {
-                    plan.tickable
-                        .iter()
-                        .map(|(index, _)| plan.entities[*index].get_entity().entity_id)
-                        .collect()
-                });
-                tick_passengers(entity.as_ref(), ticking, server, context)?;
+                tick_passengers(
+                    entity.as_ref(),
+                    plan.ticking_ids(),
+                    &plan.active_chunks,
+                    server,
+                    context,
+                )?;
             }
             Ok::<_, pumpkin_scheduler::SchedulerError>(())
         };
         if let Some(context) = context {
-            let route = self.published_member_route(base.region_member())?;
-            context.run(route, operation)?
+            let Some(result) = context.start(self, base.region_member(), operation)? else {
+                return Ok(false);
+            };
+            result?;
         } else {
-            operation()
+            operation()?;
         }
+        Ok(true)
     }
 
     fn discard_peaceful_tick(&self, entity: &dyn EntityBase) {
@@ -1811,6 +1697,9 @@ impl World {
     ) -> EntityTicks {
         let entities_to_tick = self.entities.load_full();
         self.refresh_island_world_caches(&entities_to_tick);
+        if let Some(selection) = &active_chunks.entities {
+            selection.pin_arrivals(&entities_to_tick);
+        }
         let entity_count = entities_to_tick.len();
         let tickable = self.tickable_entities(&entities_to_tick, &active_chunks);
 
@@ -2260,6 +2149,153 @@ mod tests {
     use pumpkin_world::chunk::ChunkData;
     use std::sync::{Arc, atomic::Ordering};
 
+    pub(super) async fn active_raid(world: &Arc<crate::world::World>) -> crate::world::raid::Raid {
+        use crate::world::raid::Raid;
+        use pumpkin_util::{difficulty::Difficulty, math::position::BlockPos};
+        world.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.difficulty = Difficulty::Normal;
+            info.game_rules.raids = true;
+            info
+        });
+        let center = BlockPos::new(8, 64, 8);
+        let pos = center.chunk_position();
+        world
+            .level
+            .insert_loaded_chunk(pos, ChunkData::empty_sync(0, 0));
+        world
+            .level
+            .get_entity_chunk(pos)
+            .await
+            .live
+            .store(true, Ordering::Release);
+        let mut raid = Raid::new(1, center, Difficulty::Normal);
+        raid.started = true;
+        raid
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_victory_handler_can_save_the_finished_raid() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::{
+            plugin::{
+                BoxFuture, EventRwHandler,
+                api::events::{
+                    EventPriority, entity::entity_potion_effect::EntityPotionEffectEvent,
+                },
+            },
+            server::Server,
+            world::raid::Raid,
+        };
+        use std::sync::atomic::AtomicUsize;
+
+        struct Save(Arc<AtomicUsize>);
+        impl EventRwHandler<EntityPotionEffectEvent> for Save {
+            fn handle<'a>(
+                &'a self,
+                server: &'a Arc<Server>,
+                _: &'a mut EntityPotionEffectEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+                    let published = world.raids_tick_lock.try_lock().is_ok()
+                        && world
+                            .raids
+                            .lock()
+                            .unwrap()
+                            .raid_map
+                            .get(&1)
+                            .is_some_and(Raid::is_victory);
+                    if published && world.save().await.is_ok() {
+                        self.0.fetch_add(1, Ordering::Relaxed);
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (hero, _peer) = test_support::java_sound_recipient(&server, &world, "Hero")?;
+        let saved = Arc::new(AtomicUsize::new(0));
+        server.plugin_manager.register_blocking(
+            Arc::new(Save(saved.clone())),
+            EventPriority::Normal,
+            None,
+        );
+        let mut raid = active_raid(&world).await;
+        raid.groups_spawned = raid.num_groups;
+        raid.post_raid_ticks = 40;
+        raid.heroes_of_the_village.insert(hero.gameprofile.id);
+        world.raids.lock().unwrap().raid_map.insert(1, raid);
+        world.tick_raids();
+        world.tick_raids();
+        assert_eq!(saved.load(Ordering::Relaxed), 1);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_mount_handler_can_save_the_new_wave() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            plugin::{
+                BoxFuture, EventRwHandler,
+                api::events::{EventPriority, entity::entity_mount::EntityMountEvent},
+            },
+            server::Server,
+        };
+        use std::sync::atomic::AtomicUsize;
+
+        struct Save(Arc<AtomicUsize>);
+        impl EventRwHandler<EntityMountEvent> for Save {
+            fn handle<'a>(
+                &'a self,
+                server: &'a Arc<Server>,
+                _: &'a mut EntityMountEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+                    let published = world.raids_tick_lock.try_lock().is_ok()
+                        && world
+                            .raids
+                            .lock()
+                            .unwrap()
+                            .raid_map
+                            .get(&1)
+                            .is_some_and(|raid| raid.groups_spawned == 5);
+                    if published && world.save().await.is_ok() {
+                        self.0.fetch_add(1, Ordering::Relaxed);
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let saved = Arc::new(AtomicUsize::new(0));
+        server.plugin_manager.register_blocking(
+            Arc::new(Save(saved.clone())),
+            EventPriority::Normal,
+            None,
+        );
+        let mut raid = active_raid(&world).await;
+        raid.groups_spawned = 4;
+        raid.raid_cooldown_ticks = 1;
+        raid.wave_spawn_pos = Some(raid.center);
+        world.raids.lock().unwrap().raid_map.insert(1, raid);
+        world.tick_raids();
+        assert_eq!(saved.load(Ordering::Relaxed), 1);
+        assert!(world.entities.load().iter().any(|entity| {
+            entity
+                .get_entity()
+                .get_vehicle()
+                .is_some_and(|vehicle| vehicle.get_entity().entity_type == &EntityType::RAVAGER)
+        }));
+        server.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_piston_batch_cannot_prune_positions_in_another_region()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -2544,6 +2580,119 @@ mod tests {
             assert!(!world.will_block_tick_this_tick(&pos, &Block::REPEATER));
         });
         context.with(|| assert!(!world.is_handling_tick()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sync_player_interactions_keep_world_order_with_a_plugin()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::player::Player;
+        use pumpkin_scheduler::RegionContext;
+        use std::sync::mpsc;
+
+        struct Contact(Entity, mpsc::Sender<(&'static str, i32)>);
+        impl Contact {
+            fn assert_regions_reserved(&self) {
+                let context = RegionContext::current().unwrap();
+                let owners = self.0.world.load().regions().owners();
+                assert!(
+                    owners
+                        .iter()
+                        .all(|owner| context.contains_route(owner.route()))
+                );
+            }
+        }
+
+        impl EntityBase for Contact {
+            fn get_entity(&self) -> &Entity {
+                &self.0
+            }
+            fn get_living_entity(&self) -> Option<&crate::entity::living::LivingEntity> {
+                None
+            }
+            fn cast_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            fn is_pushable(&self) -> bool {
+                true
+            }
+            fn push(&self, player: &dyn EntityBase) {
+                self.assert_regions_reserved();
+                self.1
+                    .send(("push", player.get_entity().entity_id))
+                    .unwrap();
+            }
+            fn receives_player_touch(&self) -> bool {
+                true
+            }
+            fn on_player_collision(&self, player: &Arc<Player>) {
+                self.assert_regions_reserved();
+                self.1.send(("touch", player.entity_id())).unwrap();
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        assert!(!server.advanced_config.world.region_tick_scheduler);
+        server.plugin_manager.load_test_plugin(&server).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (first, _peer) = test_support::java_sound_recipient(&server, &world, "First")?;
+        let (second, _peer2) = test_support::java_sound_recipient(&server, &world, "Second")?;
+        let (send, received) = mpsc::channel();
+        let chunks = [Vector2::new(256, 0), Vector2::new(0, 0)];
+        for (player, chunk) in [&first, &second].into_iter().zip(chunks) {
+            world
+                .level
+                .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+            let pos = Vector3::new(f64::from(chunk.x * 16 + 8), 64., 8.);
+            player.get_entity().set_pos(pos);
+            player.set_client_loaded(true);
+            let entity = Entity::new(world.clone(), pos, &EntityType::ARMOR_STAND);
+            assert!(world.add_entity_silent(Arc::new(Contact(entity, send.clone()))));
+        }
+        world.level.maintain_regions_for(chunks).await?;
+        let players = world.players.load_full();
+        world.tick_players(&server, &players, true, None).await?;
+        assert_eq!(
+            received.try_iter().collect::<Vec<_>>(),
+            [
+                ("push", first.entity_id()),
+                ("push", second.entity_id()),
+                ("touch", first.entity_id()),
+                ("touch", second.entity_id()),
+            ]
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sync_player_ticks_skip_a_departed_player_in_the_snapshot()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (left, _peer) = test_support::java_sound_recipient(&server, &world, "Left")?;
+        let (active, _peer2) = test_support::java_sound_recipient(&server, &world, "Active")?;
+        world
+            .level
+            .insert_loaded_chunk(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let snapshot = world.players.load_full();
+        for player in snapshot.iter() {
+            player.get_entity().set_pos(Vector3::new(8., 64., 8.));
+            player.set_client_loaded(true);
+        }
+        let before = left.tick_counter.load(Ordering::Relaxed);
+        let active_before = active.tick_counter.load(Ordering::Relaxed);
+        assert!(world.remove_player(&left, false).await.is_some());
+        assert!(Arc::ptr_eq(&left.world(), &world));
+        world.tick_players(&server, &snapshot, true, None).await?;
+        assert_eq!(left.tick_counter.load(Ordering::Relaxed), before);
+        assert_eq!(
+            active.tick_counter.load(Ordering::Relaxed),
+            active_before + 1
+        );
+        server.shutdown().await;
         Ok(())
     }
 
@@ -3167,6 +3316,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_player_who_left_the_tick_keeps_their_velocity_for_the_destination()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (leaving, _peer) = test_support::java_sound_recipient(&server, &world, "Departing")?;
+        let (staying, _peer2) = test_support::java_sound_recipient(&server, &world, "Staying")?;
+        let earlier = world.players.load_full();
+        assert!(world.remove_player(&leaving, false).await.is_some());
+        let push = Vector3::new(0.5, 0., 0.);
+        for player in &*earlier {
+            let entity = player.get_entity();
+            entity.push_impulse.store(push);
+            entity.velocity_dirty.store(true, Ordering::SeqCst);
+        }
+        world
+            .tick_entity_tracking(&server, earlier, &super::TickingChunks::default())
+            .await?;
+        assert!(leaving.get_entity().velocity_dirty.load(Ordering::SeqCst));
+        assert_eq!(leaving.get_entity().push_impulse.load(), push);
+        assert!(!staying.get_entity().velocity_dirty.load(Ordering::SeqCst));
+        assert_eq!(staying.get_entity().push_impulse.load(), Vector3::default());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn tracking_waits_only_for_regions_with_viewers_or_entities()
     -> Result<(), Box<dyn std::error::Error>> {
         use std::time::Duration;
@@ -3200,7 +3376,7 @@ mod tests {
         let players = world.players.load_full();
         tokio::time::timeout(
             Duration::from_secs(5),
-            world.tick_entity_tracking(&server, &players, super::DeferredRegions::default()),
+            world.tick_entity_tracking(&server, players.clone(), &super::TickingChunks::default()),
         )
         .await??;
         drop(held);
@@ -3214,7 +3390,7 @@ mod tests {
         world.maintain_regions().await?;
         let before = far.completed_operations();
         world
-            .tick_entity_tracking(&server, &players, super::DeferredRegions::default())
+            .tick_entity_tracking(&server, players, &super::TickingChunks::default())
             .await?;
         assert!(far.completed_operations() > before);
         assert!(near.completed_operations() > 0);
@@ -3266,6 +3442,7 @@ mod tests {
                 super::tick_passengers(
                     horse.as_ref(),
                     &rustc_hash::FxHashSet::default(),
+                    &super::TickingChunks::default(),
                     &server,
                     Some(super::super::EntityTurn::Region(context)),
                 )?;
@@ -3282,6 +3459,7 @@ mod tests {
                 super::tick_passengers(
                     horse.as_ref(),
                     &ticking,
+                    &super::TickingChunks::default(),
                     &server,
                     Some(super::super::EntityTurn::Region(context)),
                 )
@@ -3340,7 +3518,11 @@ mod tests {
         let unrelated = world.regions().owner(route)?;
         let before = unrelated.completed_operations();
         world
-            .tick_entities(&server, &[], &super::DeferredRegions::default())
+            .tick_entities(
+                &server,
+                Arc::default(),
+                world.ticking_chunks(&super::DeferredRegions::default()),
+            )
             .await?;
         assert_eq!(unrelated.completed_operations(), before);
         for cow in cows {
@@ -3388,7 +3570,11 @@ mod tests {
             .ok_or("Missing source")?;
         let held = world.regions().owner(source)?.begin(source).await?;
         let deferred = super::DeferredRegions::default();
-        let mut ticks = std::pin::pin!(world.tick_entities(&server, &[], &deferred));
+        let mut ticks = std::pin::pin!(world.tick_entities(
+            &server,
+            Arc::default(),
+            world.ticking_chunks(&deferred)
+        ));
         timeout(Duration::from_secs(5), async {
             while ready.get_entity().tick_count.load(Ordering::Relaxed) == 0 {
                 tokio::select! {
@@ -3451,7 +3637,7 @@ mod delivery_tests {
         let active = Arc::new(std::iter::once(chunk).collect::<ActiveChunks>());
         let area = TickingChunks {
             area: active.clone(),
-            deferred: None,
+            ..TickingChunks::default()
         };
         let collect = || {
             world
