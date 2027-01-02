@@ -5,9 +5,9 @@ use crate::{
     ConditionalBlockDiff, RegionError,
 };
 
-const MAX_DIFF_CHANGES: usize = 65_536;
+pub(super) const MAX_DIFF_CHANGES: usize = 65_536;
 
-fn batches<T>(mut changes: impl Iterator<Item = T>) -> impl Iterator<Item = Vec<T>> {
+pub(super) fn batches<T>(mut changes: impl Iterator<Item = T>) -> impl Iterator<Item = Vec<T>> {
     std::iter::from_fn(move || {
         let batch: Vec<T> = changes.by_ref().take(MAX_DIFF_CHANGES).collect();
 

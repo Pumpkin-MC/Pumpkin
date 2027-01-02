@@ -4,9 +4,11 @@
 //! the block entities present when the region was captured.
 
 mod diff;
+mod edit;
 mod error;
 mod iter;
 
+pub use edit::RegionEdit;
 pub use error::RegionError;
 
 use crate::{BlockPos, BlockRegion};
