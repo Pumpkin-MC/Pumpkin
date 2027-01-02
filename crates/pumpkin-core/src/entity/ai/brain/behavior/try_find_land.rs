@@ -12,6 +12,7 @@ use super::super::memory::{
     walk_target::WalkTarget,
 };
 use super::OneShot;
+use crate::block::is_face_sturdy;
 
 const COOLDOWN_TICKS: i64 = 60;
 const NEAR_LIQUID_COOLDOWN_TICKS: i64 = 40;
@@ -66,10 +67,7 @@ pub fn create(range: i32, speed_modifier: f32) -> OneShot {
         let found = candidates(body_pos, range).find(|pos| {
             tick.world.get_fluid(pos).id == pumpkin_data::fluid::Fluid::EMPTY.id
                 && has_no_collision(tick, pos)
-                && tick
-                    .world
-                    .get_block_state(&pos.down())
-                    .is_side_solid(BlockDirection::Up)
+                && is_face_sturdy(tick.world, &pos.down(), BlockDirection::Up)
         });
         if let Some(pos) = found {
             set_targets(tick, pos, speed_modifier, 1);

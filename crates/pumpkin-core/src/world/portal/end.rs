@@ -8,6 +8,7 @@ use pumpkin_util::{
 use pumpkin_world::{chunk::ChunkHeightmapType, world::BlockFlags};
 use rand::RngExt;
 
+use crate::block::is_open_shulker_box_side;
 use crate::entity::Entity;
 use crate::world::World;
 
@@ -161,7 +162,9 @@ impl EndPortal {
             if Fluid::of_block_state(state.id) != &Fluid::EMPTY {
                 break;
             }
-            if state.is_collision_face_full(BlockDirection::Up) {
+            if state.is_collision_face_full(BlockDirection::Up)
+                && !is_open_shulker_box_side(world, &pos, BlockDirection::Up)
+            {
                 return Some(pos.up());
             }
         }

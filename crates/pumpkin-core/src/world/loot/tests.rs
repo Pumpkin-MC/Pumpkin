@@ -1188,3 +1188,44 @@ fn loot_modifiers_apply_potion_damage_name_bottle_instrument_and_enchantments() 
             .any(|(k, v)| k.as_ref() == "honey_level" && v.as_ref() == "0")
     );
 }
+
+#[tokio::test]
+async fn contents_split_by_the_limit_of_the_stored_stack() {
+    let world = TestWorld::new();
+    let pos = pumpkin_util::math::position::BlockPos::new(8, 64, 8);
+    world.level.loaded_chunks.insert(
+        pos.chunk_position(),
+        pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+    );
+    world.set_block_state(
+        &pos,
+        pumpkin_data::Block::SHULKER_BOX.default_state.id,
+        pumpkin_world::world::BlockFlags::NOTIFY_ALL,
+    );
+    let inventory = world
+        .get_block_entity(&pos)
+        .unwrap()
+        .get_inventory()
+        .unwrap();
+    let table = crate::data::datapack::loot_table_loader::parse_loot_table(
+        r#"{"pools":[{"entries":[{"type":"minecraft:dynamic","name":"minecraft:contents"}]}]}"#,
+    )
+    .unwrap();
+    let params = LootContextParameters {
+        world: Some(&world),
+        position: Some(pos.to_centered_f64()),
+        ..Default::default()
+    };
+    for (size, count, expected) in [
+        (99, 99, vec![99]),
+        (16, 20, vec![16, 4]),
+        (0, 2, vec![1, 1]),
+    ] {
+        let mut stack = ItemStack::new(count, &Item::DIAMOND);
+        stack.set_data_component(pumpkin_data::data_component_impl::MaxStackSizeImpl { size });
+        inventory.set_stack(0, stack);
+        let drops = generate_dynamic_loot_with_context(&table, 0, &params);
+        let counts: Vec<_> = drops.iter().map(|stack| stack.item_count).collect();
+        assert_eq!(counts, expected);
+    }
+}

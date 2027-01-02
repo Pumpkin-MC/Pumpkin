@@ -3,6 +3,7 @@ use crate::{
         BlockBehaviour, BlockIsReplacing, BlockMetadata, CanPlaceAtArgs,
         GetStateForNeighborUpdateArgs, OnPlaceArgs, OnScheduledTickArgs, PlacedArgs,
         blocks::coral::{is_dead_coral, scan_for_water, try_schedule_die_tick},
+        is_face_sturdy,
     },
     entity::EntityBase,
 };
@@ -49,11 +50,10 @@ pub type CoralFanLikeProperties = MangroveRootsLikeProperties;
 
 impl BlockBehaviour for CoralFanBlock {
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
-        if args.direction == BlockDirection::Down {
-            let support_block = args.world.get_block_state(&args.position.down());
-            if support_block.is_side_solid(BlockDirection::Up) {
-                return get_default_coral_fan_state_id(args.block, args.replacing.water_source());
-            }
+        if args.direction == BlockDirection::Down
+            && is_face_sturdy(args.world, &args.position.down(), BlockDirection::Up)
+        {
+            return get_default_coral_fan_state_id(args.block, args.replacing.water_source());
         }
         let mut directions = args.player.get_entity().get_entity_facing_order();
 
@@ -68,11 +68,10 @@ impl BlockBehaviour for CoralFanBlock {
                 directions.copy_within(0..i, 1);
                 directions[0] = face;
             }
-        } else if directions[0] == Facing::Down {
-            let support_block = args.world.get_block_state(&args.position.down());
-            if support_block.is_side_solid(BlockDirection::Up) {
-                return get_default_coral_fan_state_id(args.block, args.replacing.water_source());
-            }
+        } else if directions[0] == Facing::Down
+            && is_face_sturdy(args.world, &args.position.down(), BlockDirection::Up)
+        {
+            return get_default_coral_fan_state_id(args.block, args.replacing.water_source());
         }
 
         for dir in directions {
@@ -91,8 +90,7 @@ impl BlockBehaviour for CoralFanBlock {
             }
         }
 
-        let support_block = args.world.get_block_state(&args.position.down());
-        if support_block.is_side_solid(BlockDirection::Up) {
+        if is_face_sturdy(args.world, &args.position.down(), BlockDirection::Up) {
             return get_default_coral_fan_state_id(args.block, args.replacing.water_source());
         }
         BlockStateId::AIR
@@ -134,8 +132,12 @@ impl BlockBehaviour for CoralFanBlock {
     }
 
     fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {
-        let support_block = args.block_accessor.get_block_state(&args.position.down());
-        if support_block.is_side_solid(BlockDirection::Up) && !is_wall_fan(args.block) {
+        if is_face_sturdy(
+            args.block_accessor,
+            &args.position.down(),
+            BlockDirection::Up,
+        ) && !is_wall_fan(args.block)
+        {
             return true;
         }
         for dir in BlockDirection::horizontal() {
@@ -157,11 +159,10 @@ impl BlockBehaviour for CoralFanBlock {
             {
                 return BlockStateId::AIR;
             }
-        } else if args.direction == BlockDirection::Down {
-            let support_block = args.world.get_block_state(&args.position.down());
-            if !support_block.is_side_solid(BlockDirection::Up) {
-                return BlockStateId::AIR;
-            }
+        } else if args.direction == BlockDirection::Down
+            && !is_face_sturdy(args.world, &args.position.down(), BlockDirection::Up)
+        {
+            return BlockStateId::AIR;
         }
 
         let waterlogged = is_waterlogged(args.block, args.state_id);
@@ -238,7 +239,9 @@ const fn get_corresponding_wall_fan_type(id: BlockId) -> Option<&'static Block> 
 }
 
 fn can_place_at(world: &dyn BlockAccessor, block_pos: &BlockPos, facing: HorizontalFacing) -> bool {
-    world
-        .get_block_state(&block_pos.offset(facing.to_offset()))
-        .is_side_solid(facing.opposite().to_block_direction())
+    is_face_sturdy(
+        world,
+        &block_pos.offset(facing.to_offset()),
+        facing.opposite().to_block_direction(),
+    )
 }

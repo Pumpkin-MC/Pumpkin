@@ -30,6 +30,7 @@ use crate::block::RandomTickArgs;
 use crate::block::blocks::redstone::block_receives_redstone_power;
 use crate::block::blocks::weathering_copper::change_over_time;
 use crate::block::registry::BlockActionResult;
+use crate::block::{is_collision_shape_full_block, is_face_sturdy};
 use crate::entity::player::Player;
 
 use crate::world::World;
@@ -113,12 +114,10 @@ fn get_hinge(
     let left_pos = pos.offset(left_dir.to_offset());
     let (_left_block, left_state) = world.get_block_and_state(&left_pos);
     let top_left = top_pos.offset(left_dir.to_offset());
-    let top_state = world.get_block_state(&top_left);
     let right_dir = facing.rotate_clockwise();
     let right_pos = pos.offset(right_dir.to_offset());
     let (_right_block, right_state) = world.get_block_and_state(&right_pos);
     let top_right = top_pos.offset(right_dir.to_offset());
-    let top_right_state = world.get_block_state(&top_right);
 
     let has_left_door = world
         .get_block(&left_pos)
@@ -130,9 +129,8 @@ fn get_hinge(
         .has_built_in_tag(&tag::Block::MINECRAFT_DOORS)
         && DoorProperties::from_state_id(right_state.id).half == DoubleBlockHalf::Lower;
 
-    let score = -(left_state.is_full_cube() as i32) - (top_state.is_full_cube() as i32)
-        + right_state.is_full_cube() as i32
-        + top_right_state.is_full_cube() as i32;
+    let is_full = |pos| is_collision_shape_full_block(world, pos) as i32;
+    let score = is_full(&right_pos) + is_full(&top_right) - is_full(&left_pos) - is_full(&top_left);
 
     if (!has_left_door || has_right_door) && score <= 0 {
         if (!has_right_door || has_left_door) && score >= 0 {
@@ -472,9 +470,7 @@ impl BlockBehaviour for DoorBlock {
 }
 
 fn has_support(world: &dyn BlockAccessor, block_pos: &BlockPos) -> bool {
-    world
-        .get_block_state(&block_pos.down())
-        .is_side_solid(BlockDirection::Up)
+    is_face_sturdy(world, &block_pos.down(), BlockDirection::Up)
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 use crate::block::{
     BlockBehaviour, BlockIsReplacing, BlockMetadata, CanPlaceAtArgs, GetStateForNeighborUpdateArgs,
-    OnPlaceArgs, can_support_center,
+    OnPlaceArgs, can_support_center, is_face_sturdy,
 };
 use crate::entity::EntityBase;
 use pumpkin_data::BlockStateId;
@@ -147,7 +147,9 @@ impl BlockBehaviour for TorchBlock {
 }
 
 fn can_place_at(world: &dyn BlockAccessor, block_pos: &BlockPos, facing: BlockDirection) -> bool {
-    world
-        .get_block_state(&block_pos.offset(facing.to_offset()))
-        .is_side_solid(facing.opposite())
+    is_face_sturdy(
+        world,
+        &block_pos.offset(facing.to_offset()),
+        facing.opposite(),
+    )
 }

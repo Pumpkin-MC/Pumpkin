@@ -69,7 +69,7 @@ fn non_living_type_blocks_building(entity_type: &EntityType) -> bool {
         || entity_type.boat.is_some()
 }
 
-fn has_blocking_entity_in_box(world: &World, placed_box: &BoundingBox) -> bool {
+pub(crate) fn has_blocking_entity_in_box(world: &World, placed_box: &BoundingBox) -> bool {
     if world
         .entity_index
         .query_players(&world.players.load(), *placed_box)

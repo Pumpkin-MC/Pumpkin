@@ -19,6 +19,7 @@ use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
 use uuid::Uuid;
 
+use crate::block::is_face_sturdy;
 use crate::entity::ai::behavior::fleeing::{self, Flee};
 use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::brain::BrainState;
@@ -431,13 +432,13 @@ impl EvokerAttackSpellGoal {
 
         loop {
             let below = pos.down();
-            let below_state = world.get_block_state(&below);
-            if below_state.is_side_solid(BlockDirection::Up) {
+            if is_face_sturdy(&**world, &below, BlockDirection::Up) {
                 let state = world.get_block_state(&pos);
                 if !state.is_air()
                     && let Some(max_top) = state
                         .get_block_collision_shapes_at(&pos)
                         .map(|shape| shape.max.y)
+                        .chain(world.open_shulker_box_lid(&pos).map(|(_, lid)| lid.max.y))
                         .reduce(f64::max)
                 {
                     y_offset = max_top;

@@ -99,6 +99,11 @@ pub trait SculkLevel {
     /// sturdy (equivalent to Java `isFaceSturdy`).
     fn sculk_is_face_sturdy(&self, pos: BlockPos, face: BlockDirection) -> bool;
 
+    /// Whether `face` is a side of an open shulker box, where no vein holds.
+    fn sculk_is_open_shulker_box_side(&self, _pos: BlockPos, _face: BlockDirection) -> bool {
+        false
+    }
+
     /// Whether the block at `pos` is a full cube (collision-shape full block,
     /// used by `canSpreadFrom`).
     fn sculk_is_full_cube(&self, pos: BlockPos) -> bool;

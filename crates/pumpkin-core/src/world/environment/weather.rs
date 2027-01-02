@@ -538,7 +538,8 @@ impl World {
                 }
             }
         }
-        true
+        // A lid that opens sideways reaches into an air block and carries players too.
+        self.open_shulker_box_lids(&support_box).next().is_none()
     }
 
     pub fn set_raining(&self, raining: bool) {

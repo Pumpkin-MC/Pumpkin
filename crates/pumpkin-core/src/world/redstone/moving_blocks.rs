@@ -3,6 +3,7 @@
 //! Vanilla ticks block entities one after another in the order they were created, and a moving
 //! block's entity pushes depend on that order. Its collision shape also reaches into the
 //! neighbouring cell, which vanilla finds through `hasLargeCollisionShape`.
+//! `World::open_shulker_boxes` uses the positions for lids, which reach out the same way.
 
 use std::collections::hash_map::Entry;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};

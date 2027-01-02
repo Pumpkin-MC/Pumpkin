@@ -14,6 +14,7 @@ use crate::block::blocks::redstone::block_receives_redstone_power;
 use crate::block::blocks::redstone::rails::rails_tag_shape;
 use crate::block::blocks::tnt::TNTBlock;
 use crate::block::blocks::wither_skull;
+use crate::block::placement::has_blocking_entity_in_box;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, NormalUseArgs,
@@ -1373,7 +1374,10 @@ impl DispenserBlock {
         };
 
         let target = Self::target_position(ctx);
-        if !ctx.world.get_block_state(&target).replaceable() {
+        if !ctx.world.is_in_build_limit(target)
+            || !ctx.world.get_block_state(&target).replaceable()
+            || has_blocking_entity_in_box(ctx.world, &BoundingBox::from_block(&target))
+        {
             return false;
         }
 
@@ -1390,6 +1394,19 @@ impl DispenserBlock {
         if let Some(block_entity) = ctx.world.get_block_entity(&target) {
             block_entity.apply_item_components(&placed);
         }
+
+        let sounds = block.default_state.get_sound_type();
+        if let Some(sound) = sounds.place_sound {
+            ctx.world.play_sound_fine(
+                sound,
+                SoundCategory::Blocks,
+                &target.to_centered_f64(),
+                f32::midpoint(sounds.volume, 1.0),
+                sounds.pitch * 0.8,
+            );
+        }
+        ctx.world
+            .game_event(None, GameEvent::BlockPlace, target.to_centered_f64());
 
         true
     }

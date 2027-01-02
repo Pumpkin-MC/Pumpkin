@@ -761,7 +761,57 @@ pub fn can_support_center(
     {
         return false;
     }
-    state.is_center_solid(direction)
+    state.is_center_solid(direction) && !is_open_shulker_box_face(block_accessor, pos, direction)
+}
+
+/// Vanilla `BlockStateBase.isFaceSturdy` for blocks that hang on or stand on another block.
+#[must_use]
+pub fn is_face_sturdy(
+    block_accessor: &dyn BlockAccessor,
+    pos: &BlockPos,
+    face: BlockDirection,
+) -> bool {
+    block_accessor.get_block_state(pos).is_side_solid(face)
+        && !is_open_shulker_box_face(block_accessor, pos, face)
+}
+
+/// Vanilla `BlockStateBase.entityCanStandOn`. The top of a shulker box that opens sideways is longer than a block.
+#[must_use]
+pub fn entity_can_stand_on(block_accessor: &dyn BlockAccessor, pos: &BlockPos) -> bool {
+    block_accessor
+        .get_block_state(pos)
+        .is_collision_face_full(BlockDirection::Up)
+        && !is_open_shulker_box_side(block_accessor, pos, BlockDirection::Up)
+}
+
+/// Vanilla `BlockStateBase.isCollisionShapeFullBlock`.
+#[must_use]
+pub fn is_collision_shape_full_block(block_accessor: &dyn BlockAccessor, pos: &BlockPos) -> bool {
+    block_accessor.get_block_state(pos).is_full_cube()
+        && block_accessor.open_shulker_box_lid(pos).is_none()
+}
+
+/// Whether `face` is a side of an open shulker box, so neither its lid nor its back. Vanilla
+/// `MultifaceBlock.canAttachTo` also accepts the full collision face of a lid.
+pub(crate) fn is_open_shulker_box_side(
+    block_accessor: &dyn BlockAccessor,
+    pos: &BlockPos,
+    face: BlockDirection,
+) -> bool {
+    block_accessor
+        .open_shulker_box_lid(pos)
+        .is_some_and(|(lid, _)| face.to_axis() != lid.to_axis())
+}
+
+/// Vanilla `ShulkerBoxBlock.getBlockSupportShape`: an open box only supports blocks behind it.
+pub(crate) fn is_open_shulker_box_face(
+    block_accessor: &dyn BlockAccessor,
+    pos: &BlockPos,
+    face: BlockDirection,
+) -> bool {
+    block_accessor
+        .open_shulker_box_lid(pos)
+        .is_some_and(|(lid, _)| face != lid.opposite())
 }
 
 /// Vanilla `AbstractContainerMenu.getRedstoneSignalFromBlockEntity`: read a block

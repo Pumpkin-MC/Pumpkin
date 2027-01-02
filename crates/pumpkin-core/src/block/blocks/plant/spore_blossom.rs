@@ -1,4 +1,4 @@
-use crate::block::{BlockBehaviour, CanPlaceAtArgs};
+use crate::block::{BlockBehaviour, CanPlaceAtArgs, can_support_center};
 use crate::block::{GetStateForNeighborUpdateArgs, blocks::plant::PlantBlockBase};
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockDirection, BlockStateId, tag};
@@ -34,9 +34,8 @@ impl PlantBlockBase for SporeBlossomBlock {
         false
     }
     fn can_place_at(&self, block_accessor: &dyn BlockAccessor, block_pos: &BlockPos) -> bool {
-        let ceiling_state = block_accessor.get_block_state(&block_pos.up());
         let here_state = block_accessor.get_block_state(block_pos);
-        ceiling_state.is_center_solid(BlockDirection::Down)
+        can_support_center(block_accessor, &block_pos.up(), BlockDirection::Down)
             && !pumpkin_data::fluid::Fluid::of_block_state(here_state.id)
                 .has_tag(&tag::Fluid::MINECRAFT_WATER)
     }

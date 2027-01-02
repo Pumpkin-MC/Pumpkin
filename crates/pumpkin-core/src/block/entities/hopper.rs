@@ -1,4 +1,4 @@
-use crate::block::blocks::chests::chest_container;
+use crate::block::blocks::chests::{chest_container, unpack_loot_table};
 use crate::block::blocks::composter::ComposterBlock;
 use crate::block::entities::BlockEntity;
 use crate::block::entities::BlockEntityChanges;
@@ -275,8 +275,14 @@ impl HopperBlockEntity {
         if ChestLikeProperties::handles_block_id(block.id) {
             chest_container(world, block, pos, state.id, &entity)
         } else {
-            // TODO vanilla `RandomizableContainerBlockEntity.getItem` unpacks barrels, shulker boxes,
-            // dispensers, droppers, hoppers and crafters. Only chests unpack in `chest_container`.
+            // TODO vanilla `RandomizableContainerBlockEntity.getItem` also unpacks barrels, dispensers,
+            // droppers, hoppers and crafters.
+            if block.has_built_in_tag(&tag::Block::MINECRAFT_SHULKER_BOXES) {
+                unpack_loot_table(world, &entity, None);
+                if !world.still_has_block_entity(pos, Some(&entity)) {
+                    return None;
+                }
+            }
             entity.get_container()
         }
     }

@@ -3,7 +3,7 @@ use pumpkin_world::generation::feature::features::sculk::vein::VeinRules;
 
 use crate::block::{
     BlockBehaviour, BlockIsReplacing, BlockMetadata, BonemealArgs, CanPlaceAtArgs, CanUpdateAtArgs,
-    GetStateForNeighborUpdateArgs, OnPlaceArgs,
+    GetStateForNeighborUpdateArgs, OnPlaceArgs, is_open_shulker_box_side,
 };
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::{
@@ -63,9 +63,9 @@ impl BlockBehaviour for MultifaceBlock {
         has_any_face(props)
             && BlockDirection::all().into_iter().all(|dir| {
                 !has_face(props, dir)
-                    || VeinRules::supports_face(
-                        args.block_accessor
-                            .get_block_state(&args.position.offset(dir.to_offset())),
+                    || supports_face(
+                        args.block_accessor,
+                        &args.position.offset(dir.to_offset()),
                         dir,
                     )
             })
@@ -94,10 +94,14 @@ impl BlockBehaviour for MultifaceBlock {
 
         let mut props = old_props;
         if has_face(props, args.direction)
-            && !VeinRules::supports_face(
+            && (!VeinRules::supports_face(
                 BlockState::from_id(args.neighbor_state_id),
                 args.direction,
-            )
+            ) || is_open_shulker_box_side(
+                args.world,
+                args.neighbor_position,
+                args.direction.opposite(),
+            ))
         {
             set_face(&mut props, args.direction, false);
         }
@@ -124,10 +128,7 @@ impl BlockBehaviour for MultifaceBlock {
         }
         let mut props = GlowLichenLikeProperties::from_state_id(args.state_id);
         for dir in BlockDirection::all() {
-            let support_state = args
-                .world
-                .get_block_state(&args.position.offset(dir.to_offset()));
-            if VeinRules::supports_face(support_state, dir) {
+            if supports_face(&**args.world, &args.position.offset(dir.to_offset()), dir) {
                 set_face(&mut props, dir, true);
             }
         }
@@ -149,8 +150,13 @@ fn attach_direction(
     let existing = (old == block).then(|| GlowLichenLikeProperties::from_state_id(state.id));
     directions.into_iter().find(|&dir| {
         !existing.is_some_and(|props| has_face(props, dir))
-            && VeinRules::supports_face(accessor.get_block_state(&pos.offset(dir.to_offset())), dir)
+            && supports_face(accessor, &pos.offset(dir.to_offset()), dir)
     })
+}
+
+fn supports_face(accessor: &dyn BlockAccessor, neighbor: &BlockPos, face: BlockDirection) -> bool {
+    VeinRules::supports_face(accessor.get_block_state(neighbor), face)
+        && !is_open_shulker_box_side(accessor, neighbor, face.opposite())
 }
 
 const fn has_any_face(props: GlowLichenLikeProperties) -> bool {

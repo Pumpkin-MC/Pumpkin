@@ -1,6 +1,7 @@
 use std::sync::Weak;
 
 use super::{Goal, to_goal_ticks};
+use crate::block::is_collision_shape_full_block;
 use crate::entity::EntityBase;
 use crate::entity::mob::Mob;
 use crate::entity::mob::enderman::EndermanEntity;
@@ -107,7 +108,7 @@ impl PlaceBlockGoal {
     ) -> bool {
         if !is_air(target_state_id)
             || !below_state.is_solid()
-            || !below_state.is_full_cube()
+            || !is_collision_shape_full_block(world, &pos.down())
             || below_block == &Block::BEDROCK
         {
             return false;

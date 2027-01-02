@@ -1,8 +1,8 @@
-use pumpkin_data::BlockDirection;
 use pumpkin_util::math::position::BlockPos;
 use rand::seq::SliceRandom;
 
 use super::super::OneShot;
+use crate::block::entity_can_stand_on;
 use crate::entity::ai::brain::memory::{MemoryStatus, types, walk_target::WalkTarget};
 
 #[must_use]
@@ -21,11 +21,7 @@ pub fn create(speed_modifier: f32) -> OneShot {
             let target = poses
                 .into_iter()
                 .filter(|pos| !tick.world.can_see_sky(pos))
-                .filter(|pos| {
-                    tick.world
-                        .get_block_state(&pos.down())
-                        .is_side_solid(BlockDirection::Up)
-                })
+                .filter(|pos| entity_can_stand_on(tick.world, &pos.down()))
                 .find(|_| {
                     tick.world
                         .is_space_empty(tick.mob.get_entity().bounding_box.load())

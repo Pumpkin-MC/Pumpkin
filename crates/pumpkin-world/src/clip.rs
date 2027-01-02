@@ -355,6 +355,11 @@ fn check_block(
     context: &ClipContext,
 ) -> Option<BlockHitResult> {
     let state = accessor.get_block_state(block_pos);
+    let open_shulker_box = || {
+        accessor
+            .open_shulker_box_lid(block_pos)
+            .map(|(_, shape)| shape)
+    };
 
     let block_hit = match context.block {
         ClipBlock::Collider if state.id.to_block() == &Block::MOVING_PISTON => clip_block_shapes(
@@ -366,13 +371,17 @@ fn check_block(
             to,
         ),
         ClipBlock::Collider => clip_block_shapes(
-            state.get_block_collision_shapes_at(block_pos),
+            state
+                .get_block_collision_shapes_at(block_pos)
+                .chain(open_shulker_box()),
             block_pos,
             from,
             to,
         ),
         ClipBlock::Outline => clip_block_shapes(
-            state.get_block_outline_shapes_at(block_pos),
+            state
+                .get_block_outline_shapes_at(block_pos)
+                .chain(open_shulker_box()),
             block_pos,
             from,
             to,

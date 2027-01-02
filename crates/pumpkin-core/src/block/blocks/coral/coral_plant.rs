@@ -9,6 +9,7 @@ use crate::block::{
     BlockBehaviour, BlockMetadata, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs,
     OnScheduledTickArgs, PlacedArgs,
     blocks::coral::{is_dead_coral, scan_for_water, try_schedule_die_tick},
+    is_face_sturdy,
 };
 pub struct CoralPlantBlock;
 impl BlockMetadata for CoralPlantBlock {
@@ -55,19 +56,21 @@ impl BlockBehaviour for CoralPlantBlock {
         }
     }
     fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {
-        let support_block = args.block_accessor.get_block_state(&args.position.down());
-        support_block.is_side_solid(BlockDirection::Up)
+        is_face_sturdy(
+            args.block_accessor,
+            &args.position.down(),
+            BlockDirection::Up,
+        )
     }
 
     fn get_state_for_neighbor_update(
         &self,
         args: GetStateForNeighborUpdateArgs<'_>,
     ) -> BlockStateId {
-        if args.direction == BlockDirection::Down {
-            let support_block = args.world.get_block_state(&args.position.down());
-            if !support_block.is_side_solid(BlockDirection::Up) {
-                return BlockStateId::AIR;
-            }
+        if args.direction == BlockDirection::Down
+            && !is_face_sturdy(args.world, &args.position.down(), BlockDirection::Up)
+        {
+            return BlockStateId::AIR;
         }
         let props = CoralPlantLikeProperties::from_state_id(args.state_id);
         if !is_dead_coral(args.block)

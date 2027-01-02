@@ -14,7 +14,10 @@ use pumpkin_world::{
 };
 
 use crate::{
-    block::{GetRedstonePowerArgs, OnNeighborUpdateArgs, OnStateReplacedArgs, PlayerPlacedArgs},
+    block::{
+        GetRedstonePowerArgs, OnNeighborUpdateArgs, OnStateReplacedArgs, PlayerPlacedArgs,
+        is_open_shulker_box_face,
+    },
     entity::player::Player,
     world::World,
 };
@@ -39,11 +42,12 @@ pub trait RedstoneGateBlock<T: Send + Sync + BlockProperties + RedstoneGateBlock
 
     fn can_place_above(
         &self,
-        _world: &dyn BlockAccessor,
-        _pos: BlockPos,
+        world: &dyn BlockAccessor,
+        pos: BlockPos,
         state: &BlockState,
     ) -> bool {
         state.is_side_solid(BlockDirection::Up)
+            && !is_open_shulker_box_face(world, &pos, BlockDirection::Up)
     }
 
     fn get_weak_redstone_power(&self, args: GetRedstonePowerArgs<'_>) -> u8

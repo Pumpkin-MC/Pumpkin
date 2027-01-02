@@ -1,6 +1,7 @@
 //! Block and entity collision queries on `World` (vanilla `CollisionGetter`).
 
 use super::World;
+use crate::block::{is_face_sturdy, is_open_shulker_box_side};
 use crate::entity::{Entity, EntityBase};
 use pumpkin_data::block_properties::blocks_movement;
 use pumpkin_data::fluid::FluidState;
@@ -119,7 +120,6 @@ impl World {
         }
 
         let block = Block::from_state_id(id);
-        let state = BlockState::from_id(id);
 
         // Doesn't count blue ice or packed ice
 
@@ -127,7 +127,7 @@ impl World {
             return false;
         }
 
-        state.is_side_solid(direction)
+        is_face_sturdy(self, &pos, direction)
     }
 
     pub fn check_outline<F>(
@@ -280,7 +280,25 @@ impl World {
             }
         }
 
+        for (pos, lid) in self.open_shulker_box_lids(&bounding_box) {
+            collisions.push(lid);
+            positions.push((collisions.len(), pos));
+        }
+
         (collisions, positions)
+    }
+
+    /// Lids of open shulker boxes that touch `bounding_box`. They reach out of their block, whose
+    /// state only has the closed shape.
+    pub(super) fn open_shulker_box_lids(
+        &self,
+        bounding_box: &BoundingBox,
+    ) -> impl Iterator<Item = (BlockPos, BoundingBox)> {
+        self.open_shulker_boxes
+            .near(bounding_box)
+            .into_iter()
+            .filter_map(|pos| Some((pos, self.open_shulker_box_lid(&pos)?.1.at_pos(pos))))
+            .filter(|(_, lid)| lid.intersects(bounding_box))
     }
 
     fn liquid_collision_shape_for_entity(
@@ -353,7 +371,7 @@ impl World {
                 return false;
             }
         }
-        true
+        self.open_shulker_box_lids(&bounding_box).next().is_none()
     }
 
     /// Vanilla `CollisionGetter.noBlockCollision` for `bounding_box`.
@@ -367,7 +385,7 @@ impl World {
             self.get_block_state(&position)
                 .get_block_collision_shapes_at(&position)
                 .all(|shape| !shape.at_pos(position).intersects(&bounding_box))
-        })
+        }) && self.open_shulker_box_lids(&bounding_box).next().is_none()
     }
 
     /// No other entity that blocks building overlaps `entity`, ignoring its own vehicle group.
@@ -407,7 +425,7 @@ impl World {
                 |shape| BlockState::collision_shape_is_face_full(std::iter::once(shape), face),
             )
         } else {
-            state.is_collision_face_full(face)
+            state.is_collision_face_full(face) && !is_open_shulker_box_side(self, pos, face)
         }
     }
 
@@ -458,6 +476,7 @@ impl World {
         let max_y = state
             .get_block_collision_shapes_at(pos)
             .map(|s| s.max.y)
+            .chain(self.open_shulker_box_lid(pos).map(|(_, lid)| lid.max.y))
             .fold(f64::NEG_INFINITY, f64::max);
         if max_y != f64::NEG_INFINITY {
             return max_y;
@@ -468,6 +487,7 @@ impl World {
         let below_max_y = below_state
             .get_block_collision_shapes_at(&below)
             .map(|s| s.max.y)
+            .chain(self.open_shulker_box_lid(&below).map(|(_, lid)| lid.max.y))
             .fold(f64::NEG_INFINITY, f64::max);
         if below_max_y >= 1.0 {
             below_max_y - 1.0

@@ -13,6 +13,7 @@ use pumpkin_util::math::{
 use rand::RngExt;
 use uuid::Uuid;
 
+use crate::block::is_open_shulker_box_side;
 use crate::entity::{Entity, EntityBase, mob::Mob};
 use crate::world::World;
 
@@ -143,7 +144,10 @@ fn move_to_possible_spawn_position(
     for _ in -spawn_range_y..=spawn_range_y {
         search_pos = search_pos.down();
         let current_state = world.get_block_state(&search_pos);
-        if strategy.can_spawn_on(current_state, above_state) {
+        if strategy.can_spawn_on(current_state, above_state)
+            && (matches!(strategy, SpawnStrategy::LegacyIronGolem)
+                || !is_open_shulker_box_side(world, &search_pos, BlockDirection::Up))
+        {
             return Some(search_pos.up());
         }
         above_state = current_state;

@@ -1,5 +1,6 @@
 use super::BlockEntity;
 use crate::block::entities::BlockEntityChanges;
+use crate::block::is_collision_shape_full_block;
 use crate::world::generation_cache::WorldGenerationCache;
 use pumpkin_data::Block;
 use pumpkin_nbt::compound::NbtCompound;
@@ -354,7 +355,7 @@ impl EndGatewayBlockEntity {
                         let (block, state) = level.get_block_and_state(&check_pos);
                         if !state.is_air()
                             && (allow_bedrock || block != &Block::BEDROCK)
-                            && state.is_full_cube()
+                            && is_collision_shape_full_block(level, &check_pos)
                         {
                             tallest = Some(check_pos);
                             break;

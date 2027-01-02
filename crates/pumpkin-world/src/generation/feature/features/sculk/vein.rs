@@ -497,9 +497,11 @@ impl VeinRules {
     }
 
     fn can_attach_to(level: &dyn SculkLevel, pos: BlockPos, face: BlockDirection) -> bool {
+        let neighbor = pos.offset(face.to_offset());
         level
-            .sculk_get(pos.offset(face.to_offset()))
+            .sculk_get(neighbor)
             .is_some_and(|id| Self::supports_face(id.to_state(), face))
+            && !level.sculk_is_open_shulker_box_side(neighbor, face.opposite())
     }
 
     #[must_use]

@@ -9,6 +9,7 @@ use pumpkin_world::world::{BlockAccessor, BlockFlags};
 use crate::block::{
     BlockBehaviour, BlockIsReplacing, CanPlaceAtArgs, CanUpdateAtArgs,
     GetStateForNeighborUpdateArgs, OnPlaceArgs, PathComputationType, RandomTickArgs,
+    is_open_shulker_box_side,
 };
 
 #[pumpkin_block("minecraft:snow")]
@@ -78,6 +79,9 @@ pub(crate) fn can_place_at(block_accessor: &dyn BlockAccessor, position: &BlockP
     }
     if below_block.has_tag(&tag::Block::MINECRAFT_SUPPORT_OVERRIDE_SNOW_LAYER) {
         return true;
+    }
+    if is_open_shulker_box_side(block_accessor, &below_pos, BlockDirection::Up) {
+        return false;
     }
 
     // Block.isFaceFullSquare(collisionShape, Direction.UP): the collision shape must fully cover

@@ -1,7 +1,7 @@
 use crate::block::blocks::plant::PlantBlockBase;
 use crate::block::{
     BlockBehaviour, BlockMetadata, BonemealArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs,
-    OnPlaceArgs, OnScheduledTickArgs, RandomTickArgs,
+    OnPlaceArgs, OnScheduledTickArgs, RandomTickArgs, is_open_shulker_box_face,
 };
 use crate::world::World;
 use pumpkin_data::block_properties::TwistingVinesProperties;
@@ -193,5 +193,6 @@ impl PlantBlockBase for TwistingVinesBlock {
             return true;
         }
         support_block_state.is_side_solid(BlockDirection::Up)
+            && !is_open_shulker_box_face(block_accessor, pos, BlockDirection::Up)
     }
 }

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::block::entities::sign::{SignEntityRef, Text, display_line};
 use crate::block::{
     BlockPlaceContext, PathComputationType, blocks::vine::get_nearest_looking_directions,
+    is_open_shulker_box_face,
 };
 use crate::command::CommandSender;
 use crate::command::context::command_source::CommandSource;
@@ -81,15 +82,19 @@ fn support_direction(block: &Block, state: BlockStateId) -> Option<BlockDirectio
 }
 
 fn supported(world: &dyn BlockAccessor, pos: &BlockPos, direction: BlockDirection) -> bool {
-    supports_sign(
-        world.get_block_state(&pos.offset(direction.to_offset())),
-        direction,
-    )
+    let support = pos.offset(direction.to_offset());
+    supports_sign(world, &support, world.get_block_state(&support), direction)
 }
 
-fn supports_sign(state: &BlockState, direction: BlockDirection) -> bool {
+fn supports_sign(
+    world: &dyn BlockAccessor,
+    support: &BlockPos,
+    state: &BlockState,
+    direction: BlockDirection,
+) -> bool {
     if direction == BlockDirection::Up {
         state.is_center_solid(BlockDirection::Down)
+            && !is_open_shulker_box_face(world, support, BlockDirection::Down)
     } else {
         state.is_solid()
     }
@@ -116,11 +121,13 @@ fn can_attach_wall_hanging(
     [facing.rotate_clockwise(), facing.rotate_counter_clockwise()]
         .into_iter()
         .any(|side| {
-            let (block, state) = world.get_block_and_state(&pos.offset(side.to_offset()));
+            let side_pos = pos.offset(side.to_offset());
+            let (block, state) = world.get_block_and_state(&side_pos);
             if block.has_tag(&tag::Block::MINECRAFT_WALL_HANGING_SIGNS) {
                 facing_axis(state) == Some(facing.to_axis())
             } else {
                 state.is_side_solid(side.opposite())
+                    && !is_open_shulker_box_face(world, &side_pos, side.opposite())
             }
         })
 }
@@ -247,7 +254,7 @@ fn still_supported(world: &World, pos: &BlockPos, direction: BlockDirection) -> 
     world.is_in_build_limit(support)
         && world
             .get_block_state_if_loaded(&support)
-            .is_none_or(|state| supports_sign(state, direction))
+            .is_none_or(|state| supports_sign(world, &support, state, direction))
 }
 
 impl BlockBehaviour for SignBlock {
