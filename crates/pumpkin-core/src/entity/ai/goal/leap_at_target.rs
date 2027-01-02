@@ -24,15 +24,26 @@ impl LeapAtTargetGoal {
 }
 
 impl Goal for LeapAtTargetGoal {
-    fn tick_reach(&self, mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+    fn tick_reach(&self, mob: &dyn Mob, _running: bool) -> Option<super::GoalReach> {
         let mut links = Vec::new();
         if let Some(target) = self.target.as_ref().and_then(Weak::upgrade) {
             links.push(target.get_entity().entity_id);
         }
         if let Some(target) = mob.get_mob_entity().get_target() {
-            links.push(target.get_entity().entity_id);
+            let id = target.get_entity().entity_id;
+            if !links.contains(&id) {
+                links.push(id);
+            }
         }
+        // `start()` imparts a 0.4 horizontal and `self.yd` vertical velocity impulse before
+        // `travel()` whenever the mob is on the ground (even if a target is acquired mid-tick).
+        let extra_motion = if mob.get_entity().on_ground.load(Ordering::Relaxed) {
+            (0.4, f64::from(self.yd).abs())
+        } else {
+            (0.0, 0.0)
+        };
         Some(GoalReach {
+            extra_motion,
             links,
             ..GoalReach::default()
         })

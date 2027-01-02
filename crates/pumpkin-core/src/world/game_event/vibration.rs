@@ -13,10 +13,7 @@ use pumpkin_protocol::bedrock::client::level_event::{CVibrationSignal, Vibration
 use pumpkin_protocol::{codec::var_int::VarInt, java::client::play::CParticle};
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 pub const PARTICLE_SEND_DISTANCE: f64 = 32.0;
@@ -351,7 +348,7 @@ pub fn tick_block_listener(
     world: &World,
     position: BlockPos,
     listener: &Mutex<VibrationData>,
-    dirty: &AtomicBool,
+    changes: &crate::block::entities::BlockEntityChanges,
     receive: impl FnOnce(VibrationInfo),
 ) {
     let time = world.get_world_age();
@@ -379,7 +376,7 @@ pub fn tick_block_listener(
     let changed = (selecting && data.current.is_some()) || (!arrived && old_delay != data.delay);
     drop(data);
     if changed {
-        dirty.store(true, Ordering::Relaxed);
+        changes.mark_unsaved();
     }
     let mut sent = false;
     for (pos, delay) in particles {
@@ -399,7 +396,7 @@ pub fn tick_block_listener(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .current = None;
-        dirty.store(true, Ordering::Relaxed);
+        changes.mark_unsaved();
     }
 }
 

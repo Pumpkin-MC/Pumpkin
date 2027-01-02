@@ -112,6 +112,47 @@ impl<'a> MultiNoiseSampler<'a> {
         self.buffers = Some(buffers);
     }
 
+    /// Returns a validated handle to the pre-filled 4x`biome_height`x4 chunk biome buffers
+    /// so callers can read points without per-cell coordinate division or `Option` checks.
+    #[inline]
+    pub(crate) fn filled_chunk_buffers(
+        &self,
+        biome_height: usize,
+    ) -> Option<FilledChunkBiomeBuffers<'_>> {
+        let volume = self.volume?;
+        let buffers = self.buffers.as_ref()?;
+        (volume.size_x == 4 && volume.size_y == biome_height && volume.size_z == 4).then_some(
+            FilledChunkBiomeBuffers {
+                buffers,
+                biome_height,
+            },
+        )
+    }
+}
+
+pub(crate) struct FilledChunkBiomeBuffers<'a> {
+    buffers: &'a [SampledParameter; 6],
+    biome_height: usize,
+}
+
+impl FilledChunkBiomeBuffers<'_> {
+    #[inline]
+    pub(crate) fn point(&self, x: usize, y: usize, z: usize) -> [i64; 7] {
+        let col_index = x + z * 4;
+        let index = col_index * self.biome_height + y;
+        [
+            self.buffers[0].get(index, col_index),
+            self.buffers[1].get(index, col_index),
+            self.buffers[2].get(index, col_index),
+            self.buffers[3].get(index, col_index),
+            self.buffers[4].get(index, col_index),
+            self.buffers[5].get(index, col_index),
+            0,
+        ]
+    }
+}
+
+impl<'a> MultiNoiseSampler<'a> {
     pub fn sample(&mut self, biome_x: i32, biome_y: i32, biome_z: i32) -> NoiseValuePoint {
         let block_x = biome_coords::to_block(biome_x);
         let block_y = biome_coords::to_block(biome_y);

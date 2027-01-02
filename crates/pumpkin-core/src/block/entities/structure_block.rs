@@ -1,5 +1,5 @@
+use crate::block::entities::BlockEntityChanges;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -539,7 +539,7 @@ pub struct StructureBlockBlockEntity {
     pub show_bounding_box: Mutex<bool>,
     pub integrity: Mutex<f32>,
     pub seed: Mutex<i64>,
-    pub dirty: AtomicBool,
+    pub changes: BlockEntityChanges,
 }
 
 impl BlockEntity for StructureBlockBlockEntity {
@@ -625,7 +625,7 @@ impl BlockEntity for StructureBlockBlockEntity {
             ),
             integrity: Mutex::new(nbt.get_float("integrity").unwrap_or(1.0)),
             seed: Mutex::new(nbt.get_long("seed").unwrap_or(0)),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -713,12 +713,8 @@ impl BlockEntity for StructureBlockBlockEntity {
         Some(nbt)
     }
 
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn on_nbt_loaded(&self, world: &Arc<World>, _previous: Option<&dyn BlockEntity>) {
@@ -761,7 +757,7 @@ impl StructureBlockBlockEntity {
             show_bounding_box: Mutex::new(true),
             integrity: Mutex::new(1.0),
             seed: Mutex::new(0),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
         }
     }
 
@@ -841,7 +837,7 @@ impl StructureBlockBlockEntity {
     }
 
     pub fn mark_dirty(&self) {
-        self.dirty.store(true, Ordering::Release);
+        self.changes.mark_unsaved();
     }
 
     #[must_use]

@@ -3190,6 +3190,7 @@ dependencies = [
  "libloading",
  "md5",
  "notify",
+ "parking_lot",
  "png",
  "pumpkin-auth",
  "pumpkin-command",

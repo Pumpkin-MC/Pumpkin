@@ -68,18 +68,44 @@ pub fn find_section_closest_to_village(
     center: SectionPos,
     radius: i32,
 ) -> SectionPos {
-    let center_distance = world.sections_to_village(center);
-    let candidates = (-radius..=radius).flat_map(|dz| {
-        (-radius..=radius).flat_map(move |dy| {
-            (-radius..=radius).map(move |dx| {
+    let mut pois = world
+        .portal_poi
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !pois.has_any_village_center_or_unloaded() {
+        return center;
+    }
+    let center_distance = pois.sections_to_village(center);
+    let mut best = None;
+    for dz in -radius..=radius {
+        for dy in -radius..=radius {
+            for dx in -radius..=radius {
                 let section = SectionPos::new(center.x + dx, center.y + dy, center.z + dz);
-                (section, world.sections_to_village(section))
-            })
-        })
-    });
-    select_closest_section(center, center_distance, candidates)
+                let distance = pois.sections_to_village(section);
+                consider_section(center_distance, &mut best, section, distance);
+            }
+        }
+    }
+    best.map_or(center, |(section, _)| section)
 }
 
+const fn consider_section(
+    center_distance: i32,
+    best: &mut Option<(SectionPos, i32)>,
+    section: SectionPos,
+    distance: i32,
+) {
+    if distance < center_distance
+        && match *best {
+            None => true,
+            Some((_, best_distance)) => distance < best_distance,
+        }
+    {
+        *best = Some((section, distance));
+    }
+}
+
+#[cfg(test)]
 fn select_closest_section(
     center: SectionPos,
     center_distance: i32,
@@ -87,11 +113,7 @@ fn select_closest_section(
 ) -> SectionPos {
     let mut best = None;
     for (section, distance) in candidates {
-        if distance < center_distance
-            && best.is_none_or(|(_, best_distance)| distance < best_distance)
-        {
-            best = Some((section, distance));
-        }
+        consider_section(center_distance, &mut best, section, distance);
     }
     best.map_or(center, |(section, _)| section)
 }
