@@ -8341,6 +8341,17 @@ interface event {
         new-item: option<item-stack>
     }
 
+    /// Fired before a landing entity turns farmland into dirt.
+    record farmland-trample-event {
+        /// The world containing the farmland and entity.
+        target-world: %world,
+        /// The position of the farmland.
+        block-pos: block-pos,
+        /// The entity ID of the player or mob that landed on the farmland.
+        entity-id: s32,
+        cancelled: bool
+    }
+
     enum event-type {
         player-join,
         player-leave,
@@ -8633,6 +8644,7 @@ interface event {
         inventory-contents-change,
         inventory-button-click,
         player-inventory-slot-change,
+        farmland-trample,
     }
 
     resource event {
@@ -9529,6 +9541,9 @@ interface event {
 
         get-player-inventory-slot-change: func() -> result<player-inventory-slot-change-event>;
         set-player-inventory-slot-change: func(data: player-inventory-slot-change-event) -> result;
+
+        get-farmland-trample: func() -> result<farmland-trample-event>;
+        set-farmland-trample: func(data: farmland-trample-event) -> result;
     }
 }
 

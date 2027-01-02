@@ -6913,6 +6913,63 @@ impl Player {
         }
     }
 
+    /// Moves the player by a relative offset without firing `PlayerTeleportEvent`,
+    /// sending all relative flags so the client keeps its rotation and velocity.
+    pub fn teleport_relative(&self, dx: f64, dy: f64, dz: f64) {
+        let entity = &self.living_entity.entity;
+        let delta = Vector3::new(dx, dy, dz);
+        let target = entity.pos.load() + delta;
+        entity.invalidate_pending_teleports();
+        let teleport_id = self.start_teleport(target);
+        entity.set_pos(target);
+        match self.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                client.reset_flying_ticks();
+                let packet = CPlayerPosition::new(
+                    teleport_id.into(),
+                    delta,
+                    Vector3::new(0.0, 0.0, 0.0),
+                    0.0,
+                    0.0,
+                    vec![
+                        PositionFlag::X,
+                        PositionFlag::Y,
+                        PositionFlag::Z,
+                        PositionFlag::YRot,
+                        PositionFlag::XRot,
+                        PositionFlag::DeltaX,
+                        PositionFlag::DeltaY,
+                        PositionFlag::DeltaZ,
+                        PositionFlag::RotateDelta,
+                    ],
+                );
+                self.send_teleport_packet(&packet);
+            }
+            ClientPlatform::Bedrock(client) => {
+                self.send_bedrock_teleport(client);
+            }
+            ClientPlatform::SimulatedPlayer(_) => {
+                *self
+                    .awaiting_teleport
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            }
+        }
+        entity.world.load().broadcast_to_chunk_except(
+            entity.chunk_pos.load(),
+            &[entity.entity_uuid],
+            &CEntityPositionSync::new(
+                entity.entity_id.into(),
+                entity.pos.load(),
+                entity.velocity.load(),
+                entity.yaw.load(),
+                entity.pitch.load(),
+                entity.head_yaw.load(),
+                entity.on_ground.load(Ordering::SeqCst),
+            ),
+        );
+    }
+
     /// `MovePlayer` at the current position and rotation, for the own client and watchers
     pub fn bedrock_move_packet(&self, mode: u8, on_ground: bool, tick: u64) -> CBedrockMovePlayer {
         let entity = &self.living_entity.entity;
@@ -10997,6 +11054,10 @@ impl EntityBase for Player {
             })
             .map(|_| position)
         }
+    }
+
+    fn teleport_relative(&self, dx: f64, dy: f64, dz: f64) {
+        Self::teleport_relative(self, dx, dy, dz);
     }
 
     fn get_entity(&self) -> &Entity {
