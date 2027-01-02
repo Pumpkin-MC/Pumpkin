@@ -36,6 +36,7 @@ pub mod mobs;
 pub mod permissions;
 pub mod persistent_data;
 pub mod recipe;
+pub mod region;
 pub mod team;
 
 pub mod ai;
@@ -119,10 +120,12 @@ pub use recipe::{
     CookingRecipeBuilder, Ingredient, RecipeCategory, RecipeError, RecipeManager,
     RegistrableRecipe, ShapedRecipeBuilder, ShapelessRecipeBuilder,
 };
+pub use region::{RegionEdit, RegionError};
 pub use screens_wit::Screen;
 pub use statistics_wit::{CustomStatistic, StatisticCategory};
 pub use team::{PlayerTeamExt, ScoreboardTeamExt, Team, TeamSettingsBuilder};
 pub use wit::pumpkin::plugin::attributes::{Attribute, AttributeModifier, ModifierOperation};
+pub use wit::pumpkin::plugin::common::BlockPos;
 pub use wit::pumpkin::plugin::item_stack::{ItemAttributeModifier, ItemStack};
 pub use wit::pumpkin::plugin::player::{
     BedrockMinecraftVersion, BedrockPlayer, JavaMinecraftVersion, JavaPlayer, Player,
@@ -130,8 +133,10 @@ pub use wit::pumpkin::plugin::player::{
 pub use wit::pumpkin::plugin::scoreboard::{CollisionRule, NametagVisibility, TeamSettings};
 pub use wit::pumpkin::plugin::server::Dimension;
 pub use wit::pumpkin::plugin::world::{
-    Block, BlockDirection, BlockState, BlockStateInfo, Flammable, LivingEntity, Mob, PathNodeType,
-    RayTraceBlockResult, RayTraceEntityResult, RaycastResult, World, WorldBorder,
+    Block, BlockBatchResult, BlockChange, BlockDiff, BlockDirection, BlockEntityNbt, BlockFlags,
+    BlockRegion, BlockState, BlockStateInfo, ConditionalBlockChange, ConditionalBlockDiff,
+    Flammable, LivingEntity, Mob, PathNodeType, RayTraceBlockResult, RayTraceEntityResult,
+    RaycastResult, World, WorldBorder,
 };
 
 /// Advancement WIT API re-exports.

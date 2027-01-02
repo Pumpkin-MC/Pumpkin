@@ -1422,8 +1422,8 @@ impl ServerGameTestWorld {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(chunk_key);
 
-        if needs_lease {
-            acquire_forced_game_test_chunk(&self.world, chunk);
+        if needs_lease && self.world.level.acquire_chunk_ticket(chunk, false) == Some(true) {
+            self.world.update_active_chunks();
         }
 
         // World::set_block_state is intentionally synchronous and only mutates an
@@ -1479,59 +1479,15 @@ impl Drop for ServerGameTestWorld {
             .drain()
             .collect();
         for (chunk_x, chunk_z) in chunks {
-            release_forced_game_test_chunk(&self.world, Vector2::new(chunk_x, chunk_z));
+            if self
+                .world
+                .level
+                .release_chunk_ticket(Vector2::new(chunk_x, chunk_z))
+            {
+                self.world.update_active_chunks();
+            }
         }
     }
-}
-
-fn acquire_forced_game_test_chunk(world: &Arc<World>, chunk: Vector2<i32>) {
-    let mut leases = world
-        .game_test_forced_chunks
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(users) = leases.get_mut(&chunk) {
-        *users = users.saturating_add(1);
-        return;
-    }
-    let mut chunk_loading = world
-        .level
-        .chunk_loading
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    chunk_loading.add_force_ticket(chunk);
-    chunk_loading.send_change();
-    drop(chunk_loading);
-    leases.insert(chunk, 1);
-    drop(leases);
-    world.update_active_chunks();
-}
-
-fn release_forced_game_test_chunk(world: &Arc<World>, chunk: Vector2<i32>) {
-    let mut leases = world
-        .game_test_forced_chunks
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    match leases.get_mut(&chunk) {
-        Some(users) if *users > 1 => {
-            *users -= 1;
-            return;
-        }
-        Some(_) => {}
-        None => return,
-    }
-    leases.remove(&chunk);
-
-    let mut chunk_loading = world
-        .level
-        .chunk_loading
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    chunk_loading.remove_force_ticket(chunk);
-    chunk_loading.send_change();
-    drop(chunk_loading);
-
-    drop(leases);
-    world.update_active_chunks();
 }
 
 #[async_trait]

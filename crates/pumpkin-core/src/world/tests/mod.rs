@@ -497,6 +497,63 @@ async fn tab_list_cleanup_keeps_a_reconnected_players_entry()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_block_preview_updates_and_clears_the_water_layer()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::CUpdateBlock;
+    use crate::{
+        entity::player::Player,
+        net::{
+            ClientPlatform, GameProfile, PlayerConfig,
+            bedrock::nethernet::{test_client, test_packets},
+        },
+    };
+    use pumpkin_data::{BlockState, dimension::Dimension};
+    use pumpkin_util::GameMode;
+
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let client = test_client(&server).await?;
+    let player = Player::new(
+        Arc::new(ClientPlatform::Bedrock(client.clone())),
+        GameProfile {
+            id: Uuid::new_v4(),
+            name: "Preview".into(),
+            properties: arc_swap::ArcSwap::default(),
+            profile_actions: None,
+        },
+        PlayerConfig::default(),
+        &world,
+        GameMode::Survival,
+    );
+    let pos = BlockPos::new(3, 64, -1);
+    let dry = Block::OAK_SLAB.default_state;
+    let wet = dry
+        .set_waterlogged(true)
+        .ok_or("expected waterloggable slab")?;
+    for (state, fluid) in [(wet, Block::WATER), (dry, Block::AIR)] {
+        assert!(world.send_block_preview(&player, 0, &[(pos, state.id)], false));
+        assert_eq!(
+            test_packets(&client).await,
+            [
+                client.serialize_packet(&CUpdateBlock::new(
+                    pos,
+                    BlockState::to_be_network_id(state.id)
+                ))?,
+                client.serialize_packet(&CUpdateBlock::with_layer(
+                    pos,
+                    BlockState::to_be_network_id(fluid.default_state.id),
+                    1
+                ))?,
+            ]
+        );
+    }
+    player.change_world_chunks(&world.level, &world);
+    assert!(!world.send_block_preview(&player, 0, &[(pos, wet.id)], true));
+    assert!(test_packets(&client).await.is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
 -> Result<(), Box<dyn std::error::Error>> {
     use super::World;
@@ -4606,6 +4663,182 @@ pub(super) fn set_test_ticket(world: &super::World, chunk_pos: Vector2<i32>, add
         loading.remove_ticket(chunk_pos, ChunkLoading::FULL_CHUNK_LEVEL);
     }
     loading.send_change();
+}
+
+#[tokio::test]
+async fn nested_restore_cannot_replace_an_entity_during_its_load_hook() {
+    use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_world::chunk::ChunkData;
+
+    struct RestoringChest(BlockPos);
+
+    impl BlockEntity for RestoringChest {
+        fn write_nbt(&self, _: &mut NbtCompound) {}
+
+        fn from_nbt(_: &NbtCompound, pos: BlockPos) -> Self {
+            Self(pos)
+        }
+
+        fn resource_location(&self) -> &'static str {
+            ChestBlockEntity::ID
+        }
+
+        fn get_position(&self) -> BlockPos {
+            self.0
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn on_nbt_loaded(&self, world: &Arc<super::World>, _: Option<&dyn BlockEntity>) {
+            let owner = world
+                .level
+                .read_chunk_sync(&self.0.chunk_position(), Arc::downgrade)
+                .unwrap();
+            let replacement: Arc<dyn BlockEntity> = Arc::new(ChestBlockEntity::new(self.0));
+            assert!(!world.restore_block_entity_if_unchanged(
+                &owner,
+                Block::CHEST.default_state.id,
+                &replacement,
+                NbtCompound::new()
+            ));
+        }
+    }
+
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let pos = BlockPos::new(3, 64, 8);
+    let chunk = ChunkData::empty_sync(0, 0);
+    let state = Block::CHEST.default_state.id;
+    chunk.set_block_absolute_y(3, 64, 8, state);
+    world
+        .level
+        .insert_loaded_chunk(pos.chunk_position(), chunk.clone());
+    let owner = Arc::downgrade(&chunk);
+    let entity: Arc<dyn BlockEntity> = Arc::new(RestoringChest(pos));
+    assert!(world.restore_block_entity_if_unchanged(&owner, state, &entity, NbtCompound::new()));
+    assert!(Arc::ptr_eq(
+        &world.get_live_block_entity(&pos).unwrap(),
+        &entity
+    ));
+    let next: Arc<dyn BlockEntity> = Arc::new(ChestBlockEntity::new(pos));
+    assert!(world.restore_block_entity_if_unchanged(&owner, state, &next, NbtCompound::new()));
+}
+
+#[tokio::test]
+async fn restoring_structure_nbt_updates_the_block_mode() {
+    use crate::block::entities::{BlockEntity, structure_block::StructureBlockBlockEntity};
+    use pumpkin_data::{
+        block_properties::{StructureBlockLikeProperties, StructureblockMode},
+        dimension::Dimension,
+    };
+    use pumpkin_world::chunk::ChunkData;
+
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let pos = BlockPos::new(3, 64, 8);
+    let chunk = ChunkData::empty_sync(0, 0);
+    let mut props =
+        StructureBlockLikeProperties::from_state_id(Block::STRUCTURE_BLOCK.default_state.id);
+    props.mode = StructureblockMode::Load;
+    let state = props.to_state_id(&Block::STRUCTURE_BLOCK);
+    chunk.set_block_absolute_y(3, 64, 8, state);
+    world
+        .level
+        .insert_loaded_chunk(pos.chunk_position(), chunk.clone());
+    let entity: Arc<dyn BlockEntity> = Arc::new(StructureBlockBlockEntity::new_with_mode(
+        pos,
+        StructureblockMode::Save,
+    ));
+    let mut nbt = NbtCompound::new();
+    entity.write_internal(&mut nbt);
+    assert!(world.restore_block_entity_if_unchanged(&Arc::downgrade(&chunk), state, &entity, nbt));
+    assert_eq!(
+        StructureBlockBlockEntity::mode_from_block_state(world.get_block_state_id(&pos)),
+        Some(StructureblockMode::Save)
+    );
+}
+
+#[tokio::test]
+async fn restoring_auto_command_blocks_schedules_only_newly_enabled_blocks() {
+    use crate::block::entities::{BlockEntity, command_block::CommandBlockEntity};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_world::chunk::ChunkData;
+
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let chunk = ChunkData::empty_sync(0, 0);
+    world
+        .level
+        .insert_loaded_chunk(Vector2::new(0, 0), chunk.clone());
+    let block = &Block::REPEATING_COMMAND_BLOCK;
+    let state = block.default_state.id;
+    for (x, live, was_auto) in [
+        (1, true, false),
+        (2, true, true),
+        (3, false, false),
+        (4, false, true),
+    ] {
+        let pos = BlockPos::new(x, 64, 8);
+        chunk.set_block_absolute_y(x as usize, 64, 8, state);
+        let mut nbt = NbtCompound::new();
+        nbt.put_bool("auto", was_auto);
+        if live {
+            world.add_block_entity(Arc::new(CommandBlockEntity::from_nbt(&nbt, pos)));
+        } else {
+            world.add_block_entity_nbt(pos, &nbt);
+        }
+        nbt.put_bool("auto", true);
+        let entity: Arc<dyn BlockEntity> = Arc::new(CommandBlockEntity::from_nbt(&nbt, pos));
+        assert!(world.restore_block_entity_if_unchanged(
+            &Arc::downgrade(&chunk),
+            state,
+            &entity,
+            nbt
+        ));
+        assert_eq!(world.is_block_tick_scheduled(&pos, block), !was_auto);
+    }
+}
+
+#[tokio::test]
+async fn prepared_block_entity_cannot_replace_a_broken_block_or_reloaded_chunk() {
+    use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_world::chunk::ChunkData;
+
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let pos = BlockPos::new(3, 64, 8);
+    let chunk = ChunkData::empty_sync(0, 0);
+    let state = Block::CHEST.default_state.id;
+    chunk.set_block_absolute_y(3, 64, 8, state);
+    world
+        .level
+        .insert_loaded_chunk(pos.chunk_position(), chunk.clone());
+    let owner = Arc::downgrade(&chunk);
+    let entity: Arc<dyn BlockEntity> = Arc::new(ChestBlockEntity::new(pos));
+    let mut nbt = NbtCompound::new();
+    entity.write_internal(&mut nbt);
+
+    chunk.set_block_absolute_y(3, 64, 8, Block::AIR.default_state.id);
+    assert!(!world.restore_block_entity_if_unchanged(&owner, state, &entity, nbt.clone()));
+    assert!(world.get_block_entity(&pos).is_none());
+    let replacement = ChunkData::empty_sync(0, 0);
+    replacement.set_block_absolute_y(3, 64, 8, state);
+    world
+        .level
+        .insert_loaded_chunk(pos.chunk_position(), replacement.clone());
+    assert!(!world.restore_block_entity_if_unchanged(&owner, state, &entity, nbt.clone()));
+    assert!(world.get_block_entity(&pos).is_none());
+    assert!(world.restore_block_entity_if_unchanged(
+        &Arc::downgrade(&replacement),
+        state,
+        &entity,
+        nbt
+    ));
+    assert!(world.get_block_entity(&pos).is_some());
 }
 
 #[tokio::test]

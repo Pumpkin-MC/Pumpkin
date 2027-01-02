@@ -14069,6 +14069,7 @@ interface player {
     use status-effect.{status-effect-instance};
     use status-effect.{status-effect-type};
     use uuid.{uuid};
+    use %world.{block-diff};
     use %world.{equipment-slot};
     use %world.{ray-trace-block-result};
     use %world.{ray-trace-entity-result};
@@ -15198,6 +15199,14 @@ interface player {
         send-block-change: func(pos: block-pos, block-id: u16);
         /// Resets a temporary fake block change by resending the actual world block at that position.
         reset-block-change: func(pos: block-pos);
+        /// Sends up to 65,536 temporary block states in watched chunks to this player only.
+        /// Real world updates and chunk resends can replace the preview.
+        @since(version = 0.3.0)
+        send-multi-block-change: async func(diff: block-diff) -> result<_, string>;
+        /// Restores the current world states at the selected region indices for this player.
+        /// An unloaded chunk fails the request before any updates are sent.
+        @since(version = 0.3.0)
+        reset-multi-block-change: async func(min: block-pos, max: block-pos, indices: list<u32>) -> result<_, string>;
         /// Sends a hurt / damage-tilt animation to the player's client (causes screen shake in the given yaw direction).
         send-hurt-animation: func(yaw: f32);
         /// Sends a visual block break stage (0.0 to 1.0) to this player's client.
@@ -19034,6 +19043,86 @@ interface %world {
         properties: list<tuple<string, string>>,
     }
 
+    /// Represents a rectangular region of block states and block entity indices.
+    ///
+    /// Block indices are calculated as `index = x + size_x * (z + size_z * y)`.
+    /// Coordinates are relative to the minimum corner of the region.
+    /// Each dimension is calculated as `max - min` along its respective axis.
+    /// `min` must be strictly less than `max` on every axis.
+    ///
+    /// The region must contain at most 1,048,576 blocks and intersect at most 64 chunks.
+    @since(version = 0.3.0)
+    record block-region {
+        /// Inclusive minimum corner in absolute world coordinates.
+        min: block-pos,
+        /// Exclusive maximum corner in absolute world coordinates.
+        max: block-pos,
+        /// Dense array of block state IDs, ordered X fastest, then Z, then Y.
+        /// The length must equal the region volume.
+        states: list<u16>,
+        /// Indices into `states` at which block entities are present, in strictly increasing order.
+        block-entities: list<u32>,
+    }
+
+    /// Represents a single block state change within a region.
+    @since(version = 0.3.0)
+    record block-change {
+        /// Flattened index into the region using the same ordering as `BlockRegion.states`.
+        index: u32,
+        /// New block state ID.
+        state: u16,
+    }
+
+    /// Represents a sparse collection of block state changes within a region.
+    ///
+    /// The same bounds and size constraints as `BlockRegion` apply.
+    /// A diff may contain at most 65,536 changes. Each index must be unique
+    /// and smaller than the region volume. The host rejects the entire diff
+    /// before applying any changes if any of these constraints are violated.
+    @since(version = 0.3.0)
+    record block-diff {
+        /// Inclusive minimum corner in absolute world coordinates.
+        min: block-pos,
+        /// Exclusive maximum corner in absolute world coordinates.
+        max: block-pos,
+        /// Sparse list of individual block state changes.
+        changes: list<block-change>,
+    }
+
+    /// A state replacement guarded by the state observed at capture time.
+    @since(version = 0.3.0)
+    record conditional-block-change {
+        index: u32,
+        expected: u16,
+        state: u16,
+    }
+
+    /// Sparse conditional writes using the bounds and index order of a block region.
+    @since(version = 0.3.0)
+    record conditional-block-diff {
+        min: block-pos,
+        max: block-pos,
+        changes: list<conditional-block-change>,
+    }
+
+    /// Each requested index is counted once or listed in one of the two failure lists.
+    @since(version = 0.3.0)
+    record block-batch-result {
+        changed: u32,
+        unchanged: u32,
+        /// Region indices whose current state differed from the expected state.
+        conflicts: list<u32>,
+        /// Region indices whose chunks were unavailable at write time.
+        unavailable: list<u32>,
+    }
+
+    /// Unnamed Java NBT for one block entity at a region-relative index.
+    @since(version = 0.3.0)
+    record block-entity-nbt {
+        index: u32,
+        nbt: list<u8>,
+    }
+
     /// Controls how a chunk generation stage is executed.
     @since(version = 0.2.1)
     enum phase-mode {
@@ -19623,6 +19712,43 @@ interface %world {
         spawn-item-with-uuid: async func(pos: position, item: item-stack, id: uuid, yaw: f32, pitch: f32) -> option<entity>;
         /// Spawns an experience orb entity with an explicit UUID, XP value, position, and rotation.
         spawn-experience-orb-with-uuid: async func(pos: position, amount: u32, id: uuid, yaw: f32, pitch: f32) -> option<entity>;
+        /// Reads all block states and block entity indices in a region.
+        /// The minimum corner is inclusive and the maximum corner is exclusive.
+        /// Returns an error if the bounds are invalid or any required chunk is unloaded.
+        /// Concurrent world changes may be reflected inconsistently across the region.
+        @since(version = 0.3.0)
+        get-region: async func(min: block-pos, max: block-pos) -> result<block-region, string>;
+        /// Writes all states in X, Z, Y order, translating the region minimum to destination-min.
+        /// Block entity indices are snapshot metadata. Use set-block-entities-nbt separately for NBT.
+        /// Invalid inputs fail before writing. Unloaded cells are skipped and reported by region index.
+        @since(version = 0.3.0)
+        set-region: async func(destination-min: block-pos, region: block-region, %flags: block-flags) -> result<block-batch-result, string>;
+        /// Applies up to 65,536 unique changes in input order without comparing previous states.
+        /// Invalid inputs fail before writing. Unloaded cells are skipped and reported by region index.
+        @since(version = 0.3.0)
+        apply-diff: async func(diff: block-diff, %flags: block-flags) -> result<block-batch-result, string>;
+        /// Validates the entire diff before applying up to 65,536 unique changes in input order.
+        /// Each state comparison and write is atomic. Conflicts skip only that index.
+        /// State comparisons do not detect changes to block entity data.
+        @since(version = 0.3.0)
+        apply-if-unchanged: async func(diff: conditional-block-diff, %flags: block-flags) -> result<block-batch-result, string>;
+        /// Keeps an already loaded chunk active until removal or plugin unload.
+        /// A plugin may hold 64 tickets across all worlds. Returns false for a duplicate.
+        @since(version = 0.3.0)
+        add-chunk-ticket: async func(x: s32, z: s32) -> result<bool, string>;
+        /// Releases this plugin's ticket without affecting other owners or persistent force loads.
+        @since(version = 0.3.0)
+        remove-chunk-ticket: async func(x: s32, z: s32) -> bool;
+        /// Reads up to 1,024 unique region indices in input order, omitting missing entities.
+        /// Unloaded chunks and payloads over 4 MiB fail the request.
+        @since(version = 0.3.0)
+        get-block-entities-nbt: async func(min: block-pos, max: block-pos, indices: list<u32>) -> result<list<block-entity-nbt>, string>;
+        /// Validates up to 1,024 unique entries and 4 MiB of NBT before restoring them in order.
+        /// Coordinates come from the region. Returns indices skipped during application if a
+        /// destination is unavailable, incompatible or already being restored by a plugin.
+        /// Successful writes are retained.
+        @since(version = 0.3.0)
+        set-block-entities-nbt: async func(min: block-pos, max: block-pos, entries: list<block-entity-nbt>) -> result<list<u32>, string>;
     }
 
     resource chunk {
@@ -19692,6 +19818,15 @@ interface %world {
         remove-custom-data: func(namespace: string, key: string);
         /// Returns whether this chunk has a namespaced custom data value.
         has-custom-data: func(namespace: string, key: string) -> bool;
+        /// Reads a single chunk section using its absolute section Y coordinate.
+        /// Returns an error if the section is outside the world's build limits
+        /// or the chunk is unloaded.
+        @since(version = 0.3.0)
+        read-section: async func(section-y: s32) -> result<block-region, string>;
+        /// Reads all block states and block entity indices in this chunk.
+        /// Returns an error if the chunk is unloaded.
+        @since(version = 0.3.0)
+        snapshot: async func() -> result<block-region, string>;
     }
 
     resource world-border {

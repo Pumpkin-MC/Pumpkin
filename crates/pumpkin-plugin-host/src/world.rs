@@ -3,6 +3,10 @@ use crate::{
     common::{BlockPos, EntityPose, Position},
     uuid::Uuid,
     world_blocks::{Block, BlockFlags, BlockState, BoundingBox, to_block_state},
+    world_bulk::{
+        self, BlockBatchResult, BlockDiff, BlockEntityNbt, BlockRegion, ConditionalBlockDiff,
+        RegionBounds,
+    },
     world_chunks::{GeneratorPhases, OverlayPhases},
 };
 use pumpkin_core::{
@@ -1018,6 +1022,69 @@ impl<'a> From<&'a World> for &'a WorldHandle {
     }
 }
 
+const MAX_BULK_NBT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_BULK_NBT_ENTRIES: usize = 1024;
+
+fn decode_block_entity(pos: BlockPos, nbt_data: &[u8]) -> Result<pumpkin_nbt::NbtCompound, String> {
+    let mut cursor = std::io::Cursor::new(nbt_data);
+    let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
+        pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
+    );
+    let mut nbt: pumpkin_nbt::NbtCompound = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
+        .map_err(|e| format!("Invalid NBT: {e}"))?
+        .root_tag;
+
+    // Override NBT position with the caller-provided position so tile
+    // entities land at the correct coordinates during schematic pastes.
+    nbt.put_int("x", pos.x);
+    nbt.put_int("y", pos.y);
+    nbt.put_int("z", pos.z);
+
+    Ok(nbt)
+}
+
+impl WorldHandle {
+    fn block_entity_data(&self, pos: BlockPos) -> Option<pumpkin_nbt::NbtCompound> {
+        let internal_pos = InternalBlockPos::from(pos);
+
+        let mut nbt = if let Some(entity) = self.0.get_block_entity(&internal_pos) {
+            let mut nbt = pumpkin_nbt::NbtCompound::new();
+            entity.write_internal(&mut nbt);
+            nbt
+        } else {
+            self.0
+                .level
+                .read_chunk_sync(&internal_pos.chunk_position(), |chunk| {
+                    chunk
+                        .pending_block_entities
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get(&internal_pos)
+                        .cloned()
+                })
+                .flatten()?
+        };
+
+        self.include_custom_data(internal_pos, &mut nbt);
+        Some(nbt)
+    }
+
+    fn include_custom_data(
+        &self,
+        internal_pos: InternalBlockPos,
+        nbt: &mut pumpkin_nbt::NbtCompound,
+    ) {
+        if !nbt.child_tags.contains_key("PumpkinCustomData")
+            && let Some(custom_data) = self.0.custom_block_entity_data.get(&internal_pos)
+        {
+            nbt.put(
+                "PumpkinCustomData",
+                pumpkin_nbt::tag::NbtTag::Compound(custom_data.clone()),
+            );
+        }
+    }
+}
+
 /// Represents a Minecraft world (dimension).
 #[api(resource, name = "world", mapped)]
 impl WorldHandle {
@@ -1823,35 +1890,7 @@ impl WorldHandle {
     /// Returns the raw NBT bytes of the block entity at the given position, if any.
     #[must_use]
     pub fn get_block_entity_nbt(&self, pos: BlockPos) -> Option<Vec<u8>> {
-        let internal_pos = InternalBlockPos::from(pos);
-
-        let mut nbt = if let Some(entity) = self.0.get_block_entity(&internal_pos) {
-            let mut nbt = pumpkin_nbt::NbtCompound::new();
-            entity.write_internal(&mut nbt);
-            nbt
-        } else {
-            self.0
-                .level
-                .read_chunk_sync(&internal_pos.chunk_position(), |chunk| {
-                    chunk
-                        .pending_block_entities
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .get(&internal_pos)
-                        .cloned()
-                })
-                .flatten()?
-        };
-
-        if !nbt.child_tags.contains_key("PumpkinCustomData")
-            && let Some(custom_data) = self.0.custom_block_entity_data.get(&internal_pos)
-        {
-            nbt.put(
-                "PumpkinCustomData",
-                pumpkin_nbt::tag::NbtTag::Compound(custom_data.clone()),
-            );
-        }
-
+        let nbt = self.block_entity_data(pos)?;
         let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
         Some(bytes.to_vec())
     }
@@ -1865,14 +1904,7 @@ impl WorldHandle {
     ) -> HostResult<Result<(), String>, String> {
         let internal_pos = InternalBlockPos::from(pos);
 
-        let mut cursor = std::io::Cursor::new(nbt_data);
-        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
-            pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
-        );
-        let mut nbt: pumpkin_nbt::NbtCompound = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
-            .map_err(|e| format!("Invalid NBT: {e}"))?
-            .root_tag;
-
+        let nbt = decode_block_entity(pos, nbt_data)?;
         if self
             .0
             .level
@@ -1882,14 +1914,12 @@ impl WorldHandle {
             return Ok(Err("Chunk is not loaded".to_string()));
         }
 
-        // Override NBT position with the caller-provided position so tile
-        // entities land at the correct coordinates during schematic pastes.
-        nbt.put_int("x", pos.x);
-        nbt.put_int("y", pos.y);
-        nbt.put_int("z", pos.z);
-
         let Some(block_entity) = pumpkin_core::block::entities::block_entity_from_nbt(&nbt) else {
             return Ok(Err("Unsupported or invalid block entity NBT".to_string()));
+        };
+
+        let Some(_restore) = self.0.try_begin_block_entity_restore(internal_pos) else {
+            return Ok(Err("Block entity restore already in progress".to_string()));
         };
 
         let current = self.0.get_block_entity(&internal_pos);
@@ -2281,5 +2311,165 @@ impl WorldHandle {
         );
         let entity: Entity = Arc::new(ExperienceOrbEntity::new(base, amount.min(i32::MAX as u32)));
         spawn_entity_with_rotation(&self.0, entity, yaw, pitch)
+    }
+
+    /// Reads all block states and block entity indices in a region.
+    /// The minimum corner is inclusive and the maximum corner is exclusive.
+    /// Returns an error if the bounds are invalid or any required chunk is unloaded.
+    /// Concurrent world changes may be reflected inconsistently across the region.
+    #[api(blocking, since = "0.3.0")]
+    pub fn get_region(&self, min: BlockPos, max: BlockPos) -> Result<BlockRegion, String> {
+        world_bulk::read_region(&self.0, min, max, None)
+    }
+
+    /// Writes all states in X, Z, Y order, translating the region minimum to destination-min.
+    /// Block entity indices are snapshot metadata. Use set-block-entities-nbt separately for NBT.
+    /// Invalid inputs fail before writing. Unloaded cells are skipped and reported by region index.
+    #[api(blocking, since = "0.3.0")]
+    pub fn set_region(
+        &self,
+        destination_min: BlockPos,
+        region: BlockRegion,
+        flags: BlockFlags,
+    ) -> Result<BlockBatchResult, String> {
+        region.paste(&self.0, destination_min, flags)
+    }
+
+    /// Applies up to 65,536 unique changes in input order without comparing previous states.
+    /// Invalid inputs fail before writing. Unloaded cells are skipped and reported by region index.
+    #[api(blocking, since = "0.3.0")]
+    pub fn apply_diff(
+        &self,
+        diff: BlockDiff,
+        flags: BlockFlags,
+    ) -> Result<BlockBatchResult, String> {
+        diff.apply(&self.0, flags)
+    }
+
+    /// Validates the entire diff before applying up to 65,536 unique changes in input order.
+    /// Each state comparison and write is atomic. Conflicts skip only that index.
+    /// State comparisons do not detect changes to block entity data.
+    #[api(blocking, since = "0.3.0")]
+    pub fn apply_if_unchanged(
+        &self,
+        diff: ConditionalBlockDiff,
+        flags: BlockFlags,
+    ) -> Result<BlockBatchResult, String> {
+        diff.apply(&self.0, flags)
+    }
+
+    /// Keeps an already loaded chunk active until removal or plugin unload.
+    /// A plugin may hold 64 tickets across all worlds. Returns false for a duplicate.
+    #[api(blocking, since = "0.3.0")]
+    pub fn add_chunk_ticket(&self, ctx: &HostContext<'_>, x: i32, z: i32) -> Result<bool, String> {
+        ctx.chunk_tickets.add(&self.0, Vector2::new(x, z))
+    }
+
+    /// Releases this plugin's ticket without affecting other owners or persistent force loads.
+    #[api(blocking, since = "0.3.0")]
+    #[must_use]
+    pub fn remove_chunk_ticket(&self, ctx: &HostContext<'_>, x: i32, z: i32) -> bool {
+        ctx.chunk_tickets.remove(&self.0, Vector2::new(x, z))
+    }
+
+    /// Reads up to 1,024 unique region indices in input order, omitting missing entities.
+    /// Unloaded chunks and payloads over 4 MiB fail the request.
+    #[api(blocking, since = "0.3.0")]
+    pub fn get_block_entities_nbt(
+        &self,
+        min: BlockPos,
+        max: BlockPos,
+        indices: Vec<u32>,
+    ) -> Result<Vec<BlockEntityNbt>, String> {
+        if indices.len() > MAX_BULK_NBT_ENTRIES {
+            return Err("Too many block entity indices".to_string());
+        }
+        let bounds = RegionBounds::new(&self.0, min, max)?;
+        let positions = bounds.positions(indices.iter().copied())?;
+        let mut remaining = MAX_BULK_NBT_BYTES;
+        let mut entries = Vec::new();
+        for (index, pos) in indices.into_iter().zip(positions) {
+            let data = self
+                .0
+                .level
+                .read_chunk_sync(&pos.chunk_position(), |chunk| {
+                    let mut data = self.0.get_block_entity_nbt_in_chunk(chunk, &pos)?;
+                    self.include_custom_data(pos, &mut data);
+                    Some(data)
+                })
+                .ok_or_else(|| format!("Chunk unloaded at index {index}"))?;
+            if let Some(data) = data {
+                let nbt = pumpkin_nbt::Nbt::from(data)
+                    .try_write_unnamed()
+                    .map_err(|e| e.to_string())?;
+                remaining = remaining
+                    .checked_sub(nbt.len())
+                    .ok_or("Block entity data exceeds 4 MiB")?;
+                entries.push(BlockEntityNbt {
+                    index,
+                    nbt: nbt.to_vec(),
+                });
+            }
+        }
+        Ok(entries)
+    }
+
+    /// Validates up to 1,024 unique entries and 4 MiB of NBT before restoring them in order.
+    /// Coordinates come from the region. Returns indices skipped during application if a
+    /// destination is unavailable, incompatible or already being restored by a plugin.
+    /// Successful writes are retained.
+    #[api(blocking, since = "0.3.0")]
+    pub fn set_block_entities_nbt(
+        &self,
+        min: BlockPos,
+        max: BlockPos,
+        entries: Vec<BlockEntityNbt>,
+    ) -> Result<Vec<u32>, String> {
+        if entries.len() > MAX_BULK_NBT_ENTRIES {
+            return Err("Too many block entity entries".to_string());
+        }
+        let bounds = RegionBounds::new(&self.0, min, max)?;
+        let positions = bounds.positions(entries.iter().map(|entry| entry.index))?;
+        let mut remaining = MAX_BULK_NBT_BYTES;
+        let mut prepared = Vec::with_capacity(entries.len());
+        for (entry, pos) in entries.into_iter().zip(positions) {
+            remaining = remaining
+                .checked_sub(entry.nbt.len())
+                .ok_or("Block entity data exceeds 4 MiB")?;
+            let nbt = decode_block_entity(pos.into(), &entry.nbt)?;
+            let entity = pumpkin_core::block::entities::block_entity_from_nbt(&nbt)
+                .ok_or_else(|| format!("Invalid block entity at index {}", entry.index))?;
+            let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
+            let (owner, state) = self
+                .0
+                .level
+                .read_chunk_sync(&chunk_pos, |chunk| {
+                    let state = chunk.section.get_block_absolute_y(
+                        relative.x as usize,
+                        relative.y,
+                        relative.z as usize,
+                    )?;
+                    Some((Arc::downgrade(chunk), state))
+                })
+                .flatten()
+                .ok_or("Chunk unloaded")?;
+            if u32::from(state.to_block().block_entity_type) != entity.get_id() {
+                return Err(format!(
+                    "Incompatible block entity at index {}",
+                    entry.index
+                ));
+            }
+            prepared.push((entry.index, owner, state, nbt, entity));
+        }
+        let mut skipped = Vec::new();
+        for (index, owner, state, nbt, entity) in prepared {
+            if !self
+                .0
+                .restore_block_entity_if_unchanged(&owner, state, &entity, nbt)
+            {
+                skipped.push(index);
+            }
+        }
+        Ok(skipped)
     }
 }

@@ -36,6 +36,7 @@ pub mod text;
 pub mod uuid;
 pub mod world;
 pub mod world_blocks;
+pub mod world_bulk;
 pub mod world_chunks;
 pub mod world_living;
 pub mod world_mob;
@@ -44,6 +45,7 @@ pub mod world_mob;
 pub type HostResult<T, E = &'static str> = Result<T, E>;
 
 pub struct HostContext<'a> {
+    pub chunk_tickets: &'a world_bulk::ChunkTickets,
     pub server: Option<&'a Arc<Server>>,
     pub name: Option<&'a str>,
     pub plugin_context: Option<&'a std::sync::Weak<pumpkin_core::plugin::Context>>,
