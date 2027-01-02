@@ -896,6 +896,7 @@ pub struct Player {
     /// A queued transfer belongs to one visit to a world. Teleports within
     /// that world reset chunk delivery but leave this counter unchanged.
     world_change_count: AtomicU32,
+    pub(crate) respawning: AtomicBool,
     pub has_played_before: AtomicBool,
     root_vehicle_uuid: AtomicCell<Option<Uuid>>,
     pub chat_session: Arc<Mutex<ChatSession>>,
@@ -941,6 +942,7 @@ pub struct Player {
     pub inbound_packets: SegQueue<RawPacket>,
     shoulders: Mutex<shoulders::Shoulders>,
     deferred_block_ack: Mutex<Option<DeferredBlockAck>>,
+    pub(crate) save_order: Arc<crate::data::player_server::PlayerSaveOrder>,
 }
 
 use base64::prelude::*;
@@ -1200,6 +1202,7 @@ impl Player {
             carried_item: Mutex::new(None),
             experience_pick_up_delay: Mutex::new(0),
             deferred_block_ack: Mutex::new(None),
+            save_order: Arc::default(),
             teleport_id_count: AtomicI32::new(0),
             teleport_issued_tick: AtomicI32::new(0),
             is_changing_dimension: AtomicBool::new(false),
@@ -1262,6 +1265,7 @@ impl Player {
             held_chunk_tickets: Mutex::new(None),
             chunk_send_epoch: AtomicU32::new(0),
             world_change_count: AtomicU32::new(0),
+            respawning: AtomicBool::new(false),
             last_sent_xp: AtomicI32::new(-1),
             last_sent_health: AtomicI32::new(-1),
             last_sent_food: AtomicU8::new(0),
@@ -1817,16 +1821,31 @@ impl Player {
         {
             return Ok(());
         }
-        // Inventory-close callbacks can still credit kills until removal finishes.
-        self.remove().await;
-        let result = if persist {
-            let kills = std::mem::take(&mut *self.pending_kills.write().await);
-            self.save_with_kills(server, kills).await
-        } else {
-            Ok(())
-        };
-        server.remove_player(self);
-        result
+        // Reserve the profile before removal makes it available for another login.
+        if persist
+            && !server
+                .player_data_storage
+                .reserve_session(self.gameprofile.id, &self.save_order)
+        {
+            self.disconnecting_simulated.store(false, Ordering::Release);
+            return Err("Another session is using this player profile".to_owned());
+        }
+        let player = self.clone();
+        let owner = server.clone();
+        server
+            .finish_cleanup("simulated player disconnect", async move {
+                // Inventory callbacks can still credit kills during removal.
+                player.remove().await;
+                let result = if persist {
+                    let kills = std::mem::take(&mut *player.pending_kills.write().await);
+                    player.save_with_kills(&owner, kills).await
+                } else {
+                    Ok(())
+                };
+                owner.remove_player(&player);
+                result
+            })
+            .await
     }
 
     // The connection task waits for in-flight rewards. A reward callback
@@ -1987,6 +2006,10 @@ impl Player {
 
     pub fn update_chunk_tickets_for_gamemode(self: &Arc<Self>) {
         crate::world::chunker::update_position(self);
+    }
+
+    pub(crate) fn world_visit(&self) -> u32 {
+        self.world_change_count.load(Ordering::Acquire)
     }
 
     pub fn change_world_chunks(
@@ -3807,8 +3830,16 @@ impl Player {
     }
 
     /// Inbound packets go first, for all players, so every tick sees this tick's moves.
-    #[expect(clippy::too_many_lines)]
     pub fn tick<'a>(&'a self, server: &'a Server) {
+        self.tick_with_chunk_deadline(server, None);
+    }
+
+    #[expect(clippy::too_many_lines)]
+    pub(crate) fn tick_with_chunk_deadline(
+        &self,
+        server: &Server,
+        terrain_deadline: Option<Instant>,
+    ) {
         use statistics::CustomStatistic;
 
         if self.client.spawn_pending() {
@@ -4048,7 +4079,9 @@ impl Player {
             match self.client.as_ref() {
                 ClientPlatform::Java(_) => {
                     let mut batch = batch;
-                    world.encoded_chunk_cache.limit_batch(&mut batch);
+                    world
+                        .encoded_chunk_cache
+                        .limit_batch(&mut batch, terrain_deadline);
                     let cancelled = match world.server.upgrade() {
                         Some(server) if server.plugin_manager.has_handlers::<ChunkSend>() => {
                             ChunkSend::retain_blocking(&server, &world, &mut batch.chunks)
@@ -5781,7 +5814,7 @@ impl Player {
         }
     }
 
-    pub async fn unload_watched_chunks(&self, world: &Arc<World>) {
+    fn detach_watched_chunks(&self, world: &World) -> Vec<Vector2<i32>> {
         let radial_chunks = {
             let _sender = self
                 .chunk_sender
@@ -5794,17 +5827,24 @@ impl Player {
                 ))
                 .all_chunks_within()
         };
-        let level = &world.level;
-        let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
-        // A retiring region can cancel a suspended transfer between roster updates.
-        // Leave the save to a separate task and queue unloads before the respawn.
-        if pumpkin_scheduler::RegionContext::current().is_some() {
-            for chunk in &chunks_to_clean {
-                self.try_send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y));
-            }
-            chunker::schedule_chunk_cleanup(world, chunks_to_clean);
-            return;
+        world.level.mark_chunks_as_not_watched(radial_chunks)
+    }
+
+    // Unload packets must precede the respawn. Waiting for disk here could strand a player
+    // between worlds if the transfer is cancelled.
+    pub(crate) fn unload_for_transfer(&self, world: &Arc<World>) {
+        let chunks = self.detach_watched_chunks(world);
+        for chunk in &chunks {
+            self.try_send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y));
         }
+        chunker::schedule_chunk_cleanup(world, chunks);
+    }
+
+    pub async fn unload_watched_chunks(&self, world: &Arc<World>) {
+        if pumpkin_scheduler::RegionContext::current().is_some() {
+            return self.unload_for_transfer(world);
+        }
+        let chunks_to_clean = self.detach_watched_chunks(world);
         self.clean_unwatched_chunks(world, chunks_to_clean.clone())
             .await;
         for chunk in &chunks_to_clean {
@@ -5848,6 +5888,9 @@ impl Player {
         pitch: Option<f32>,
         cause: TeleportCause,
     ) -> bool {
+        let Some(_admission) = self.world().admit_transfer(&new_world) else {
+            return false;
+        };
         self.teleport_world_from(
             TeleportTransition::absolute(new_world, position, yaw, pitch),
             cause,
@@ -5868,9 +5911,12 @@ impl Player {
         revision: u64,
     ) {
         let source = self.world();
-        if let Some(player_arc) = source.get_player_by_uuid(self.gameprofile.id) {
+        if let Some(player_arc) = source.get_player_by_uuid(self.gameprofile.id)
+            && let Some(admission) = source.admit_transfer(&transition.new_world)
+        {
+            // Keep both worlds loaded even if the vehicle arrives before its rider's task starts.
             self.spawn_task(async move {
-                // Keep the exit loaded while the player waits for both regions.
+                let _admission = admission;
                 let _ticket = ticket;
                 player_arc
                     .teleport_world_from(transition, cause, vehicle_id, Some(source), revision)
@@ -5940,7 +5986,7 @@ impl Player {
             .players_in_credits
             .load()
             .iter()
-            .any(|player| player.gameprofile.id == self.gameprofile.id)
+            .any(|player| std::ptr::eq(player.as_ref(), self))
     }
 
     /// Vanilla `handleClientCommand(PERFORM_RESPAWN)` with `wonGame`: the credits are
@@ -6164,9 +6210,13 @@ impl Player {
         if pumpkin_scheduler::RegionContext::current()
             .is_some_and(|context| source.regions().contains_context(&context))
         {
+            let Some(admission) = source.admit_transfer(&transition.new_world) else {
+                return false;
+            };
             let player = self.clone();
             return self
                 .spawn_task(async move {
+                    let _admission = admission;
                     player
                         .change_world(
                             source,
@@ -6287,6 +6337,9 @@ impl Player {
         let Some(server) = new_world.server.upgrade() else {
             return false;
         };
+        let Some(_admission) = current_world.admit_transfer(&new_world) else {
+            return false;
+        };
         if self.get_entity().teleport_revision() != revision
             || !new_world.can_enter_chunk(self, position).await
         {
@@ -6361,7 +6414,7 @@ impl Player {
                 .client
                 .java()
                 .map(|client| client.world_transfers.token());
-            self.unload_watched_chunks(&current_world).await;
+            self.unload_for_transfer(&current_world);
 
             if !self.can_finish_world_change() || self.get_entity().is_removed() {
                 return false;
@@ -7089,7 +7142,10 @@ impl Player {
                 message.clone().to_pretty_console(),
             );
             event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
+            // Vetoing a shutdown kick would leave the server waiting for this connection.
+            let stopping =
+                matches!(reason, DisconnectReason::Shutdown) && server.stop_token.is_cancelled();
+            if event.cancelled && !stopping {
                 return;
             }
             if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
@@ -10240,9 +10296,11 @@ impl EntityBase for Player {
             Some(entity.pos.load())
         } else {
             let player_arc = source.get_player_by_uuid(self.gameprofile.id)?;
+            let admission = source.admit_transfer(&world)?;
             let revision = self.get_entity().invalidate_pending_teleports();
             // No task on a closed connection, so the player stays where it is.
             self.spawn_task(async move {
+                let _admission = admission;
                 player_arc
                     .teleport_world_from(
                         TeleportTransition::absolute(world, position, yaw, pitch),
@@ -11898,6 +11956,49 @@ mod tests {
         }
         drop(held);
         tokio::time::timeout(Duration::from_secs(5), pairing).await?;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_persistent_simulated_player_cannot_rejoin_during_disconnect()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::dimension::Dimension;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let join = || {
+            server.spawn_simulated_player_with_persistence(
+                &world,
+                "Persistence",
+                Vector3::new(0.5, 64.0, 0.5),
+                GameMode::Survival,
+                true,
+            )
+        };
+        let first = join().await?;
+        first.player().set_experience_level(7, false);
+        let reward = first.player().pending_kills.read().await;
+        let mut leaving = Box::pin(first.player().disconnect_simulated(&server, true));
+        assert!(futures::poll!(&mut leaving).is_pending());
+        assert!(!first.is_connected());
+        assert!(join().await.is_err());
+        drop(leaving);
+        drop(reward);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while server
+                .player_data_storage
+                .has_session(first.player().gameprofile.id)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        let second = join().await?;
+        assert_eq!(second.player().get_experience_level(), 7);
+        second.disconnect().await?;
         server.shutdown().await;
         Ok(())
     }

@@ -216,6 +216,7 @@ pub struct JavaClient {
     pub(crate) world_transfers: TaskTracker,
     /// A collection of tasks associated with this client. The tasks await completion when removing the client.
     tasks: TaskTracker,
+    task_scope: pumpkin_scheduler::WaitScope,
     rt_handle: tokio::runtime::Handle,
     /// An notifier that is triggered when this client is closed.
     close_token: CancellationToken,
@@ -300,6 +301,7 @@ impl JavaClient {
             join_event: AtomicCell::new(JoinEventState::Pending),
             world_transfers: TaskTracker::new(),
             tasks: TaskTracker::new(),
+            task_scope: pumpkin_scheduler::WaitScope::default(),
             rt_handle: tokio::runtime::Handle::current(),
             outgoing_packet_queue_send: send,
             outgoing_packet_queue_recv: Some(recv),
@@ -516,7 +518,11 @@ impl JavaClient {
         }
     }
 
+    /// Waits for the connection's tasks unless the caller is one of them.
     pub async fn await_tasks(&self) {
+        if self.task_scope.is_current() {
+            return;
+        }
         self.tasks.close();
         self.tasks.wait().await;
     }
@@ -534,7 +540,10 @@ impl JavaClient {
         if self.close_token.is_cancelled() {
             None
         } else {
-            Some(self.tasks.spawn_on(task, &self.rt_handle))
+            Some(
+                self.tasks
+                    .spawn_on(self.task_scope.track(task), &self.rt_handle),
+            )
         }
     }
 
@@ -1795,7 +1804,10 @@ mod tests {
         EntityBase,
         ai::test_support::{java_sound_recipient, server, wait_for_java_packets},
     };
-    use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
+    use crate::plugin::{
+        BoxFuture, EventRwHandler, api::events::EventPriority,
+        player::player_respawn::PlayerRespawnEvent,
+    };
     use pumpkin_data::{dimension::Dimension, packet::clientbound::play::KEEP_ALIVE};
     use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
     use pumpkin_world::chunk::ChunkData;
@@ -1951,6 +1963,275 @@ mod tests {
             handler.resume.notify_one();
             ready?;
         }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct HoldRespawn {
+        entered: Notify,
+        resume: Notify,
+    }
+
+    impl EventRwHandler<PlayerRespawnEvent> for HoldRespawn {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut PlayerRespawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.entered.notify_one();
+                self.resume.notified().await;
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn changing_view_distance_during_respawn_keeps_terrain_after_the_dimension_change()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::{read_java_packets_through_marker, regional_server};
+        use pumpkin_protocol::java::client::play::{CCenterChunk, CRespawn};
+        use pumpkin_util::math::position::BlockPos;
+
+        let folder = tempfile::tempdir()?;
+        let server = regional_server(&folder).await?;
+        let source = server.create_world("nether".into(), Dimension::THE_NETHER);
+        let destination = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, peer) = java_sound_recipient(&server, &source, "RespawnView")?;
+        let client = player.client.java().ok_or("Expected Java client")?;
+        let center = Vector2::new(0, 0);
+        let neighbor = Vector2::new(1, 0);
+        for pos in [center, neighbor] {
+            destination
+                .level
+                .insert_loaded_chunk(pos, ChunkData::empty_sync(pos.x, pos.y));
+        }
+        assert!(player.set_respawn_point(
+            Dimension::OVERWORLD,
+            BlockPos::new(8, 64, 8),
+            0.0,
+            0.0,
+            true,
+        ));
+        player.living_entity.health.store(0.0);
+        let hold = Arc::new(HoldRespawn::default());
+        server
+            .plugin_manager
+            .register_blocking(hold.clone(), EventPriority::Normal, None);
+        let respawn = tokio::spawn({
+            let player = player.clone();
+            async move { source.respawn_player(&player, false).await }
+        });
+
+        let deadline = Duration::from_secs(5);
+        timeout(deadline, hold.entered.notified()).await?;
+        assert!(Arc::ptr_eq(&player.world(), &destination));
+        let settings = SClientInformationPlay {
+            locale: "en_us",
+            view_distance: 2,
+            chat_mode: VarInt(0),
+            chat_colors: true,
+            skin_parts: 0x7f,
+            main_hand: VarInt(1),
+            text_filtering: false,
+            server_listing: false,
+        };
+        let mut payload = Vec::new();
+        settings.write_packet_data(&mut payload, &CURRENT_MC_VERSION)?;
+        player.inbound_packets.push(RawPacket {
+            id: SClientInformationPlay::to_id(CURRENT_MC_VERSION),
+            payload: payload.into(),
+        });
+        timeout(deadline, server.tick_players_and_network()).await??;
+        assert_eq!(player.config.load().view_distance.get(), 2);
+        assert!(client.try_send_packet(&CKeepAlive::new(71)));
+        let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
+        let before = read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 71).await?;
+        hold.resume.notify_one();
+        timeout(deadline, respawn).await??;
+        timeout(deadline, server.tick_players_and_network()).await??;
+        assert!(client.try_send_packet(&CKeepAlive::new(72)));
+        let mut after =
+            read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 72).await?;
+        assert!(
+            after
+                .iter()
+                .any(|p| p.id == CChunkBatchEnd::to_id(CURRENT_MC_VERSION))
+        );
+        client.handle_chunk_batch(
+            &player,
+            &SChunkBatch {
+                chunks_per_tick: 9.0,
+            },
+        );
+        timeout(deadline, server.tick_players_and_network()).await??;
+        assert!(client.try_send_packet(&CKeepAlive::new(73)));
+        after.extend(read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 73).await?);
+
+        let terrain = |packet: &RawPacket| {
+            packet.id == CCenterChunk::to_id(CURRENT_MC_VERSION)
+                || packet.id == CChunkData::to_id(CURRENT_MC_VERSION)
+        };
+        assert!(!before.iter().any(terrain));
+        let index = after
+            .iter()
+            .position(|p| p.id == CRespawn::to_id(CURRENT_MC_VERSION))
+            .ok_or("missing respawn")?;
+        assert!(!after[..index].iter().any(terrain));
+        let mut chunks = Vec::new();
+        for packet in &after[index + 1..] {
+            if packet.id == CChunkData::to_id(CURRENT_MC_VERSION) {
+                let mut data = packet.payload.as_ref();
+                chunks.push(Vector2::new(data.get_i32_be()?, data.get_i32_be()?));
+            }
+        }
+        assert_eq!(chunks.first(), Some(&center));
+        assert!(chunks.contains(&neighbor));
+        assert_eq!(player.watched_section.load().view_distance.get(), 2);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn leaving_and_returning_during_respawn_keeps_the_latest_view()
+    -> Result<(), Box<dyn std::error::Error>> {
+        transfer_during_respawn(true).await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_transfer_during_same_world_respawn_keeps_the_new_destination()
+    -> Result<(), Box<dyn std::error::Error>> {
+        transfer_during_respawn(false).await
+    }
+
+    async fn transfer_during_respawn(
+        return_to_spawn: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::read_java_packets_through_marker;
+        use pumpkin_protocol::java::client::play::CRespawn;
+        use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let source = server.create_world("nether".into(), Dimension::THE_NETHER);
+        let destination = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let origin = if return_to_spawn {
+            source.clone()
+        } else {
+            destination.clone()
+        };
+        let (player, peer) = java_sound_recipient(&server, &origin, "NewerView")?;
+        let client = player.client.java().ok_or("Expected Java client")?;
+        for (world, x) in [(&destination, 0), (&source, 1), (&destination, 2)] {
+            world
+                .level
+                .insert_loaded_chunk(Vector2::new(x, 0), ChunkData::empty_sync(x, 0));
+        }
+        assert!(player.set_respawn_point(
+            Dimension::OVERWORLD,
+            BlockPos::new(8, 64, 8),
+            0.0,
+            0.0,
+            true,
+        ));
+        player.living_entity.health.store(0.0);
+        player.living_entity.dead.store(true, Ordering::Relaxed);
+        let hold = Arc::new(HoldRespawn::default());
+        server
+            .plugin_manager
+            .register_blocking(hold.clone(), EventPriority::Normal, None);
+        let respawn = tokio::spawn({
+            let player = player.clone();
+            async move { origin.respawn_player(&player, false).await }
+        });
+        let deadline = Duration::from_secs(5);
+        timeout(deadline, hold.entered.notified()).await?;
+        let crossings = [(&source, 24.0), (&destination, 40.0)];
+        let count = if return_to_spawn { 2 } else { 1 };
+        for &(world, x) in &crossings[..count] {
+            let pos = Vector3::new(x, 64.0, 8.0);
+            timeout(
+                deadline,
+                player.teleport_world(world.clone(), pos, None, None),
+            )
+            .await?;
+            assert!(Arc::ptr_eq(&player.world(), world));
+        }
+        hold.resume.notify_one();
+        timeout(deadline, respawn).await??;
+
+        assert!(!player.living_entity.dead.load(Ordering::Relaxed));
+        let expected = Vector2::new(count as i32, 0);
+        assert!(Arc::ptr_eq(&player.world(), crossings[count - 1].0));
+        assert_eq!(player.get_entity().chunk_pos.load(), expected);
+        assert_eq!(player.watched_section.load().center, expected);
+        assert!(client.try_send_packet(&CKeepAlive::new(73)));
+        let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
+        let packets =
+            read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 73).await?;
+        assert_eq!(
+            packets
+                .iter()
+                .filter(|p| p.id == CRespawn::to_id(CURRENT_MC_VERSION))
+                .count(),
+            count
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_second_respawn_skips_the_pending_request_and_cancellation_allows_a_retry()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_util::math::position::BlockPos;
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "OneRespawn")?;
+        world
+            .level
+            .insert_loaded_chunk(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        assert!(player.set_respawn_point(
+            Dimension::OVERWORLD,
+            BlockPos::new(8, 64, 8),
+            0.0,
+            0.0,
+            true
+        ));
+        player.living_entity.health.store(0.0);
+        let hold = Arc::new(HoldRespawn::default());
+        server
+            .plugin_manager
+            .register_blocking(hold.clone(), EventPriority::Normal, None);
+        let deadline = Duration::from_secs(3);
+        let mut first = Box::pin(world.respawn_player(&player, false));
+        tokio::select! {
+            () = &mut first => return Err("First respawn skipped its callback".into()),
+            result = timeout(deadline, hold.entered.notified()) => result?,
+        }
+        timeout(deadline, world.respawn_player(&player, false)).await?;
+        assert_eq!(player.living_entity.health.load(), 0.0);
+        drop(first);
+        hold.resume.notify_one();
+        timeout(deadline, world.respawn_player(&player, false)).await?;
+        assert!(player.living_entity.health.load() > 0.0);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dropping_a_respawn_request_before_dispatch_releases_the_player()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "DropRespawn")?;
+        let pending = world
+            .prepare_respawn(&player, false)
+            .ok_or("Missing respawn")?;
+        assert!(world.prepare_respawn(&player, false).is_none());
+        drop(pending);
+        assert!(world.prepare_respawn(&player, false).is_some());
         server.shutdown().await;
         Ok(())
     }

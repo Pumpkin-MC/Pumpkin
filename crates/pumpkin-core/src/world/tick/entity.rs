@@ -37,7 +37,10 @@
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use arc_swap::ArcSwapOption;
@@ -51,7 +54,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{EntityTickScope, EntityTicks, Server, World, entity_islands};
 use crate::{
     entity::{DelayedLeash, EntityBase, r#type::self_and_passengers},
-    world::region::RegionAccessError,
+    world::{entities::EntitySnapshot, region::RegionAccessError},
 };
 
 /// Selects the action to perform for each turn in an [`EntityGroup`].
@@ -118,9 +121,11 @@ pub(super) struct BlockEntityChunks {
 /// Chunk loads can change independently of the entities and their regions.
 pub(in crate::world) struct EntityRegions {
     pub(super) revision: u64,
-    entities: Weak<Vec<Arc<dyn EntityBase>>>,
+    entities: Weak<EntitySnapshot>,
     active: Vec<usize>,
-    pub(super) chunk_routes: RegionChunkRoutes,
+    // This index stays valid only while the active list is unchanged.
+    check_first: AtomicUsize,
+    pub(super) chunk_routes: Arc<RegionChunkRoutes>,
     chunks: ArcSwapOption<BlockEntityChunks>,
     pub(super) groups: Vec<RegionTurns>,
     pub(super) by_route: FxHashMap<RegionRoute, usize>,
@@ -164,6 +169,31 @@ impl EntityRegions {
         chunks
     }
 
+    pub(super) fn check_first_on_retry(&self, index: usize) {
+        self.check_first.store(index, Ordering::Relaxed);
+    }
+
+    /// Recheck the entity that blocked local ticks before scanning every region again.
+    /// Passengers, commands and fuses can change independently of the region map.
+    pub(super) fn for_local_turns(
+        world: &World,
+        plan: &EntityTicks,
+        server: &Server,
+    ) -> Option<Arc<Self>> {
+        let regions = Self::get(world, plan)?;
+        let index = regions.check_first.load(Ordering::Relaxed);
+        if index != usize::MAX {
+            let entity = plan.entity(index);
+            if world.can_tick_entity(plan, entity)
+                && world.entity_tick_regions(plan, entity, server).is_none()
+            {
+                return None;
+            }
+            regions.check_first.store(usize::MAX, Ordering::Relaxed);
+        }
+        Some(regions)
+    }
+
     /// Finds or builds the grouping for `plan`.
     ///
     /// Returns `None` if a required region is unavailable or the map changes
@@ -201,7 +231,7 @@ impl EntityRegions {
                 })
             })
             .collect::<Option<_>>()?;
-        let chunk_routes = directory.chunk_routes();
+        let chunk_routes = directory.tick_route_snapshot();
         if directory.revision() != revision {
             return None;
         }
@@ -211,6 +241,7 @@ impl EntityRegions {
             revision,
             entities: Arc::downgrade(&plan.entities),
             active: active.collect(),
+            check_first: AtomicUsize::new(usize::MAX),
             by_route: groups
                 .iter()
                 .enumerate()
@@ -293,6 +324,13 @@ impl EntityTicks {
                 }
                 // An earlier turn can change a target, passenger or velocity.
                 // Leave the rest of this island for the regions it now needs.
+                let remaining = || {
+                    turns[offset..]
+                        .iter()
+                        .copied()
+                        .map(index_of)
+                        .collect::<Vec<_>>()
+                };
                 let planned = first_turn_local
                     && offset == 0
                     && directory.revision() == revision
@@ -305,13 +343,7 @@ impl EntityTicks {
                             routes.iter().any(|&route| !context.contains_route(route))
                         })
                 {
-                    return Ok::<_, SchedulerError>(
-                        turns[offset..]
-                            .iter()
-                            .copied()
-                            .map(index_of)
-                            .collect::<Vec<_>>(),
-                    );
+                    return Ok::<_, SchedulerError>(remaining());
                 }
                 #[cfg(debug_assertions)]
                 if let Some(islands) = &islands {
@@ -322,7 +354,9 @@ impl EntityTicks {
                 } else {
                     super::super::EntityTurn::Region(context)
                 };
-                world.tick_entity_turn(self, index, server, Some(turn))?;
+                if !world.tick_entity_turn(self, index, server, Some(turn))? {
+                    return Ok(remaining());
+                }
             }
             Ok(Vec::new())
         };
@@ -367,7 +401,7 @@ impl EntityGroup {
         world: &Arc<World>,
         pending: Vec<usize>,
     ) -> Result<Vec<usize>, SchedulerError> {
-        let Some(regions) = EntityRegions::get(world, &self.plan) else {
+        let Some(regions) = EntityRegions::for_local_turns(world, &self.plan, &self.server) else {
             return Ok(pending);
         };
         let batches = &regions.groups;
@@ -482,23 +516,20 @@ impl EntityGroup {
             {
                 return Ok(std::iter::once(index).chain(indices).collect());
             }
-            match self.phase {
+            let turn = super::super::EntityTurn::Region(context);
+            let started = match self.phase {
                 EntityPhase::Tick => {
-                    world.tick_entity_turn(
-                        &self.plan,
-                        index,
-                        &self.server,
-                        Some(super::super::EntityTurn::Region(context)),
-                    )?;
+                    world.tick_entity_turn(&self.plan, index, &self.server, Some(turn))?
                 }
-                EntityPhase::Discard => {
-                    let route =
-                        world.published_member_route(entity.get_entity().region_member())?;
-                    context.with_region(route, || {
+                EntityPhase::Discard => turn
+                    .start(world, entity.get_entity().region_member(), || {
                         self.plan.set_order(index);
                         world.discard_peaceful_tick(entity.as_ref());
-                    })?;
-                }
+                    })?
+                    .is_some(),
+            };
+            if !started {
+                return Ok(std::iter::once(index).chain(indices).collect());
             }
         }
         Ok(Vec::new())
@@ -506,17 +537,45 @@ impl EntityGroup {
 }
 
 impl World {
+    // ASYNC: Split turns can use published routes while another region is busy.
+    // Reach includes both ends of a pending move.
+    pub(super) async fn publish_tick_members(
+        &self,
+        plan: &EntityTicks,
+        pending: &[usize],
+    ) -> Result<(), SchedulerError> {
+        if !self.regions().needs_maintenance() {
+            return Ok(());
+        }
+        if plan.active_chunks.deferred.is_none() {
+            return self.maintain_regions().await;
+        }
+        self.try_maintain_regions()?;
+        if pending.iter().any(|&index| {
+            let entity = plan.entity(index);
+            self.can_tick_entity(plan, entity)
+                && self
+                    .regions()
+                    .published_region_for_member(entity.get_entity().region_member())
+                    .is_none()
+        }) {
+            self.maintain_regions().await?;
+        }
+        Ok(())
+    }
+
     // ASYNC: Release the current group before waiting for a moved entity's new region.
     pub(super) async fn tick_entity_groups(
         self: &Arc<Self>,
         plan: Arc<EntityTicks>,
         server: Arc<Server>,
     ) -> Result<(), RegionAccessError> {
-        // Publish owners for every entity in the snapshot, including recent chunk activations.
-        self.maintain_regions().await?;
+        if plan.tickable.is_empty() {
+            return Ok(());
+        }
         let mut pending = (0..plan.tickable.len()).collect::<Vec<_>>();
-        if !pending.is_empty()
-            && !plan.ordered_callbacks
+        self.publish_tick_members(&plan, &pending).await?;
+        if !plan.ordered_callbacks
             && RegionContext::current().is_none()
             && (self.regions().has_multiple_regions()
                 || (plan.allow_islands && pending.len() >= MIN_ENTITIES_PER_REGION))
@@ -531,7 +590,7 @@ impl World {
                 .run_simulation(move |world| group.run_local(&world, pending))
                 .await??;
             if !pending.is_empty() {
-                self.maintain_regions().await?;
+                self.publish_tick_members(&plan, &pending).await?;
             }
         }
         self.run_entity_phase(&plan, &server, pending, EntityPhase::Tick)
@@ -562,6 +621,20 @@ impl World {
             while let Some(batch) = batches.next() {
                 let local = batch.regions.is_some();
                 let routes = batch.regions.unwrap_or_else(|| self.regions().routes());
+                if routes.is_empty() {
+                    // The last owner may have retired during planning, before any tick started.
+                    pending.extend(batch.indices);
+                    pending.extend(batches.flat_map(|batch| batch.indices));
+                    pending.retain(|&i| self.can_tick_entity(plan, plan.entity(i)));
+                    if !pending.is_empty() {
+                        self.publish_tick_members(plan, &pending).await?;
+                        if !self.regions().needs_maintenance() && self.regions().routes().is_empty()
+                        {
+                            return Err(SchedulerError::InactiveRegionContext.into());
+                        }
+                    }
+                    break;
+                }
                 let mut work = vec![(routes, batch.indices)];
                 if local && !plan.ordered_callbacks {
                     while let Some(batch) = batches.next_if(|batch| batch.regions.is_some()) {
@@ -585,7 +658,7 @@ impl World {
                     pending.extend(retry.into_iter().flatten());
                     pending.sort_unstable();
                     pending.extend(batches.flat_map(|batch| batch.indices));
-                    self.maintain_regions().await?;
+                    self.publish_tick_members(plan, &pending).await?;
                     break;
                 }
             }

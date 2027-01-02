@@ -122,19 +122,24 @@ impl Goal for PathfindToRaidGoal {
                         .is_some_and(|raider| !raider.has_active_raid() && raider.can_join_raid())
             });
 
-            if !recruits.is_empty()
-                && let Some(raid) = world
+            if !recruits.is_empty() {
+                let mut raids = world
                     .raids
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get_mut(raid_id)
-                && raid.is_active()
-            {
-                let wave = raid.get_groups_spawned();
-                for recruit in &recruits {
-                    raid.join_raid(wave, recruit.get_entity().entity_uuid, recruit);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(raid) = raids.get_mut(raid_id)
+                    && raid.is_active()
+                {
+                    let wave = raid.get_groups_spawned();
+                    for recruit in &recruits {
+                        raid.join_raid(wave, recruit.get_entity().entity_uuid, recruit);
+                    }
+                    let update = raid.prepare_bossbar_update(&world);
+                    drop(raids);
+                    if let Some(update) = update {
+                        update.apply(&world);
+                    }
                 }
-                raid.update_bossbar(&world);
             }
         }
 

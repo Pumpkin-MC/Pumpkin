@@ -17,6 +17,7 @@
 //! compression must still be able to run while those workers are busy.
 
 use std::{
+    cell::Cell,
     collections::VecDeque,
     num::NonZeroUsize,
     sync::{Arc, Mutex, MutexGuard, OnceLock},
@@ -40,6 +41,17 @@ pub enum CpuWorkClass {
 }
 
 impl CpuWorkClass {
+    // A fixed wait order prevents deadlocks between pools.
+    fn check_wait(self, target: Self) -> Result<(), SchedulerError> {
+        match (self, target) {
+            (Self::Compute, Self::Simulation | Self::Generation)
+            | (Self::Simulation, Self::Generation) => Ok(()),
+            _ => Err(SchedulerError::Backend(format!(
+                "a {self:?} worker cannot wait on the {target:?} queue"
+            ))),
+        }
+    }
+
     const fn index(self) -> usize {
         match self {
             Self::Simulation => 0,
@@ -206,7 +218,17 @@ pub struct CpuExecutor {
     class: CpuWorkClass,
 }
 
+thread_local! {
+    static CPU_WORKER: Cell<Option<CpuWorkClass>> = const { Cell::new(None) };
+}
+
 impl CpuExecutor {
+    /// Returns the scheduler pool for this thread, if any.
+    #[must_use]
+    pub fn current_worker() -> Option<CpuWorkClass> {
+        CPU_WORKER.get()
+    }
+
     pub fn shared(class: CpuWorkClass) -> Result<Self, SchedulerError> {
         let pools = CPU_WORKERS
             .get_or_init(|| {
@@ -238,18 +260,21 @@ impl CpuExecutor {
                 .unwrap_or("unknown panic");
             tracing::error!("CPU job panicked: {message}");
         };
+        let pool = |class| {
+            rayon::ThreadPoolBuilder::new().start_handler(move |_| CPU_WORKER.set(Some(class)))
+        };
         Ok(Arc::new(WorkerPools {
-            simulation: rayon::ThreadPoolBuilder::new()
+            simulation: pool(CpuWorkClass::Simulation)
                 .num_threads(simulation_threads)
                 .thread_name(|index| format!("Simulation-{index}"))
                 .panic_handler(log_worker_panic)
                 .build()?,
-            compute: rayon::ThreadPoolBuilder::new()
+            compute: pool(CpuWorkClass::Compute)
                 .num_threads(background_threads)
                 .thread_name(|index| format!("Compute-{index}"))
                 .panic_handler(log_worker_panic)
                 .build()?,
-            generation: rayon::ThreadPoolBuilder::new()
+            generation: pool(CpuWorkClass::Generation)
                 .num_threads(background_threads - 1)
                 .thread_name(|index| format!("Generation-{index}"))
                 .panic_handler(log_worker_panic)
@@ -294,7 +319,9 @@ impl CpuExecutor {
     /// Queues a job and waits for its result without blocking the calling worker.
     ///
     /// Once the job is queued, dropping the future discards the result. The
-    /// worker still runs the job to completion.
+    /// worker still runs the job to completion. Compute workers can wait on
+    /// simulation or generation. Simulation workers can wait only on generation.
+    /// Use nested Rayon work for parallelism within the same pool.
     pub async fn run<T: Send + 'static>(
         &self,
         job: impl FnOnce() -> T + Send + 'static,
@@ -321,6 +348,9 @@ impl CpuExecutor {
         job: impl FnOnce() -> T + Send + 'static,
         single_threaded: bool,
     ) -> Result<T, SchedulerError> {
+        if let Some(caller) = RegionContext::waiting_worker() {
+            caller.check_wait(self.class)?;
+        }
         let (send, receive) = oneshot::channel();
         self.enqueue(
             move || {
@@ -368,6 +398,9 @@ impl CpuExecutor {
         }
         // Reserve capacity before queueing, but let the worker take the caller's permit.
         let slot = pools.reserve_install();
+        if let Some(caller) = RegionContext::waiting_worker() {
+            caller.check_wait(self.class)?;
+        }
         RegionContext::suspend_execution(|| {
             pools.simulation.install(move || {
                 // The caller can still be running stolen work when this job finishes.
@@ -388,6 +421,161 @@ impl CpuExecutor {
 mod tests {
     use super::*;
     use std::{sync::mpsc, time::Duration};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn blocking_callback_cannot_wait_for_a_region_queued_on_its_only_worker() {
+        use crate::{RegionDomainId, RegionOwner, RegionRoute, RegionScheduler, SchedulerConfig};
+        use std::pin::pin;
+        use tokio::time::timeout;
+
+        let simulation = CpuExecutor {
+            pools: CpuExecutor::build(1).unwrap(),
+            class: CpuWorkClass::Simulation,
+        };
+        let route = |id| RegionRoute {
+            id: RegionDomainId::new(id),
+            generation: 1,
+        };
+        let source = RegionOwner::new(route(1), ());
+        let target = RegionScheduler::new(
+            route(2),
+            (),
+            SchedulerConfig::new(
+                NonZeroUsize::MIN,
+                NonZeroUsize::MIN,
+                Duration::from_millis(10),
+            ),
+            NonZeroUsize::new(4096).unwrap(),
+        );
+        let callback = target.clone();
+        let runtime = tokio::runtime::Handle::current();
+        let (resume, queued) = mpsc::channel();
+        let mut first = pin!(source.run_on(source.route(), &simulation, move |context| {
+            queued.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(RegionContext::suspend_execution(|| {
+                runtime
+                    .block_on(runtime.spawn(async move {
+                        let request = callback.run_sync(0, |_| ());
+                        let dispatch = RegionContext::scope_optional(Some(context), request);
+                        timeout(Duration::from_secs(2), dispatch).await
+                    }))
+                    .unwrap()
+            }))
+        }));
+        assert!(futures::poll!(&mut first).is_pending());
+        let mut second = pin!(
+            target
+                .owner()
+                .run_on(target.route(), &simulation, |_| Ok(()))
+        );
+        assert!(futures::poll!(&mut second).is_pending());
+        resume.send(()).unwrap();
+
+        let (result, queued) =
+            timeout(Duration::from_secs(5), futures::future::join(first, second))
+                .await
+                .unwrap();
+        queued.unwrap();
+        assert!(
+            matches!(result.unwrap().unwrap(), Err(SchedulerError::RegionBusy { region }) if region == target.route().id)
+        );
+        assert_eq!(target.run_sync(0, |_| 42).await.unwrap(), 42);
+    }
+
+    #[tokio::test]
+    async fn reentry_uses_the_worker_blocked_on_the_innermost_callback() {
+        use crate::{RegionDomainId, RegionOwner, RegionRoute};
+        use futures::FutureExt;
+
+        let simulation = CpuExecutor {
+            pools: CpuExecutor::build(1).unwrap(),
+            class: CpuWorkClass::Simulation,
+        };
+        let compute = CpuExecutor {
+            pools: simulation.pools.clone(),
+            class: CpuWorkClass::Compute,
+        };
+        let owner = |id| {
+            RegionOwner::new(
+                RegionRoute {
+                    id: RegionDomainId::new(id),
+                    generation: 1,
+                },
+                (),
+            )
+        };
+        let first = owner(1);
+        let second = owner(2);
+        let original = first.clone();
+        let runtime = tokio::runtime::Handle::current();
+        let rejected = first
+            .run_on(first.route(), &compute, move |_| {
+                let nested = simulation.clone();
+                let handle = runtime.clone();
+                RegionContext::suspend_execution(|| {
+                    runtime.block_on(second.run_on(second.route(), &simulation, move |caller| {
+                        // Another simulation job would need the worker waiting for this callback.
+                        RegionContext::suspend_execution(|| {
+                            handle
+                                .block_on(handle.spawn(async move {
+                                    caller
+                                        .scope(original.run(original.route(), |_| async move {
+                                            Ok(matches!(
+                                                nested.run(|| 42).now_or_never(),
+                                                Some(Err(SchedulerError::Backend(_)))
+                                            ))
+                                        }))
+                                        .await
+                                }))
+                                .unwrap()
+                        })
+                    }))
+                })
+            })
+            .await
+            .unwrap();
+        assert!(rejected);
+    }
+
+    #[tokio::test]
+    async fn a_worker_cannot_wait_for_another_job_in_its_own_queue() {
+        use futures::FutureExt;
+        let simulation = CpuExecutor {
+            pools: CpuExecutor::build(1).unwrap(),
+            class: CpuWorkClass::Simulation,
+        };
+        let nested = simulation.clone();
+        let result = simulation
+            .run(move || nested.run(|| 42).now_or_never())
+            .await
+            .unwrap();
+        assert!(matches!(result, Some(Err(SchedulerError::Backend(_)))));
+        assert_eq!(simulation.run(|| 42).await.unwrap(), 42);
+    }
+
+    #[tokio::test]
+    async fn cpu_queues_only_wait_in_the_direction_of_generation() {
+        use futures::FutureExt;
+        let pools = CpuExecutor::build(1).unwrap();
+        let executor = |class| CpuExecutor {
+            pools: pools.clone(),
+            class,
+        };
+        let simulation = executor(CpuWorkClass::Simulation);
+        let compute = executor(CpuWorkClass::Compute);
+        let generation = executor(CpuWorkClass::Generation);
+        let runtime = tokio::runtime::Handle::current();
+        let (blocked, generated) = simulation
+            .run(move || {
+                let blocked = compute.run(|| 42).now_or_never();
+                let generated = runtime.block_on(generation.run(|| 42));
+                (blocked, generated)
+            })
+            .await
+            .unwrap();
+        assert!(matches!(blocked, Some(Err(SchedulerError::Backend(_)))));
+        assert_eq!(generated.unwrap(), 42);
+    }
 
     #[test]
     fn installed_simulation_can_reenter_the_calling_region() {
@@ -442,7 +630,13 @@ mod tests {
                             owner.stop();
                             let joined =
                                 RegionContext::with_optional(None, || owner.join().now_or_never());
-                            assert!(joined.is_none());
+                            assert!(matches!(
+                                joined,
+                                Some(Err(SchedulerError::RegionBusy { .. }))
+                            ));
+                            std::thread::scope(|scope| {
+                                scope.spawn(|| assert!(owner.join().now_or_never().is_none()));
+                            });
                         })
                         .unwrap();
                     assert!(matches!(

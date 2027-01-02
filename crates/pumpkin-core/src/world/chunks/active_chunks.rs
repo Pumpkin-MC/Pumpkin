@@ -25,6 +25,7 @@ use uuid::Uuid;
 pub(in crate::world) struct TickingChunks {
     pub area: Arc<ActiveChunks>,
     pub deferred: Option<Arc<DeferredRegions>>,
+    pub entities: Option<Arc<crate::world::tick::EntitySelection>>,
 }
 
 impl TickingChunks {
@@ -58,7 +59,7 @@ impl FromIterator<ChunkPos> for TickingChunks {
     fn from_iter<T: IntoIterator<Item = ChunkPos>>(iter: T) -> Self {
         Self {
             area: Arc::new(iter.into_iter().collect()),
-            deferred: None,
+            ..Self::default()
         }
     }
 }

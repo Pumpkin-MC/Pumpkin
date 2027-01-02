@@ -1,4 +1,4 @@
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use futures::{FutureExt, future::join_all};
 use loader::{HashedPluginData, LoaderError, PluginLoader, native::NativePluginLoader};
 use pumpkin_config::PluginsConfig;
@@ -46,6 +46,7 @@ use crate::{
 tokio::task_local! {
     /// The plugin whose `on_load` runs on this task
     static INITIALIZING_PLUGIN: PluginKey;
+    static TICKING_LOADER: std::sync::Weak<RegisteredLoader>;
     /// Manager id and token of each plugin whose `on_unload` runs on this task
     static UNLOADING_PLUGINS: Vec<(u64, u64)>;
 }
@@ -65,7 +66,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 30;
+pub const PLUGIN_API_VERSION: u32 = 42;
 
 const PLUGIN_DIR: &str = "./plugins";
 // Older decisions were keyed by a declared name or a separate read of the path.
@@ -440,6 +441,51 @@ struct RegisteredLoader {
     loader: Arc<dyn PluginLoader>,
 }
 
+type LoaderSlot = Arc<ArcSwapOption<RegisteredLoader>>;
+
+// Shared slots let an unload skip callbacks that a tick has yet to start.
+#[derive(Clone)]
+struct LoaderRegistry {
+    slots: Arc<[LoaderSlot]>,
+}
+
+impl LoaderRegistry {
+    fn iter(&self) -> impl Iterator<Item = Arc<RegisteredLoader>> {
+        self.slots.iter().filter_map(|slot| slot.load_full())
+    }
+
+    fn push(&mut self, registration: RegisteredLoader) {
+        let slot = Arc::new(ArcSwapOption::from_pointee(registration));
+        self.slots = self
+            .slots
+            .iter()
+            .cloned()
+            .chain(std::iter::once(slot))
+            .collect();
+    }
+
+    fn take_owned(&mut self, owner: &str) -> Vec<Arc<RegisteredLoader>> {
+        let mut removed = Vec::new();
+        for slot in self.slots.iter() {
+            if let Some(entry) = slot.load_full()
+                && entry.owner.as_deref() == Some(owner)
+            {
+                slot.store(None);
+                removed.push(entry);
+            }
+        }
+        if !removed.is_empty() {
+            self.slots = self
+                .slots
+                .iter()
+                .filter(|slot| slot.load().is_some())
+                .cloned()
+                .collect();
+        }
+        removed
+    }
+}
+
 /// What adding a loader did with the plugin files waiting for one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoaderRetry {
@@ -560,9 +606,10 @@ pub struct PluginId {
 /// Core plugin management system
 #[repr(C)]
 pub struct PluginManager {
+    callbacks: pumpkin_scheduler::WaitScope,
     plugins: SyncRwLock<Vec<LoadedPlugin>>,
     next_plugin_token: AtomicU64,
-    loaders: RwLock<Vec<RegisteredLoader>>,
+    loaders: RwLock<LoaderRegistry>,
     pub handlers: Arc<ArcSwap<HandlerMap>>,
     pub java_versions: Arc<JavaVersions>,
     pub bedrock_versions: Arc<BedrockVersions>,
@@ -647,15 +694,18 @@ impl PluginManager {
             .chain(std::iter::once(
                 Arc::new(NativePluginLoader) as Arc<dyn PluginLoader>
             ))
-            .map(|loader| RegisteredLoader {
-                owner: None,
-                loader,
+            .map(|loader| {
+                Arc::new(ArcSwapOption::from_pointee(RegisteredLoader {
+                    owner: None,
+                    loader,
+                }))
             })
             .collect();
         Self {
+            callbacks: pumpkin_scheduler::WaitScope::default(),
             plugins: SyncRwLock::new(Vec::new()),
             next_plugin_token: AtomicU64::new(0),
-            loaders: RwLock::new(loaders),
+            loaders: RwLock::new(LoaderRegistry { slots: loaders }),
             handlers: Arc::new(ArcSwap::from_pointee(HashMap::new())),
             java_versions: Arc::new(JavaVersions::new()),
             bedrock_versions: Arc::new(BedrockVersions::new()),
@@ -766,11 +816,17 @@ impl PluginManager {
 
     /// Lets every loader run its per-tick work.
     pub fn tick_loaders(&self, server: &Arc<Server>) {
-        if let Ok(loaders) = self.loaders.try_read() {
+        // Release the registry lock before a callback can unload a loader.
+        let Ok(loaders) = self.loaders.try_read().map(|list| list.clone()) else {
+            return;
+        };
+        self.callbacks.callback_sync(|| {
             for registered in loaders.iter() {
-                registered.loader.on_tick(server);
+                TICKING_LOADER.sync_scope(Arc::downgrade(&registered), || {
+                    registered.loader.on_tick(server);
+                });
             }
-        }
+        });
     }
 
     /// Get a clone of the loaders for context use
@@ -1032,9 +1088,11 @@ impl PluginManager {
         // loaders lock: the owner's record keeps its name until its loader is off
         let owner = {
             let loaders = self.loaders.read().await;
-            match loaders
+            let registration = loaders
                 .iter()
-                .find(|registered| Arc::ptr_eq(&registered.loader, &loader))
+                .find(|registered| Arc::ptr_eq(&registered.loader, &loader));
+            match registration
+                .as_ref()
                 .map(|registered| registered.owner.as_deref())
             {
                 None => None,
@@ -2498,6 +2556,10 @@ impl PluginManager {
         slot.write().await.take().expect("dispatch owns the event")
     }
 
+    pub(crate) fn dispatching_callback(&self) -> bool {
+        self.callbacks.is_current()
+    }
+
     /// Returns the event after blocking handlers and notifications have finished.
     pub async fn fire<E: Payload + 'static>(&self, server: &Arc<Server>, event: E) -> E {
         let snapshot = self.handlers.load();
@@ -2507,7 +2569,9 @@ impl PluginManager {
         else {
             return event;
         };
-        Self::dispatch_event(server, event, handlers).await
+        self.callbacks
+            .callback(Self::dispatch_event(server, event, handlers))
+            .await
     }
 
     /// Runs handlers synchronously, returning immediately when none are registered.
@@ -2525,10 +2589,13 @@ impl PluginManager {
         };
 
         let mut result = None;
+        let dispatch = self
+            .callbacks
+            .callback(Self::dispatch_event(server, event, handlers));
         Self::block_on_dispatch(
             server,
             pin!(async {
-                result = Some(Self::dispatch_event(server, event, handlers).await);
+                result = Some(dispatch.await);
             }),
         );
         result.expect("blocking dispatch returned the event")

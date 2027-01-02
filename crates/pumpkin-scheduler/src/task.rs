@@ -123,9 +123,9 @@ type TaskReceiver<T> = oneshot::Receiver<Result<T, SchedulerError>>;
 /// the wait or the handle leaves the task running. Use `handle.into_future()`
 /// with combinators that require a [`Future`].
 ///
-/// Waiting on an owned region task can return [`SchedulerError::RegionDependencyCycle`]
-/// if the caller holds a region the task needs. Work that has already started
-/// may still finish.
+/// A CPU worker awaiting a pending region task gets [`SchedulerError::RegionBusy`].
+/// A wait that would create a cycle returns [`SchedulerError::RegionDependencyCycle`].
+/// Either error cancels the task unless it has already started.
 #[must_use = "await the handle to observe task completion or failure"]
 pub struct TaskHandle<T = ()> {
     pub(crate) context: TaskContext,

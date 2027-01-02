@@ -15,70 +15,6 @@ use std::sync::{Arc, Weak};
 use tracing::{error, warn};
 
 impl World {
-    pub async fn shutdown(&self) -> Result<(), String> {
-        // The tick holding this lock may be waiting for the calling handler.
-        pumpkin_world::region::RegionDirectory::check_can_drain().map_err(|err| err.to_string())?;
-        let drain = self
-            .regional_ticks
-            .lock()
-            .await
-            .close()
-            .await
-            .map_err(|error| format!("Regional tick failed during shutdown: {error}"));
-        let save = self.save_for_shutdown().await;
-        let close = self.close_storage().await;
-        [drain, close, save]
-            .into_iter()
-            .filter_map(Result::err)
-            .reduce(|first, next| format!("{first}. {next}"))
-            .map_or(Ok(()), Err)
-    }
-
-    pub(crate) async fn save_for_unload(&self) -> Result<(), String> {
-        // Hold off the next tick while saving. A failed or cancelled unload
-        // leaves the world on the server, so it must still be able to tick.
-        let mut ticks = self
-            .regional_ticks
-            .try_lock()
-            .map_err(|_| "Cannot unload a world during its tick")?;
-        if ticks.closed {
-            return Err("World is already unloading".to_owned());
-        }
-        ticks.reap(true).await.map_err(|err| err.to_string())?;
-        self.save_for_shutdown().await?;
-        ticks.closed = true;
-        Ok(())
-    }
-
-    pub(in crate::world) async fn save_for_shutdown(&self) -> Result<(), String> {
-        self.save_forced_chunks().await;
-        // A disabled fight has no state to flush. Preserve its unreadable file on unload.
-        self.write_dimension_data(true).await
-    }
-
-    pub(crate) async fn close_storage(&self) -> Result<(), String> {
-        let chunks: Vec<Vector2<i32>> = self
-            .block_entities
-            .iter()
-            .map(|chunk_block_entities| *chunk_block_entities.key())
-            .collect();
-        for chunk_pos in chunks {
-            self.save_block_entities(chunk_pos);
-        }
-
-        // Save block POIs to disk.
-        let save_result = self
-            .portal_poi
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .save_all();
-        if let Err(e) = save_result {
-            error!("Failed to save POI: {e}");
-        }
-
-        self.level.close_storage().await
-    }
-
     pub fn attach_level_hooks(self: &Arc<Self>) {
         let hook = Arc::downgrade(self) as Weak<dyn ChunkSaveHook>;
         self.level.chunk_save_hook.store(Arc::new(Some(hook)));
@@ -89,24 +25,6 @@ impl World {
             crate::plugin::api::events::world::world_load::WorldUnloadEvent::new(self.clone());
         if let Some(server) = self.server.upgrade() {
             server.plugin_manager.fire(&server, event).await;
-        }
-    }
-
-    async fn save_forced_chunks(&self) {
-        let forced_chunks = self
-            .forced_chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let folder = self.level.level_folder.dim_folder.clone();
-        match tokio::task::spawn_blocking(move || {
-            pumpkin_world::world_info::data_files::write_forced_chunks(&folder, forced_chunks)
-        })
-        .await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => warn!("Failed to save forced chunks: {error}"),
-            Err(error) => warn!("Failed to save forced chunks: {error}"),
         }
     }
 
@@ -133,13 +51,11 @@ impl World {
                     .collect()
             }
         };
-        // A plugin can request a save from inside activation, so waiting for
-        // the activating chunk here could wait on the caller itself.
+        // Waiting for activation would deadlock if the activating plugin called save.
         for attempt in 0..2 {
             let live = live_chunks();
             let entities = self.entities.load_full();
-            // A previously dormant chunk may have finished registration
-            // between the two reads, even if none of its entities survived.
+            // A chunk can finish activation between reads even if no entities survive.
             if live_chunks().keys().any(|pos| !live.contains_key(pos)) {
                 continue;
             }
@@ -180,8 +96,8 @@ impl World {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
-        // A crystal removal can invalidate the first snapshot. Retry once for the
-        // aborted ritual, but never wait on a plugin that is itself calling save-all.
+        // Removing a crystal can abort the ritual mid-save. Retry once without waiting on
+        // a plugin that may itself be running save-all.
         for _ in 0..2 {
             let (revision, data, arena) = {
                 let fight = lock();
@@ -227,8 +143,17 @@ impl World {
         Ok(())
     }
 
-    async fn write_dimension_data(&self, save_all_entities: bool) -> Result<(), String> {
-        let _save_guard = self.dimension_data_save_lock.lock().await;
+    pub(in crate::world) async fn write_dimension_data(
+        &self,
+        save_all_entities: bool,
+    ) -> Result<(), String> {
+        let serial = self.dimension_data_save_lock.clone().lock_owned().await;
+        let forced = save_all_entities.then(|| {
+            self.forced_chunks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        });
         let raids_data = {
             let _raids_tick = self
                 .raids_tick_lock
@@ -242,6 +167,12 @@ impl World {
         let snapshot = self.snapshot_dragon_fight(save_all_entities).await;
         let folder = self.level.level_folder.dim_folder.clone();
         tokio::task::spawn_blocking(move || {
+            // The write can outlive its caller, so the writer must hold the lock until it finishes.
+            let _serial = serial;
+            let forced = forced.map_or(Ok(()), |positions| {
+                pumpkin_world::world_info::data_files::write_forced_chunks(&folder, positions)
+                    .map_err(|err| format!("Failed to save forced chunks: {err}"))
+            });
             let raids = pumpkin_world::world_info::data_files::write_raids(&folder, &raids_data)
                 .map_err(|err| format!("Failed to save raids: {err}"));
             if let Some(data) = snapshot? {
@@ -252,14 +183,17 @@ impl World {
                 )
                 .map_err(|err| format!("Failed to save dragon fight: {err}"))?;
             }
-            raids
+            raids.and(forced)
         })
         .await
         .map_err(|err| format!("Dimension save task failed: {err}"))?
     }
 
     pub async fn save(&self) -> Result<(), String> {
-        self.save_forced_chunks().await;
+        let permit = self
+            .transfers
+            .try_acquire()
+            .map_err(|_| "World is unloading")?;
         let result = self.save_dimension_data(true).await;
 
         let chunks: Vec<Vector2<i32>> = self
@@ -310,6 +244,7 @@ impl World {
         }
         result?;
         custom_result?;
+        drop(permit);
         let save_event = crate::plugin::api::events::world::world_save::WorldSaveEvent::new(
             format!("{:?}", self.dimension),
         );
@@ -401,5 +336,119 @@ impl ChunkSaveHook for World {
         if let Err(error) = self.save_scoreboard() {
             warn!("Failed to save scoreboard: {error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::entity::ai::test_support;
+    use pumpkin_world::world_info::data_files::read_forced_chunks;
+    use std::time::Duration;
+
+    #[test]
+    fn cancelled_dimension_save_keeps_the_disk_writer_until_completion()
+    -> Result<(), Box<dyn std::error::Error>> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()?
+            .block_on(async {
+                let folder = tempfile::tempdir()?;
+                let world = test_support::world(&folder);
+                let (release, wait) = std::sync::mpsc::channel();
+                let (occupied, ready) = tokio::sync::oneshot::channel();
+                let worker = tokio::task::spawn_blocking(move || {
+                    let _ = occupied.send(());
+                    wait.recv_timeout(Duration::from_secs(5))
+                });
+                ready.await?;
+                let mut save = Box::pin(world.save_for_shutdown());
+                assert!(futures::poll!(&mut save).is_pending());
+                drop(save);
+                let still_writing = world.dimension_data_save_lock.try_lock().is_err();
+                let latest = super::Vector2::new(3, -4);
+                world.forced_chunks.lock().unwrap().insert(latest);
+                release.send(())?;
+                worker.await??;
+                assert!(still_writing);
+                world.shutdown().await?;
+                assert_eq!(
+                    read_forced_chunks(&world.level.level_folder.dim_folder),
+                    [latest]
+                );
+                Ok(())
+            })
+    }
+
+    #[tokio::test]
+    async fn a_retry_joins_the_cancelled_shutdown_until_storage_closes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&super::Dimension::OVERWORLD);
+        let latest = super::Vector2::new(-13, 7);
+        world.forced_chunks.lock().unwrap().insert(latest);
+        let serial = world.dimension_data_save_lock.lock().await;
+        let mut first = Box::pin(world.shutdown_on_server_stop());
+        assert!(futures::poll!(&mut first).is_pending());
+        assert!(world.transfers.is_closed());
+        drop(first);
+        let mut retry = Box::pin(world.shutdown_on_server_stop());
+        assert!(futures::poll!(&mut retry).is_pending());
+        drop(serial);
+        tokio::time::timeout(Duration::from_secs(5), retry).await??;
+        assert_eq!(
+            read_forced_chunks(&world.level.level_folder.dim_folder),
+            [latest]
+        );
+        assert!(world.regions().is_closed());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_during_live_unload_waits_for_level_tasks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.create_world("arena".into(), super::Dimension::OVERWORLD);
+        let (finish, wait) = tokio::sync::oneshot::channel();
+        let task = world.level.spawn_task(wait).ok_or("Missing runtime")?;
+        let mut unload = Box::pin(server.unload_world("arena"));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                result = &mut unload => panic!("Unload finished with a blocked level task: {result:?}"),
+                () = world.level.cancel_token.cancelled() => {}
+            }
+        }).await?;
+        let mut shutdown = Box::pin(world.shutdown());
+        assert!(futures::poll!(&mut shutdown).is_pending());
+        drop(unload);
+        finish.send(()).unwrap();
+        task.await??;
+        tokio::time::timeout(Duration::from_secs(5), shutdown).await??;
+        assert!(server.get_world_by_name("arena").is_none());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_live_save_prevents_a_concurrent_unload_from_retiring_the_world()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let serial = world.dimension_data_save_lock.lock().await;
+        let mut saving = Box::pin(world.save());
+        assert!(futures::poll!(&mut saving).is_pending());
+        let mut unload = Box::pin(world.save_for_unload());
+        assert!(matches!(
+            futures::poll!(&mut unload),
+            std::task::Poll::Ready(Err(_))
+        ));
+        drop(unload);
+        drop(serial);
+        saving.await?;
+        world.shutdown().await?;
+        Ok(())
     }
 }

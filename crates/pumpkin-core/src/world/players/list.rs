@@ -36,16 +36,13 @@ impl World {
         | PlayerInfoFlags::UPDATE_LIST_PRIORITY.bits()
         | PlayerInfoFlags::UPDATE_HAT.bits();
 
-    /// Adds a player to the world and broadcasts a join message if enabled.
-    ///
-    /// This function takes a player's UUID and an `Arc<Player>` reference.
-    /// It inserts the player into the world's `current_players` map using the UUID as the key.
-    /// Additionally, it broadcasts a join message to all connected players in the world.
-    ///
-    /// # Arguments
-    ///
-    /// * `player`: An `Arc<Player>` reference to the player object.
+    /// Adds a player unless the world is unloading. Simulated players start tracking here
+    /// because they skip the normal login sequence.
     pub fn add_player(&self, player: &Arc<Player>) -> Result<(), String> {
+        let _arrival = self
+            .transfers
+            .try_acquire()
+            .map_err(|_| "World is unloading")?;
         self.insert_player(player);
         // Entity tracking starts in the spawn path, after the tab list reached viewers.
         if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
@@ -298,10 +295,11 @@ impl World {
             Self::TAB_LIST_ADD_FLAGS
         };
 
+        let current = server.player_list_membership();
         let entries: Vec<_> = players
             .iter()
             .zip(&actions)
-            .filter(|(player, _)| server.is_player_list_entry_current(player))
+            .filter(|(player, _)| current(player))
             .map(|(player, actions)| java::client::play::Player {
                 uuid: player.gameprofile.id,
                 actions,

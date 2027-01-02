@@ -1,11 +1,14 @@
 //! Player respawn (vanilla `PlayerList.respawn`).
 
-use crate::entity::player::Player;
+use crate::entity::player::{CalculatedRespawnPoint, Player};
 use crate::entity::{Entity, EntityBase};
 use crate::net::ClientPlatform;
+use crate::plugin::api::events::player::player_spawn_location::PlayerSpawnLocationEvent;
 use crate::plugin::player::player_change_world::PlayerChangeWorldEvent;
 use crate::plugin::player::player_respawn::PlayerRespawnEvent;
+use crate::server::Server;
 use crate::world::World;
+use crate::world::chunker;
 use crate::world::entities::entity_tracker;
 use crate::world::players::bedrock_dimension_id;
 use pumpkin_inventory::Clearable;
@@ -19,9 +22,11 @@ use pumpkin_protocol::java::client::play::{
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::resource_location::ResourceLocation;
 use pumpkin_world::biome;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use tokio_util::task::task_tracker::TaskTrackerToken;
 use tracing::{debug, warn};
 
 impl World {
@@ -84,25 +89,52 @@ impl World {
             }
         }
     }
+}
 
-    #[allow(clippy::too_many_lines)]
+struct RespawnGuard(Arc<Player>);
+
+impl Drop for RespawnGuard {
+    fn drop(&mut self) {
+        self.0.respawning.store(false, Ordering::Release);
+    }
+}
+
+struct RespawnDestination {
+    world: Arc<World>,
+    position: Vector3<f64>,
+    yaw: f32,
+    pitch: f32,
+    visit: u32,
+    terrain: Option<TaskTrackerToken>,
+}
+
+impl World {
+    // Claim the respawn before another command can arrive. The guard also releases the claim
+    // if the task is cancelled before its first poll.
+    pub(crate) fn prepare_respawn(
+        self: &Arc<Self>,
+        player: &Arc<Player>,
+        alive: bool,
+    ) -> Option<impl Future<Output = ()> + Send + 'static> {
+        player
+            .respawning
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .ok()?;
+        let request = RespawnGuard(player.clone());
+        let source = self.clone();
+        let visit = player.world_visit();
+        Some(async move { request.complete(&source, visit, alive).await })
+    }
+
     pub async fn respawn_player(self: &Arc<Self>, player: &Arc<Player>, alive: bool) {
-        let last_death_location = player
-            .last_death_location
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        if let Some(respawn) = self.prepare_respawn(player, alive) {
+            respawn.await;
+        }
+    }
 
-        let data_kept = u8::from(alive);
-
-        let server = self.server.upgrade();
-        let default_world = server
-            .as_ref()
-            .map_or_else(|| self.clone(), |s| s.find_respawn_dimension());
-
-        // Copy spawn info from default world level_info to avoid holding lock across await
+    async fn respawn_point(&self, player: &Player) -> (CalculatedRespawnPoint, bool) {
         let (spawn_x, spawn_y, spawn_z, spawn_yaw, spawn_pitch, keep_inventory) = {
-            let info = default_world.level_info.load();
+            let info = self.level_info.load();
             (
                 info.spawn_x,
                 info.spawn_y,
@@ -112,179 +144,214 @@ impl World {
                 info.game_rules.keep_inventory,
             )
         };
-
-        // Get respawn position and dimension
-        let (position, yaw, pitch, respawn_dimension) = if let Some(respawn) =
-            player.calculate_respawn_point(true).await
+        if let Some(point) = player.calculate_respawn_point(true).await {
+            return (point, keep_inventory);
+        }
+        if player
+            .respawn_point
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
         {
-            (
-                respawn.position,
-                respawn.yaw,
-                respawn.pitch,
-                respawn.dimension,
-            )
-        } else {
-            // No valid respawn point - send notification if player had one set
-            if player
+            player
+                .send_client_packet(&CGameEvent::new(GameEvent::NoRespawnBlockAvailable, 0.0))
+                .await;
+            let mut guard = player
                 .respawn_point
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_some()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(point) = guard.as_ref()
+                && !point.force
             {
-                player
-                    .send_client_packet(&CGameEvent::new(GameEvent::NoRespawnBlockAvailable, 0.0))
-                    .await;
-                let mut guard = player
-                    .respawn_point
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(point) = guard.as_ref()
-                    && !point.force
-                {
-                    *guard = None;
-                }
+                *guard = None;
             }
+        }
 
-            // FIXME: This spawn position calculation is incorrect. Should use vanilla's
-            // proper spawn position calculation (see #1381). The y-level calculation
-            // needs to account for spawn radius and find a safe spawn position.
-            let chunk_pos = Vector2::new(spawn_x >> 4, spawn_z >> 4);
-            default_world
-                .level
-                .get_or_fetch_chunk(chunk_pos, |_| ())
-                .await;
-            let pos_y = default_world.spawn_y_at(Vector2::new(spawn_x, spawn_z), spawn_y);
+        // The fallback still needs a safe position within the spawn radius (see #1381).
+        let chunk_pos = Vector2::new(spawn_x >> 4, spawn_z >> 4);
+        self.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
+        let pos_y = self.spawn_y_at(Vector2::new(spawn_x, spawn_z), spawn_y);
 
-            (
-                Vector3::new(
+        (
+            CalculatedRespawnPoint {
+                position: Vector3::new(
                     f64::from(spawn_x) + 0.5,
                     f64::from(pos_y),
                     f64::from(spawn_z) + 0.5,
                 ),
-                spawn_yaw,
-                spawn_pitch,
-                default_world.dimension.clone(),
-            )
+                yaw: spawn_yaw,
+                pitch: spawn_pitch,
+                dimension: self.dimension.clone(),
+            },
+            keep_inventory,
+        )
+    }
+}
+
+impl RespawnGuard {
+    async fn complete(self, source: &Arc<World>, visit: u32, alive: bool) {
+        let player = &self.0;
+        let last_death = player
+            .last_death_location
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let server = source.server.upgrade();
+        let default_world = server
+            .as_ref()
+            .map_or_else(|| source.clone(), |s| s.find_respawn_dimension());
+        let (point, keep_inventory) = default_world.respawn_point(player).await;
+        let mut destination = RespawnDestination {
+            world: source.clone(),
+            position: point.position,
+            yaw: point.yaw,
+            pitch: point.pitch,
+            visit,
+            terrain: None,
         };
-
-        let mut spawn_loc_event = crate::plugin::api::events::player::player_spawn_location::PlayerSpawnLocationEvent::new(
-            player.clone(),
-            position,
-        );
-        if let Some(ref s) = server {
-            spawn_loc_event = s.plugin_manager.fire(s, spawn_loc_event).await;
-        }
-        let position = spawn_loc_event.spawn_pos;
-
-        // Candidate destination world for a cross-dimension respawn.
-        let candidate_world = if respawn_dimension == self.dimension {
-            None
-        } else {
-            server.as_ref().map_or_else(
-                || {
-                    warn!("Could not get server for cross-dimension respawn");
-                    None
-                },
-                |s| {
-                    let worlds = s.worlds.load();
-                    worlds
-                        .iter()
-                        .find(|w| w.dimension == respawn_dimension)
-                        .cloned()
-                },
-            )
-        };
-
-        // Fire PlayerChangeWorldEvent (cancellable) before the transfer; it runs before
-        // the non-cancellable PlayerRespawnEvent, which observes the resolved world.
-        let (resolved_world, position, yaw, pitch) = if let Some(new_world) = candidate_world {
-            if let Some(ref s) = server {
-                let mut event = PlayerChangeWorldEvent {
-                    player: player.clone(),
-                    previous_world: self.clone(),
-                    new_world: new_world.clone(),
-                    position,
-                    yaw,
-                    pitch,
-                    cancelled: false,
-                };
-                event = s.plugin_manager.fire(s, event).await;
-
-                if event.cancelled {
-                    (None, position, yaw, pitch)
+        if let Some(server) = &server {
+            if destination.current(player) {
+                let event = PlayerSpawnLocationEvent::new(player.clone(), point.position);
+                destination.position = server.plugin_manager.fire(server, event).await.spawn_pos;
+            }
+            if destination.current(player) && point.dimension != source.dimension {
+                let candidate = server
+                    .worlds
+                    .load()
+                    .iter()
+                    .find(|w| w.dimension == point.dimension)
+                    .cloned();
+                if let Some(world) = candidate {
+                    destination.resolve_world(server, world, player).await;
                 } else {
-                    let destination = event.new_world;
-                    let position = event.position;
-                    let yaw = event.yaw;
-                    let pitch = event.pitch;
-
-                    // Skip the transfer if redirected back to the current world.
-                    if destination.uuid != self.uuid {
-                        if !destination.can_enter_chunk(player, position).await {
-                            return;
-                        }
-                        debug!(
-                            "Cross-dimension respawn: {} -> {}",
-                            self.dimension.minecraft_name, destination.dimension.minecraft_name
-                        );
-
-                        // Detach from the old world before publishing into the new one, so no
-                        // observer sees the player in a world whose chunk manager doesn't match.
-                        if self.remove_player(player, false).await.is_none() {
-                            return;
-                        }
-                        player.unload_watched_chunks(self).await;
-                        player.change_world_chunks(&self.level, &destination);
-                        destination.insert_transferred_player(player, position, yaw, pitch);
-                    }
-
-                    (Some(destination), position, yaw, pitch)
+                    warn!(
+                        "RespawnGuard dimension {:?} is unavailable",
+                        point.dimension
+                    );
                 }
-            } else {
-                warn!("Server dropped during cross-dimension respawn");
-                (None, position, yaw, pitch)
             }
-        } else {
-            if respawn_dimension != self.dimension {
-                warn!(
-                    "Target world {:?} not found, using world spawn in {:?}",
-                    respawn_dimension, self.dimension
-                );
-            }
-            (None, position, yaw, pitch)
-        };
-
-        // Cancelled or unresolved cross-dimension respawns fall back to the current
-        // world's spawn below; otherwise the resolved values from the event apply.
-        let (target_world, position, yaw, pitch) = resolved_world.as_ref().map_or_else(
-            || (self.clone(), position, yaw, pitch),
-            |new_world| (new_world.clone(), position, yaw, pitch),
-        );
-
-        if target_world.uuid == self.uuid && !target_world.can_enter_chunk(player, position).await {
+        }
+        if destination.current_in(player, source) && !destination.enter(player, source).await {
             return;
         }
-
-        // Notify plugins that the player has respawned (non-cancellable).
-        if let Some(server) = self.server.upgrade() {
-            server
-                .plugin_manager
-                .fire(
-                    &server,
-                    PlayerRespawnEvent::new(
-                        player.clone(),
-                        self.clone(),
-                        target_world.clone(),
-                        position,
-                        yaw,
-                        pitch,
-                        alive,
-                    ),
+        if let Some(server) = &server {
+            // A spawn or world change handler may already have moved the player.
+            let (world, position, yaw, pitch) = if destination.current(player) {
+                (
+                    destination.world.clone(),
+                    destination.position,
+                    destination.yaw,
+                    destination.pitch,
                 )
-                .await;
+            } else {
+                let entity = player.get_entity();
+                (
+                    player.world(),
+                    entity.pos.load(),
+                    entity.yaw.load(),
+                    entity.pitch.load(),
+                )
+            };
+            let event = PlayerRespawnEvent::new(
+                player.clone(),
+                source.clone(),
+                world,
+                position,
+                yaw,
+                pitch,
+                alive,
+            );
+            server.plugin_manager.fire(server, event).await;
         }
 
-        // Send respawn packet with target dimension (using send_packet_now to ensure proper order)
+        if destination.current(player) {
+            destination.send_spawn(player, alive, last_death).await;
+        }
+        destination.restore_player(player, keep_inventory);
+        destination.publish(player, source).await;
+    }
+}
+
+impl RespawnDestination {
+    fn current_in(&self, player: &Player, world: &Arc<World>) -> bool {
+        self.visit == player.world_visit() && Arc::ptr_eq(world, &player.world())
+    }
+
+    fn current(&self, player: &Player) -> bool {
+        self.current_in(player, &self.world)
+    }
+
+    async fn resolve_world(
+        &mut self,
+        server: &Arc<Server>,
+        world: Arc<World>,
+        player: &Arc<Player>,
+    ) {
+        let event = PlayerChangeWorldEvent {
+            player: player.clone(),
+            previous_world: self.world.clone(),
+            new_world: world,
+            position: self.position,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            cancelled: false,
+        };
+        let event = server.plugin_manager.fire(server, event).await;
+        if !event.cancelled {
+            self.world = event.new_world;
+            self.position = event.position;
+            self.yaw = event.yaw;
+            self.pitch = event.pitch;
+        }
+    }
+
+    async fn enter(&mut self, player: &Arc<Player>, source: &Arc<World>) -> bool {
+        if source.uuid == self.world.uuid {
+            return self.world.can_enter_chunk(player, self.position).await;
+        }
+        let Some(_transfer) = source.admit_transfer(&self.world) else {
+            return false;
+        };
+        if !self.world.can_enter_chunk(player, self.position).await {
+            return false;
+        }
+        if !self.current_in(player, source) {
+            return true;
+        }
+        if source.remove_player(player, false).await.is_none() {
+            return false;
+        }
+
+        debug!(
+            "Cross-dimension respawn: {} -> {}",
+            source.dimension.minecraft_name, self.world.dimension.minecraft_name
+        );
+        // Hold terrain packets until the client knows which dimension they belong to.
+        self.terrain = player
+            .client
+            .java()
+            .map(|client| client.world_transfers.token());
+        player.unload_for_transfer(source);
+        player.change_world_chunks(&source.level, &self.world);
+        self.visit = player.world_visit();
+        self.world
+            .insert_transferred_player(player, self.position, self.yaw, self.pitch);
+        true
+    }
+
+    async fn send_spawn(
+        &self,
+        player: &Player,
+        alive: bool,
+        last_death_location: Option<(ResourceLocation, BlockPos)>,
+    ) {
+        let target_world = &self.world;
+        let Self {
+            position,
+            yaw,
+            pitch,
+            ..
+        } = *self;
         player
             .send_client_packet(&CRespawn::new(
                 PlayerSpawnData::new(
@@ -298,13 +365,14 @@ impl World {
                     VarInt(player.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
                     target_world.sea_level.into(),
                 ),
-                data_kept,
+                u8::from(alive),
             ))
             .await;
 
-        // Inform the client of the default spawn position so the client doesn't
-        // fall back to (0, 2, 0) while the world reloads (fixes rubberbanding).
-        // This must be sent after the CRespawn packet for proper client positioning.
+        if !self.current(player) {
+            return;
+        }
+        // Send the spawn position after CRespawn so the client doesn't fall back to (0, 2, 0).
         let spawn_block_pos = BlockPos(Vector3::new(
             position.x.round() as i32,
             position.y.round() as i32,
@@ -328,59 +396,71 @@ impl World {
                 },
             )
             .await;
+    }
 
-        // Vanilla `restartClientLoadTimerAfterRespawn`: invulnerable and still until loaded
-        player.set_client_loaded(false);
+    fn restore_player(&self, player: &Player, keep_inventory: bool) {
+        if self.current(player) {
+            player.set_client_loaded(false);
+        }
         player.reset_scoreboard_values_on_respawn(keep_inventory);
         if !keep_inventory {
             player.set_experience(0, 0.0, 0);
             player.inventory.clear();
         }
-
-        player.get_entity().set_pos(position);
-        player.get_entity().set_rotation(yaw, pitch);
-        player.get_entity().last_pos.store(position);
-        // Restore health last so pickups only resume at the respawn position.
-        player.living_entity.reset_state();
-
-        player.send_permission_lvl_update();
-
-        player.hunger_manager.restart();
-
-        // TODO: difficulty, exp bar, status effect
-
-        // Registered after positioning; a same-dimension respawn keeps its client entities.
-        if target_world.uuid == self.uuid {
-            // Clients never remove a dead entity themselves, so viewers would keep the corpse.
-            target_world
-                .entity_tracker
-                .respawn_entity(&(player.clone() as Arc<dyn EntityBase>), &target_world);
-        } else {
-            target_world.add_arriving_player(player);
-            target_world
-                .entity_tracker
-                .repair_respawned_player(player, &target_world);
+        if self.current(player) {
+            player.get_entity().set_pos(self.position);
+            player.get_entity().set_rotation(self.yaw, self.pitch);
+            player.get_entity().last_pos.store(self.position);
         }
+        // Restoring health enables pickups, so set the position first.
+        player.living_entity.reset_state();
+        player.send_permission_lvl_update();
+        player.hunger_manager.restart();
+    }
 
-        player
-            .living_entity
-            .send_current_equipment_attribute_modifiers();
-        player
-            .living_entity
-            .apply_and_send_equipment_attribute_modifiers(&[(
-                pumpkin_data::data_component_impl::EquipmentSlot::MAIN_HAND,
-                player.inventory.held_item(),
-            )]);
-
-        // Load chunks and send world info FIRST (before teleport packet)
-        target_world.send_world_info(player);
-        if !target_world.send_center_chunk(player).await {
+    async fn publish(mut self, player: &Arc<Player>, source: &World) {
+        if self.current(player) {
+            if self.world.uuid == source.uuid {
+                // Viewers in the same dimension would otherwise keep seeing the dead player.
+                self.world
+                    .entity_tracker
+                    .respawn_entity(&(player.clone() as Arc<dyn EntityBase>), &self.world);
+            } else {
+                self.world.add_arriving_player(player);
+                if self.current(player) {
+                    self.world
+                        .entity_tracker
+                        .repair_respawned_player(player, &self.world);
+                }
+            }
+        }
+        if self.current(player) {
+            player
+                .living_entity
+                .send_current_equipment_attribute_modifiers();
+            player
+                .living_entity
+                .apply_and_send_equipment_attribute_modifiers(&[(
+                    pumpkin_data::data_component_impl::EquipmentSlot::MAIN_HAND,
+                    player.inventory.held_item(),
+                )]);
+        }
+        if !self.current(player) {
+            // A later transfer may have sent world info while terrain packets were on hold.
+            if self.terrain.take().is_some() {
+                chunker::update_position(player);
+            }
             return;
         }
 
-        // Send teleport packet after at least the center chunk was delivered
-        player.request_teleport(position, yaw, pitch);
-
-        target_world.refresh_java_player_for_bedrock(player).await;
+        drop(self.terrain.take());
+        self.world.send_world_info(player);
+        if !self.current(player) || !self.world.send_center_chunk(player).await {
+            return;
+        }
+        if self.current(player) {
+            player.request_teleport(self.position, self.yaw, self.pitch);
+            self.world.refresh_java_player_for_bedrock(player).await;
+        }
     }
 }

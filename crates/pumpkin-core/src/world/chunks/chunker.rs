@@ -195,6 +195,10 @@ pub(crate) fn schedule_chunk_cleanup(world: &Arc<World>, chunks_to_clean: Vec<Ve
 }
 
 pub(crate) async fn clean_unwatched_chunks(world: &Arc<World>, mut chunks: Vec<Vector2<i32>>) {
+    // If unload already holds all permits, its final save covers these chunks.
+    let Ok(_permit) = world.transfers.try_acquire() else {
+        return;
+    };
     world.retain_active_raid_entity_chunks(&mut chunks);
     if !chunks.is_empty() {
         world.remove_entities_in_chunks(&chunks).await;

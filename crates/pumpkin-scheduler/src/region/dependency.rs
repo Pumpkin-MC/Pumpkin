@@ -238,7 +238,7 @@ async fn cycle_detection_scans_the_wait_list_once_for_a_chain() -> Result<(), Sc
 }
 
 struct TaskWait {
-    target: Weak<()>,
+    target: Option<Weak<()>>,
     id: RegionDomainId,
     state: Mutex<WaitState>,
 }
@@ -248,6 +248,7 @@ struct WaitState {
     waiter: Option<(RegionContext, RegionDependency)>,
     admission: Option<Waker>,
     admission_cancelled: bool,
+    started: bool,
     completed: bool,
 }
 
@@ -264,18 +265,32 @@ pub(super) struct PendingRegionTask(Arc<TaskWait>);
 
 impl PendingRegionTask {
     pub(super) fn new<S>(owner: &RegionOwner<S>, callback: Option<&Arc<()>>) -> (Self, RegionWait) {
+        Self::create(
+            owner.route.id,
+            Some(Arc::downgrade(callback.unwrap_or(&owner.identity))),
+        )
+    }
+
+    pub(super) fn unreserved(id: RegionDomainId) -> (Self, RegionWait) {
+        Self::create(id, None)
+    }
+
+    fn create(id: RegionDomainId, target: Option<Weak<()>>) -> (Self, RegionWait) {
         let task = Arc::new(TaskWait {
-            target: Arc::downgrade(callback.unwrap_or(&owner.identity)),
-            id: owner.route.id,
+            target,
+            id,
             state: Mutex::new(WaitState::default()),
         });
         (Self(task.clone()), RegionWait(task))
     }
 
     pub(super) fn check_start(&self) -> Result<(), SchedulerError> {
-        if self.0.lock().admission_cancelled {
+        let mut state = self.0.lock();
+        if state.admission_cancelled {
             return Err(SchedulerError::Stopped);
         }
+        state.started = true;
+        state.admission = None;
         Ok(())
     }
 
@@ -283,23 +298,29 @@ impl PendingRegionTask {
     // can release its queue slot and byte permit without running the mutation.
     pub(super) async fn admit<T>(
         &self,
-        admission: impl Future<Output = Result<T, SchedulerError>>,
+        mut admission: std::pin::Pin<&mut impl Future<Output = Result<T, SchedulerError>>>,
     ) -> Result<T, SchedulerError> {
-        let mut admission = std::pin::pin!(admission);
+        let mut started = false;
         poll_fn(|cx| {
+            if started {
+                return admission.as_mut().poll(cx);
+            }
             let mut state = self.0.lock();
             if state.admission_cancelled {
                 return Poll::Ready(Err(SchedulerError::Stopped));
             }
             state.admission = Some(cx.waker().clone());
             drop(state);
-            let result = std::task::ready!(admission.as_mut().poll(cx));
+            let result = admission.as_mut().poll(cx);
             let mut state = self.0.lock();
-            state.admission = None;
             if state.admission_cancelled {
                 return Poll::Ready(Err(SchedulerError::Stopped));
             }
-            Poll::Ready(result)
+            started = state.started;
+            if result.is_ready() {
+                state.admission = None;
+            }
+            result
         })
         .await
     }
@@ -325,6 +346,28 @@ impl RegionWait {
         if state.completed {
             return Ok(());
         }
+        let result = if RegionContext::must_try_lock() {
+            Err(SchedulerError::RegionBusy { region: self.0.id })
+        } else {
+            self.track_dependency(&mut state)
+        };
+        if result.is_err() {
+            // Wake the queued task so it can release its reservation without starting work.
+            state.waiter = None;
+            state.admission_cancelled = !state.started;
+            let admission = state.admission.take();
+            drop(state);
+            if let Some(waker) = admission {
+                waker.wake();
+            }
+        }
+        result
+    }
+
+    fn track_dependency(&self, state: &mut WaitState) -> Result<(), SchedulerError> {
+        let Some(target) = &self.0.target else {
+            return Ok(());
+        };
         let Some(source) = RegionContext::current() else {
             state.waiter = None;
             return Ok(());
@@ -337,23 +380,9 @@ impl RegionWait {
             return Ok(());
         }
         state.waiter = None;
-        match RegionDependency::register(std::iter::once(&source), &self.0.target, self.0.id) {
-            Ok(edge) => {
-                state.waiter = Some((source, edge));
-                Ok(())
-            }
-            Err(error) => {
-                // A rejected wait can cancel admission, but an already running task
-                // still needs cycle detection if its handle is awaited again.
-                state.admission_cancelled = true;
-                let admission = state.admission.take();
-                drop(state);
-                if let Some(waker) = admission {
-                    waker.wake();
-                }
-                Err(error)
-            }
-        }
+        let edge = RegionDependency::register(std::iter::once(&source), target, self.0.id)?;
+        state.waiter = Some((source, edge));
+        Ok(())
     }
 }
 

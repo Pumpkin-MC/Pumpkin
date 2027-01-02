@@ -12,7 +12,8 @@ use tracing::{error, warn};
 use super::{
     BoxFuture, Context, DynEventHandler, HANDLER_DRAIN_POLL, HANDLER_DRAIN_TIMEOUT,
     INITIALIZING_PLUGIN, LoadedPlugin, ManagerError, Payload, Plugin, PluginId, PluginManager,
-    PluginMetadata, PluginState, PluginStatus, UNLOADING_PLUGINS, keep_library,
+    PluginMetadata, PluginState, PluginStatus, RegisteredLoader, TICKING_LOADER, UNLOADING_PLUGINS,
+    keep_library,
     loader::{LoaderError, PluginLoader},
 };
 
@@ -20,7 +21,7 @@ use super::{
 pub(super) struct Registrations {
     pub(super) handlers: Vec<Arc<dyn DynEventHandler>>,
     pub(super) services: Vec<Arc<dyn Payload>>,
-    pub(super) loaders: Vec<Arc<dyn PluginLoader>>,
+    pub(super) loaders: Vec<Arc<RegisteredLoader>>,
 }
 
 impl Registrations {
@@ -30,7 +31,20 @@ impl Registrations {
     pub(super) fn in_use(&self) -> bool {
         self.handlers.iter().any(|h| Arc::strong_count(h) > 1)
             || self.services.iter().any(|s| Arc::strong_count(s) > 1)
-            || self.loaders.iter().any(|l| Arc::strong_count(l) > 1)
+            || self.loaders.iter().any(|registration| {
+                Arc::strong_count(registration) > 1 || Arc::strong_count(&registration.loader) > 1
+            })
+    }
+
+    fn ticking_here(&self) -> bool {
+        TICKING_LOADER
+            .try_with(|current| {
+                self.loaders.iter().any(|registration| {
+                    std::ptr::eq(current.as_ptr(), Arc::as_ptr(registration))
+                        && Arc::strong_count(registration) > 1
+                })
+            })
+            .unwrap_or(false)
     }
 
     pub(super) fn extend(&mut self, other: Self) {
@@ -76,10 +90,18 @@ pub(super) async fn release_library(
         keep_library(loader, loader_data);
         return Err(LoaderError::CommandsResident);
     }
-    if children_unloading {
+    // Waiting for the current loader tick here would deadlock.
+    let ticking_here = registrations.ticking_here();
+    if children_unloading || ticking_here {
         drop(registrations);
         drop(instance);
-        warn!("Plugins loaded by {name} are still unloading, keeping its library loaded");
+        if ticking_here {
+            warn!(
+                "Plugin {name} requested unload from its loader tick, keeping its library loaded"
+            );
+        } else {
+            warn!("Plugins loaded by {name} are still unloading, keeping its library loaded");
+        }
         keep_library(loader, loader_data);
         return Err(LoaderError::LibraryInUse);
     }
@@ -365,14 +387,17 @@ impl PluginManager {
         let name = name.to_string();
         let initializing = INITIALIZING_PLUGIN.try_with(Clone::clone).ok();
         let unloading = UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
+        let server = context.server.clone();
         let release = UNLOADING_PLUGINS.scope(unloading, async move {
             manager
                 .release_claimed(&name, token, instance, context, loader, metadata, path)
                 .await
         });
+        let ticking = TICKING_LOADER.try_with(Clone::clone).unwrap_or_default();
+        let release = TICKING_LOADER.scope(ticking, release);
         let task = match initializing {
-            Some(caller) => tokio::spawn(INITIALIZING_PLUGIN.scope(caller, release)),
-            None => tokio::spawn(release),
+            Some(caller) => server.spawn_task(INITIALIZING_PLUGIN.scope(caller, release)),
+            None => server.spawn_task(release),
         };
         task.await.map_err(|e| {
             ManagerError::LoaderError(LoaderError::RuntimeError(format!(
@@ -591,14 +616,7 @@ impl PluginManager {
         self.java_versions.unregister(source);
         self.bedrock_versions.unregister(source);
         let services = self.services.write().await.take_owned(source);
-        let mut loaders = Vec::new();
-        self.loaders.write().await.retain(|registered| {
-            let keep = registered.owner.as_deref() != Some(source);
-            if !keep {
-                loaders.push(Arc::clone(&registered.loader));
-            }
-            keep
-        });
+        let loaders = self.loaders.write().await.take_owned(source);
         Registrations {
             handlers: self.unregister_handlers(source),
             services,

@@ -38,6 +38,8 @@ struct TestLoader {
     unloaded: AtomicU64,
     /// Without `can_unload`
     resident: bool,
+    panic_on_tick: bool,
+    tick: Option<fn(&Arc<Server>)>,
 }
 
 impl TestLoader {
@@ -63,6 +65,13 @@ impl TestLoader {
 }
 
 impl PluginLoader for TestLoader {
+    fn on_tick(&self, server: &Arc<Server>) {
+        assert!(!self.panic_on_tick, "loader failure");
+        if let Some(tick) = self.tick {
+            tick(server);
+        }
+    }
+
     fn load<'a>(&'a self, path: &'a Path) -> loader::PluginLoadFuture<'a> {
         Box::pin(async move {
             let hooks = self
@@ -111,6 +120,74 @@ impl PluginLoader for TestLoader {
     fn can_unload(&self) -> bool {
         !self.resident
     }
+}
+
+#[tokio::test]
+async fn tick_loader_panics_reach_the_ticker() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::regional_server(&folder).await?;
+    server
+        .plugin_manager
+        .add_loader(
+            &server,
+            Arc::new(TestLoader {
+                panic_on_tick: true,
+                ..TestLoader::default()
+            }),
+        )
+        .await;
+    let now = std::time::Instant::now();
+    let result = server
+        .tick_at(Some(pumpkin_world::region::RegionTickTime {
+            now,
+            scheduled: now,
+            interval: std::time::Duration::from_millis(50),
+        }))
+        .await;
+    assert!(matches!(
+        result,
+        Err(crate::world::region::RegionAccessError::Scheduler(
+            pumpkin_scheduler::SchedulerError::Backend(_)
+        ))
+    ));
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn tick_loader_can_register_another_loader_but_cannot_wait_for_its_tick()
+-> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::regional_server(&folder).await?;
+    let loader = TestLoader {
+        tick: Some(|server| {
+            assert!(matches!(server.tick().now_or_never(), Some(Err(_))));
+            let added = server
+                .plugin_manager
+                .add_loader(server, Arc::new(TestLoader::default()))
+                .now_or_never();
+            assert_eq!(added, Some(LoaderRetry::Loaded(0)));
+            assert!(server.shutdown().now_or_never().is_some());
+        }),
+        ..TestLoader::default()
+    };
+    server
+        .plugin_manager
+        .add_loader(&server, Arc::new(loader))
+        .await;
+    let count = server.plugin_manager.get_loaders().await.len();
+    let now = std::time::Instant::now();
+    server
+        .tick_at(Some(pumpkin_world::region::RegionTickTime {
+            now,
+            scheduled: now,
+            interval: std::time::Duration::from_millis(50),
+        }))
+        .await?;
+    assert!(server.stop_token.is_cancelled());
+    assert_eq!(server.plugin_manager.get_loaders().await.len(), count + 1);
+    server.shutdown().await;
+    Ok(())
 }
 
 struct TestService;
@@ -644,6 +721,125 @@ fn owner_of(loader: &TestLoader, child_loader: &Arc<TestLoader>) -> PathBuf {
     )
 }
 
+fn unload_before_its_turn(resident: bool) {
+    let loader = Arc::new(TestLoader {
+        resident,
+        tick: Some(|server| {
+            let owner = server.clone();
+            let result = server.runtime.block_on(async move {
+                let release =
+                    tokio::spawn(async move { owner.plugin_manager.unload_plugin("p").await });
+                tokio::time::timeout(HANDLER_DRAIN_TIMEOUT / 2, release).await
+            });
+            assert!(
+                matches!(result, Ok(Ok(Ok(())))),
+                "owner unload stalled: {result:?}"
+            );
+        }),
+        ..TestLoader::default()
+    });
+    let child = Arc::new(TestLoader {
+        panic_on_tick: true,
+        ..TestLoader::default()
+    });
+    let path = owner_of(&loader, &child);
+    if !resident {
+        drop(child);
+    }
+    let server = test_server(loader.clone());
+    let manager = &server.plugin_manager;
+    server
+        .runtime
+        .block_on(manager.try_load_plugin(&server, &path))
+        .unwrap();
+    manager.tick_loaders(&server);
+    assert!(!manager.is_plugin_active("p"));
+    assert_eq!(loader.unloaded(), u64::from(!resident));
+}
+
+#[test]
+fn an_earlier_loader_can_unload_a_later_owner_without_pinning_its_library() {
+    unload_before_its_turn(false);
+}
+
+#[test]
+fn unregistering_a_resident_loader_skips_its_pending_tick() {
+    unload_before_its_turn(true);
+}
+
+#[test]
+fn a_loader_unloading_its_own_plugin_keeps_its_code_without_waiting_for_itself() {
+    let loader = Arc::new(TestLoader::default());
+    let child = Arc::new(TestLoader {
+        tick: Some(|server| {
+            let result = server.runtime.block_on(async {
+                tokio::time::timeout(
+                    HANDLER_DRAIN_TIMEOUT / 2,
+                    server.plugin_manager.unload_plugin("p"),
+                )
+                .await
+            });
+            assert!(
+                matches!(result, Ok(Err(ref err)) if err.is_library_in_use()),
+                "{result:?}"
+            );
+        }),
+        ..TestLoader::default()
+    });
+    let path = owner_of(&loader, &child);
+    drop(child);
+    let server = test_server(loader.clone());
+    let manager = &server.plugin_manager;
+    server
+        .runtime
+        .block_on(manager.try_load_plugin(&server, &path))
+        .unwrap();
+    manager.tick_loaders(&server);
+    assert!(!manager.is_plugin_loaded("p"));
+    assert_eq!(loader.unloaded(), 0);
+}
+
+#[test]
+fn a_concurrent_unload_waits_for_the_running_loader_then_releases_it() {
+    let loader = Arc::new(TestLoader::default());
+    let child = Arc::new(TestLoader {
+        tick: Some(|server| {
+            server.runtime.block_on(async {
+                let manager = &server.plugin_manager;
+                let count = manager.get_loaders().await.len();
+                let owner = server.clone();
+                let mut release =
+                    tokio::spawn(async move { owner.plugin_manager.unload_plugin("p").await });
+                tokio::time::timeout(HANDLER_DRAIN_TIMEOUT / 2, async {
+                    while manager.get_loaders().await.len() == count {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+                assert!(
+                    tokio::time::timeout(HANDLER_DRAIN_POLL * 2, &mut release)
+                        .await
+                        .is_err()
+                );
+            });
+        }),
+        ..TestLoader::default()
+    });
+    let path = owner_of(&loader, &child);
+    drop(child);
+    let server = test_server(loader.clone());
+    let manager = &server.plugin_manager;
+    server
+        .runtime
+        .block_on(manager.try_load_plugin(&server, &path))
+        .unwrap();
+    manager.tick_loaders(&server);
+    server
+        .runtime
+        .block_on(eventually(|| loader.unloaded() == 1));
+}
+
 #[test]
 fn hot_reloaded_owner_brings_its_children_back() {
     let loader = Arc::new(TestLoader::default());
@@ -1170,6 +1366,115 @@ async fn on_load_wait_cycles_across_managers_fail() {
 }
 
 use crate::plugin::events::server::ServerTickStartEvent;
+
+#[tokio::test]
+async fn an_awaited_unload_cannot_enter_its_callers_tick() -> Result<(), Box<dyn std::error::Error>>
+{
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::regional_server(&folder).await?;
+    let loader = Arc::new(TestLoader::default());
+    let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let path = loader.add(
+        "listener",
+        ok(),
+        hook(move |context| {
+            let sent = sent.clone();
+            async move {
+                let blocked = context.server.tick().await.is_err();
+                let stopped = context.server.request_stop_if_worker();
+                let _ = sent.send((blocked, stopped));
+                Ok(())
+            }
+        }),
+    );
+    let manager = &server.plugin_manager;
+    manager.add_loader(&server, loader).await;
+    manager.try_load_plugin(&server, &path).await?;
+    manager
+        .callbacks
+        .callback(manager.unload_plugin("listener"))
+        .await?;
+    assert_eq!(seen.try_recv(), Ok((true, true)));
+    assert!(server.stop_token.is_cancelled());
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_callback_child_cannot_wait_for_the_worker_or_borrow_its_region()
+-> Result<(), Box<dyn std::error::Error>> {
+    use pumpkin_scheduler::{RegionDomainId, RegionOwner, RegionRoute, SchedulerError};
+    use tokio::time::timeout;
+
+    struct Check {
+        region: RegionOwner<()>,
+        result: tokio::sync::mpsc::UnboundedSender<(bool, bool, bool)>,
+    }
+    impl EventRwHandler<ServerTickStartEvent> for Check {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            _: &'a mut ServerTickStartEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let region = self.region.clone();
+                let cpu = server.simulation_executor.clone();
+                let result = self.result.clone();
+                let world =
+                    server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+                let _ = server
+                    .spawn_task(async move {
+                        let _ = world
+                            .level
+                            .spawn_task(async move {
+                                let limit = Duration::from_secs(2);
+                                let simulation = timeout(limit, cpu.run(|| ())).await;
+                                let owner = timeout(limit, region.wait_until_idle()).await;
+                                let _ = result.send((
+                                    RegionContext::current().is_none(),
+                                    matches!(simulation, Ok(Err(SchedulerError::Backend(_)))),
+                                    matches!(owner, Ok(Err(SchedulerError::RegionBusy { .. }))),
+                                ));
+                            })
+                            .expect("level runtime")
+                            .await;
+                    })
+                    .await;
+            })
+        }
+    }
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::regional_server(&folder).await?;
+    let region = RegionOwner::new(
+        RegionRoute {
+            id: RegionDomainId::new(17),
+            generation: 1,
+        },
+        (),
+    );
+    let (result, mut answers) = tokio::sync::mpsc::unbounded_channel();
+    server.plugin_manager.register_blocking(
+        Arc::new(Check {
+            region: region.clone(),
+            result,
+        }),
+        events::EventPriority::Normal,
+        None,
+    );
+    let owner = server.clone();
+    region
+        .run_on(region.route(), &server.simulation_executor, move |_| {
+            owner
+                .plugin_manager
+                .fire_blocking(&owner, ServerTickStartEvent::new(0));
+            Ok(())
+        })
+        .await?;
+    assert_eq!(answers.try_recv(), Ok((true, true, true)));
+    region.wait_until_idle().await?;
+    server.shutdown().await;
+    Ok(())
+}
 
 #[tokio::test]
 async fn queued_event_survives_caller_cancellation() {

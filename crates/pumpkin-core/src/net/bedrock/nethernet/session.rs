@@ -139,7 +139,7 @@ impl NetherNetSession {
         let session = self.clone();
         tokio::spawn(async move {
             let mut opened = false;
-            while let Some(event) = channel.poll().await {
+            while let Some(Some(event)) = session.closed.run_until_cancelled(channel.poll()).await {
                 match event {
                     DataChannelEvent::OnOpen => {
                         opened = true;
@@ -197,26 +197,22 @@ impl NetherNetSession {
         if payload.is_empty() {
             return Err("empty NetherNet packet segment".to_string());
         }
-        if channel == 2 {
+        let packet = if channel == 2 {
             if remaining != 0 {
                 return Err("fragmented unreliable message".to_string());
             }
-            self.packet_sender
-                .send(Bytes::copy_from_slice(payload))
-                .await
-                .map_err(|_| "connection is closed".to_string())?;
-            return Ok(());
-        }
-
-        let packet = {
+            Some(Bytes::copy_from_slice(payload))
+        } else {
             let mut fragments = self.fragments.lock().await;
             fragments.push(remaining, payload)?
         };
-        if let Some(packet) = packet {
-            self.packet_sender
-                .send(packet)
+        if let Some(packet) = packet
+            && let Some(Err(_)) = self
+                .closed
+                .run_until_cancelled(self.packet_sender.send(packet))
                 .await
-                .map_err(|_| "connection is closed".to_string())?;
+        {
+            return Err("connection is closed".to_string());
         }
         Ok(())
     }
@@ -375,6 +371,27 @@ impl FragmentBuffer {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    #[tokio::test]
+    async fn closing_a_full_nethernet_queue_releases_both_channels()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let client = super::super::test_client(&server).await?;
+        let session = &client.session;
+        let sender = &session.packet_sender;
+        let _full = sender.try_reserve_many(sender.max_capacity())?;
+        let mut reliable = std::pin::pin!(session.receive_segment(1, Bytes::from_static(&[0, 1])));
+        let mut unreliable =
+            std::pin::pin!(session.receive_segment(2, Bytes::from_static(&[0, 2])));
+        assert!(futures::poll!(&mut reliable).is_pending());
+        assert!(futures::poll!(&mut unreliable).is_pending());
+        session.close().await;
+        assert!(futures::poll!(&mut reliable).is_ready());
+        assert!(futures::poll!(&mut unreliable).is_ready());
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn reliable_delivery_waits_until_no_bytes_are_outstanding() {

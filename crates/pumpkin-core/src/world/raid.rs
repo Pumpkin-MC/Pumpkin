@@ -93,6 +93,67 @@ impl RaiderType {
     }
 }
 
+pub(crate) enum RaidAction {
+    Pair {
+        entity: Arc<dyn EntityBase>,
+        tracked: Option<Arc<crate::world::entity_tracker::TrackedEntity>>,
+    },
+    ShowBar(Arc<Player>, Arc<Bossbar>),
+    HideBar(Arc<Player>, Uuid),
+    UpdateBar(Vec<Arc<Player>>, Box<Bossbar>),
+    Horn(BlockPos),
+    Mount {
+        ravager: Arc<dyn EntityBase>,
+        rider: Arc<dyn EntityBase>,
+    },
+    Victory {
+        player: Arc<Player>,
+        effect: Effect,
+    },
+}
+
+impl RaidAction {
+    pub(crate) fn apply(self, world: &World) {
+        match self {
+            Self::Pair { entity, tracked } => {
+                if let Some(tracked) = tracked
+                    && !world.entity_tracker.pair_registered(&tracked, world)
+                {
+                    return;
+                }
+                if !entity.get_entity().is_removed() {
+                    world.add_pending_riders(&entity, &mut None);
+                }
+            }
+            Self::ShowBar(player, bar) => player.send_bossbar(&bar),
+            Self::HideBar(player, id) => player.remove_bossbar(id),
+            Self::UpdateBar(players, bar) => {
+                for player in players {
+                    player.update_bossbar_health(&bar.uuid, bar.health);
+                    player.update_bossbar_title(&bar.uuid, bar.title.clone());
+                }
+            }
+            Self::Horn(pos) => Raid::play_horn(world, pos),
+            Self::Mount { ravager, rider } => {
+                if !ravager.get_entity().is_removed() && !rider.get_entity().is_removed() {
+                    ravager.get_entity().add_passenger(ravager.clone(), rider);
+                }
+            }
+            Self::Victory { player, effect } => {
+                player.add_effect(effect);
+                player.increment_stat(
+                    pumpkin_data::statistic::StatisticCategory::Custom,
+                    pumpkin_data::statistic::CustomStatistic::RaidWin as i32,
+                    1,
+                );
+                player.trigger_advancement(
+            crate::entity::player::advancement::trigger::AdvancementTrigger::HeroOfTheVillage,
+        );
+            }
+        }
+    }
+}
+
 pub struct Raid {
     pub id: i32,
     pub center: BlockPos,
@@ -327,16 +388,24 @@ impl Raid {
     }
 
     pub fn stop(&mut self, world: &World) {
+        self.stop_with_actions(world, &mut |action| action.apply(world));
+    }
+
+    fn stop_with_actions(&mut self, world: &World, emit: &mut dyn FnMut(RaidAction)) {
         self.active = false;
         self.status = RaidStatus::Stopped;
-        self.remove_all_players(world);
+        self.clear_players(world, emit);
     }
 
     pub fn remove_all_players(&mut self, world: &World) {
+        self.clear_players(world, &mut |action| action.apply(world));
+    }
+
+    fn clear_players(&mut self, world: &World, emit: &mut dyn FnMut(RaidAction)) {
         let players = world.players.load();
         for player in players.iter() {
             if self.players_in_raid.contains(&player.gameprofile.id) {
-                player.remove_bossbar(self.bossbar.uuid);
+                emit(RaidAction::HideBar(player.clone(), self.bossbar.uuid));
             }
         }
         self.players_in_raid.clear();
@@ -377,7 +446,19 @@ impl Raid {
         raider: &dyn crate::entity::mob::raider::Raider,
         remove_from_total_health: bool,
     ) {
+        if self.detach_raider(uuid, raider, remove_from_total_health) {
+            self.update_bossbar(world);
+        }
+    }
+
+    pub(crate) fn detach_raider(
+        &mut self,
+        uuid: Uuid,
+        raider: &dyn crate::entity::mob::raider::Raider,
+        remove_from_total_health: bool,
+    ) -> bool {
         let wave = raider.get_wave();
+        raider.get_raider_data().raid_id.store(None);
         if let Some(raiders) = self.group_raider_map.get_mut(&wave)
             && raiders.remove(&uuid)
         {
@@ -389,9 +470,9 @@ impl Raid {
             if self.group_to_leader_map.get(&wave) == Some(&uuid) {
                 self.group_to_leader_map.remove(&wave);
             }
-            self.update_bossbar(world);
+            return true;
         }
-        raider.get_raider_data().raid_id.store(None);
+        false
     }
 
     pub fn join_existing_raider(
@@ -456,6 +537,26 @@ impl Raid {
     }
 
     pub fn spawn_group(&mut self, world: &Arc<World>, pos: BlockPos) {
+        self.spawn_wave(world, pos, &mut |action| action.apply(world));
+    }
+
+    fn spawn_wave_member(
+        &mut self,
+        world: &World,
+        wave: i32,
+        entity: &Arc<dyn EntityBase>,
+        emit: &mut dyn FnMut(RaidAction),
+    ) {
+        self.join_raid(wave, entity.get_entity().entity_uuid, entity);
+        world.register_for_pairing(entity, None, |tracked| {
+            emit(RaidAction::Pair {
+                entity: entity.clone(),
+                tracked,
+            });
+        });
+    }
+
+    fn spawn_wave(&mut self, world: &Arc<World>, pos: BlockPos, emit: &mut dyn FnMut(RaidAction)) {
         let mut leader_set = false;
         let group_number = self.groups_spawned + 1;
         self.total_health = 0.0;
@@ -497,8 +598,7 @@ impl Raid {
                     raider.apply_raid_buffs(self, group_number, false);
                 }
 
-                self.join_raid(group_number, uuid, &entity_base);
-                world.spawn_entity_non_save(entity_base.clone());
+                self.spawn_wave_member(world, group_number, &entity_base, emit);
 
                 if *raider_type.entity_type() == EntityType::RAVAGER {
                     let mut riding_type: Option<&'static EntityType> = None;
@@ -521,11 +621,11 @@ impl Raid {
                         {
                             raider.apply_raid_buffs(self, group_number, false);
                         }
-                        self.join_raid(group_number, rider_uuid, &rider_base);
-                        world.spawn_entity_non_save(rider_base.clone());
-                        entity_base
-                            .get_entity()
-                            .add_passenger(entity_base.clone(), rider_base);
+                        self.spawn_wave_member(world, group_number, &rider_base, emit);
+                        emit(RaidAction::Mount {
+                            ravager: entity_base,
+                            rider: rider_base,
+                        });
                     }
                 }
             }
@@ -533,7 +633,7 @@ impl Raid {
 
         self.wave_spawn_pos = None;
         self.groups_spawned += 1;
-        self.update_bossbar(world);
+        self.update_bossbar_with_actions(world, emit);
     }
 
     /// Vanilla `Raid.joinRaid` for a raider that is, or is about to be, in the world.
@@ -580,6 +680,10 @@ impl Raid {
     }
 
     pub fn play_sound(&self, world: &World, pos: BlockPos) {
+        Self::play_horn(world, pos);
+    }
+
+    fn play_horn(world: &World, pos: BlockPos) {
         let sound_pos = pos.to_centered_f64();
         world.play_sound_fine(
             Sound::EventRaidHorn,
@@ -591,6 +695,11 @@ impl Raid {
     }
 
     pub fn update_players(&mut self, world: &World) {
+        self.update_players_with_actions(world, &mut |action| action.apply(world));
+    }
+
+    fn update_players_with_actions(&mut self, world: &World, emit: &mut dyn FnMut(RaidAction)) {
+        let mut bar = None;
         let center_f64 = self.center.to_f64();
         let players = world.players.load();
         let nearby_players: HashSet<Uuid> = players
@@ -608,10 +717,11 @@ impl Raid {
             let is_in = nearby_players.contains(&id);
 
             if !was_in && is_in {
-                player.send_bossbar(&self.bossbar);
+                let bar = bar.get_or_insert_with(|| Arc::new(self.bossbar.clone()));
+                emit(RaidAction::ShowBar(player.clone(), bar.clone()));
                 self.players_in_raid.insert(id);
             } else if was_in && !is_in {
-                player.remove_bossbar(self.bossbar.uuid);
+                emit(RaidAction::HideBar(player.clone(), self.bossbar.uuid));
                 self.players_in_raid.remove(&id);
             }
         }
@@ -662,6 +772,17 @@ impl Raid {
     }
 
     pub fn update_bossbar(&mut self, world: &World) {
+        self.update_bossbar_with_actions(world, &mut |action| action.apply(world));
+    }
+
+    fn update_bossbar_with_actions(&mut self, world: &World, emit: &mut dyn FnMut(RaidAction)) {
+        if let Some(update) = self.prepare_bossbar_update(world) {
+            emit(update);
+        }
+    }
+
+    // Release both raid locks before sending. Bedrock packet observers can save the world.
+    pub(crate) fn prepare_bossbar_update(&mut self, world: &World) -> Option<RaidAction> {
         let living_health = self.get_health_of_living_raiders(world);
         let progress = if self.total_health > 0.0 {
             (living_health / self.total_health).clamp(0.0, 1.0)
@@ -670,13 +791,15 @@ impl Raid {
         };
         self.bossbar.health = progress;
 
-        let players = world.players.load();
-        for player in players.iter() {
-            if self.players_in_raid.contains(&player.gameprofile.id) {
-                player.update_bossbar_health(&self.bossbar.uuid, self.bossbar.health);
-                player.update_bossbar_title(&self.bossbar.uuid, self.bossbar.title.clone());
-            }
-        }
+        let players: Vec<_> = world
+            .players
+            .load()
+            .iter()
+            .filter(|player| self.players_in_raid.contains(&player.gameprofile.id))
+            .cloned()
+            .collect();
+        (!players.is_empty())
+            .then(|| RaidAction::UpdateBar(players, Box::new(self.bossbar.clone())))
     }
 
     #[must_use]
@@ -737,8 +860,12 @@ impl Raid {
         all_ready
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn tick(&mut self, world: &Arc<World>) {
+        self.tick_with_actions(world, &mut |action| action.apply(world));
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn tick_with_actions(&mut self, world: &Arc<World>, emit: &mut dyn FnMut(RaidAction)) {
         if self.is_stopped() {
             return;
         }
@@ -747,11 +874,11 @@ impl Raid {
             let was_active = self.active;
             self.active = self.are_raid_entity_chunks_loaded(world);
             if world.level_info.load().difficulty == Difficulty::Peaceful {
-                self.stop(world);
+                self.stop_with_actions(world, emit);
                 return;
             }
             if was_active && !self.active {
-                self.remove_all_players(world);
+                self.clear_players(world, emit);
                 if self.started && self.groups_spawned > 0 && self.total_health > 0.0 {
                     self.restoring_entities = true;
                 }
@@ -765,7 +892,7 @@ impl Raid {
 
             self.ticks_active += 1;
             if self.ticks_active >= 48000 {
-                self.stop(world);
+                self.stop_with_actions(world, emit);
                 return;
             }
 
@@ -782,7 +909,7 @@ impl Raid {
                     }
 
                     if self.raid_cooldown_ticks == 300 || self.raid_cooldown_ticks % 20 == 0 {
-                        self.update_players(world);
+                        self.update_players_with_actions(world, emit);
                     }
 
                     self.raid_cooldown_ticks -= 1;
@@ -792,7 +919,7 @@ impl Raid {
             }
 
             if self.ticks_active.is_multiple_of(20) {
-                self.update_players(world);
+                self.update_players_with_actions(world, emit);
                 self.update_living_raiders(world);
                 let alive = self.get_total_raiders_alive();
                 if alive > 0 && alive <= 2 {
@@ -803,7 +930,7 @@ impl Raid {
                 } else {
                     self.bossbar.title = TextComponent::translate("event.minecraft.raid", []);
                 }
-                self.update_bossbar(world);
+                self.update_bossbar_with_actions(world, emit);
             }
 
             while self.should_spawn_group() {
@@ -813,8 +940,8 @@ impl Raid {
                     .unwrap_or(self.center);
 
                 self.started = true;
-                self.spawn_group(world, spawn_pos);
-                self.play_sound(world, spawn_pos);
+                self.spawn_wave(world, spawn_pos, emit);
+                emit(RaidAction::Horn(spawn_pos));
             }
 
             let raiders_alive = self.get_total_raiders_alive();
@@ -835,15 +962,10 @@ impl Raid {
                     let players = world.players.load();
                     for player in players.iter() {
                         if self.heroes_of_the_village.contains(&player.gameprofile.id) {
-                            player.add_effect(effect.clone());
-                            player.increment_stat(
-                                pumpkin_data::statistic::StatisticCategory::Custom,
-                                pumpkin_data::statistic::CustomStatistic::RaidWin as i32,
-                                1,
-                            );
-                            player.trigger_advancement(
-                                crate::entity::player::advancement::trigger::AdvancementTrigger::HeroOfTheVillage,
-                            );
+                            emit(RaidAction::Victory {
+                                player: player.clone(),
+                                effect: effect.clone(),
+                            });
                         }
                     }
                 }
@@ -851,12 +973,12 @@ impl Raid {
         } else if self.is_over() {
             self.celebration_ticks += 1;
             if self.celebration_ticks >= 600 {
-                self.stop(world);
+                self.stop_with_actions(world, emit);
                 return;
             }
 
             if self.celebration_ticks.is_multiple_of(20) {
-                self.update_players(world);
+                self.update_players_with_actions(world, emit);
                 if self.is_victory() {
                     self.bossbar.health = 0.0;
                     self.bossbar.title =
@@ -865,7 +987,7 @@ impl Raid {
                     self.bossbar.title =
                         TextComponent::translate("event.minecraft.raid.defeat.full", []);
                 }
-                self.update_bossbar(world);
+                self.update_bossbar_with_actions(world, emit);
             }
         }
     }
@@ -1018,25 +1140,33 @@ impl Raids {
     }
 
     pub fn tick(&mut self, world: &Arc<World>) {
+        self.tick_with_actions(world, &mut |action| action.apply(world));
+    }
+
+    pub(super) fn tick_with_actions(
+        &mut self,
+        world: &Arc<World>,
+        emit: &mut dyn FnMut(RaidAction),
+    ) {
         self.tick_counter += 1;
 
         let raids_enabled = world.level_info.load().game_rules.raids;
         let mut stopped_ids = Vec::new();
         for (&id, raid) in &mut self.raid_map {
             if !raids_enabled {
-                raid.stop(world);
+                raid.stop_with_actions(world, emit);
             }
             // Like vanilla, a raid that stops during its tick is removed on the next one.
             if raid.is_stopped() {
                 stopped_ids.push(id);
             } else {
-                raid.tick(world);
+                raid.tick_with_actions(world, emit);
             }
         }
 
         for id in stopped_ids {
             if let Some(mut raid) = self.raid_map.remove(&id) {
-                raid.remove_all_players(world);
+                raid.clear_players(world, emit);
             }
         }
     }

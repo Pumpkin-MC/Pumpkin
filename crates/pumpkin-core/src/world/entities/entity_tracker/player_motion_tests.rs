@@ -292,7 +292,12 @@ async fn coalesced_player_move_batches_and_skips_viewers_paired_after_snapshot()
     }
     entity.set_pos(Vector3::new(12.0, 64.0, 10.0));
     tracked.mark_player_move_dirty();
-    EntityTracker::update_tracked(&world, std::slice::from_ref(&tracked), &extra_players);
+    EntityTracker::update_tracked(
+        &world,
+        std::slice::from_ref(&tracked),
+        &extra_players,
+        false,
+    );
     let batched_existing = packets(&viewer, &mut viewer_reader).await?;
     let batched_late = packets(&late_viewer, &mut late_reader).await?;
     assert_eq!(batched_existing.len(), 1);

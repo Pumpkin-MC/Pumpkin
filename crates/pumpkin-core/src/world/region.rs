@@ -37,7 +37,10 @@ use pumpkin_scheduler::{
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
-use pumpkin_world::{region::RegionBatch, world::BlockFlags};
+use pumpkin_world::{
+    region::{DeferredRegions, RegionBatch},
+    world::BlockFlags,
+};
 use rustc_hash::FxHashMap;
 use thiserror::Error;
 
@@ -182,6 +185,18 @@ fn transfer_owners(
     Ok(owners.into_values().collect())
 }
 
+fn execute_transfer<T>(
+    context: &RegionContext,
+    _retained: pumpkin_scheduler::RegionInvocationGuard,
+    work: impl FnOnce() -> T,
+) -> Result<T, SchedulerError> {
+    context.execute(|| {
+        // A region can stop while the job waits for a worker or the execution permit.
+        let _active = context.retain()?;
+        Ok(work())
+    })
+}
+
 /// A split or merge can retire a region while its updates are waiting.
 /// Only a batch whose callback never started can be retried in full.
 enum RegionGroupResult<T, R> {
@@ -244,43 +259,50 @@ impl World {
                 })
             {
                 let world = self.clone();
-                self.level
-                    .spawn_task(async move {
-                        let Some(_ticket) = world.level.retain_chunk(target.chunk_position()).await
-                        else {
-                            return;
-                        };
-                        if entity.get_entity().teleport_revision() != request {
-                            return;
-                        }
-                        let result = world
-                            .run_entity_transition(
-                                entity,
-                                world.clone(),
-                                target,
-                                Vec::new(),
-                                move |world, entity| {
-                                    // A newer teleport may have won while we waited for either owner.
-                                    if entity.get_entity().teleport_revision() != request {
-                                        return;
-                                    }
-                                    entity.teleport_with_cause(
-                                        position,
-                                        yaw,
-                                        pitch,
-                                        world.clone(),
-                                        TeleportCause::Plugin,
-                                    );
-                                },
-                            )
-                            .await;
-                        if let Err(error) = result
-                            && !error.is_owner_unavailable()
-                        {
-                            tracing::warn!("Failed to teleport entity to {target:?}: {error}");
-                        }
-                    })
-                    .ok_or(SchedulerError::Stopped)?;
+                let started = self.level.spawn_detached(async move {
+                    let Some(_ticket) = world.level.retain_chunk(target.chunk_position()).await
+                    else {
+                        return;
+                    };
+                    if entity.get_entity().teleport_revision() != request {
+                        return;
+                    }
+                    // Loading may need shutdown to cancel the request. Once admitted,
+                    // the teleport must finish before the final save.
+                    let Some(admission) = world.admit_transfer(&world) else {
+                        return;
+                    };
+                    let result = world
+                        .run_entity_transition(
+                            entity,
+                            world.clone(),
+                            target,
+                            Vec::new(),
+                            move |world, entity| {
+                                let _admission = admission;
+                                // A newer teleport may have won while waiting for either owner.
+                                if entity.get_entity().teleport_revision() != request {
+                                    return;
+                                }
+                                entity.teleport_with_cause(
+                                    position,
+                                    yaw,
+                                    pitch,
+                                    world.clone(),
+                                    TeleportCause::Plugin,
+                                );
+                            },
+                        )
+                        .await;
+                    if let Err(error) = result
+                        && !error.is_owner_unavailable()
+                    {
+                        tracing::warn!("Failed to teleport entity to {target:?}: {error}");
+                    }
+                });
+                if !started {
+                    return Err(SchedulerError::Stopped.into());
+                }
                 return Ok(());
             }
         }
@@ -338,15 +360,105 @@ impl World {
                 move |context, retained| async move {
                     // A submitted job still needs its reservations if the waiter is cancelled.
                     executor
-                        .run(move || {
-                            let _retained = retained;
-                            context.execute(|| work(&world, &moving))
-                        })
-                        .await
+                        .run(move || execute_transfer(&context, retained, || work(&world, &moving)))
+                        .await?
                 },
             )
             .await?;
         Ok(result.transpose()?)
+    }
+
+    /// Returns `false` when the transfer needs another attempt on the next world tick.
+    pub(super) async fn run_pending_transfer(
+        self: &Arc<Self>,
+        turn: Option<(
+            &DeferredRegions,
+            std::time::Instant,
+            &mut super::shared_gameplay::SharedTurn,
+        )>,
+        entity: Arc<dyn EntityBase>,
+        destination: Arc<Self>,
+        position: BlockPos,
+        extra: Vec<Arc<dyn EntityBase>>,
+        work: impl FnOnce(&Arc<Self>, &Arc<dyn EntityBase>) + Send + 'static,
+    ) -> Result<bool, RegionAccessError> {
+        use super::shared_gameplay::{TurnAdmission, TurnScope};
+        use futures::FutureExt;
+
+        let Some(admission) = self.admit_transfer(&destination) else {
+            return Ok(false);
+        };
+        // The worker must hold admission even if the caller cancels its future.
+        let work = move |world: &Arc<Self>, entity: &Arc<dyn EntityBase>| {
+            let _admission = admission;
+            work(world, entity);
+        };
+        let Some((deferred, deadline, transfers)) = turn else {
+            return self
+                .run_entity_transition(entity, destination, position, extra, work)
+                .await
+                .map(|_| true);
+        };
+        if entity.get_entity().is_removed() || !Arc::ptr_eq(&entity.get_entity().world.load(), self)
+        {
+            return Ok(true);
+        }
+        let chunk = position.chunk_position();
+        if Arc::ptr_eq(self, &destination) && deferred.contains_chunk(chunk) {
+            return Ok(false);
+        }
+        if destination.regions().region_at(chunk).is_none() {
+            destination
+                .level
+                .maintain_regions_for([chunk])
+                .now_or_never()
+                .unwrap_or(Ok(()))?;
+        }
+        let owners = match transfer_owners(&entity, &destination, position, &extra) {
+            Err(SchedulerError::InactiveRegionContext) => return Ok(false),
+            result => result?,
+        };
+        if owners.iter().any(|owner| deferred.contains(owner.route())) {
+            return Ok(false);
+        }
+        transfers
+            .run_in(
+                self,
+                TurnScope::Owners(owners),
+                TurnAdmission::Retry(deadline),
+                move |world, context| {
+                    let Some(context) = context else {
+                        return Err(SchedulerError::InactiveRegionContext);
+                    };
+                    match world.owns_transfer(context, &entity, &destination, position, &extra) {
+                        Ok(true) => {
+                            work(world, &entity);
+                            Ok(true)
+                        }
+                        Ok(false) | Err(SchedulerError::InactiveRegionContext) => Ok(false),
+                        Err(error) => Err(error),
+                    }
+                },
+            )
+            .await
+    }
+
+    fn owns_transfer(
+        self: &Arc<Self>,
+        context: &RegionContext,
+        entity: &Arc<dyn EntityBase>,
+        destination: &Arc<Self>,
+        position: BlockPos,
+        extra: &[Arc<dyn EntityBase>],
+    ) -> Result<bool, SchedulerError> {
+        if entity.get_entity().is_removed() || !Arc::ptr_eq(&entity.get_entity().world.load(), self)
+        {
+            return Ok(false);
+        }
+        let required = transfer_owners(entity, destination, position, extra)?;
+        Ok(required
+            .iter()
+            .all(|owner| context.contains_route(owner.route())))
     }
 
     /// Keeps the regions involved in a transfer locked across calls that can suspend.
@@ -396,16 +508,7 @@ impl World {
                 let pending = &mut pending;
                 RegionOwner::run_group(owners, |context| async move {
                     let invocation = context.retain()?;
-                    if entity.get_entity().is_removed()
-                        || !Arc::ptr_eq(&entity.get_entity().world.load(), self)
-                    {
-                        return Ok(None);
-                    }
-                    let required = transfer_owners(entity, destination, position, extra)?;
-                    if required
-                        .iter()
-                        .any(|owner| !context.contains_route(owner.route()))
-                    {
+                    if !self.owns_transfer(&context, entity, destination, position, extra)? {
                         return Ok(None);
                     }
                     let work = pending
@@ -446,6 +549,32 @@ impl World {
                 }
                 Err(error) => return Err(error.into()),
             }
+        }
+    }
+
+    // ASYNC: The owner may retire before admission. Only retry unfinished turns.
+    pub(super) async fn run_single_region_group<T, F>(
+        self: &Arc<Self>,
+        route: RegionRoute,
+        turns: Vec<T>,
+        work: F,
+    ) -> Result<Vec<T>, RegionAccessError>
+    where
+        T: Send + 'static,
+        F: Fn(&Arc<Self>, &RegionContext, Vec<T>) -> Result<Vec<T>, SchedulerError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        if self.regions().is_closed() {
+            return Err(SchedulerError::Stopped.into());
+        }
+        let executor = CpuExecutor::shared(CpuWorkClass::Simulation)?;
+        match self
+            .run_tick_group(vec![route], turns, &executor, Arc::new(work))
+            .await?
+        {
+            RegionGroupResult::Finished(turns) | RegionGroupResult::Retired(turns) => Ok(turns),
         }
     }
 
@@ -777,14 +906,7 @@ impl World {
         input: T,
         work: impl FnOnce(&Arc<Self>, T),
     ) -> Result<Option<T>, SchedulerError> {
-        use futures::FutureExt;
-
-        let Some(_map) = self
-            .regions()
-            .lock_region_map()
-            .now_or_never()
-            .transpose()?
-        else {
+        let Some(_map) = self.regions().try_lock_region_map() else {
             return Ok(Some(input));
         };
         let owners = self.regions().owners();
@@ -793,17 +915,11 @@ impl World {
             return Ok(None);
         }
         let mut pending = Some(input);
-        let batch = &mut pending;
-        // The callback never suspends. A pending poll means we're still
-        // acquiring regions and no part of the batch has run.
-        RegionOwner::run_group(owners, |context| async move {
-            let _invocation = context.retain()?;
-            let input = batch.take().ok_or(SchedulerError::InactiveRegionContext)?;
-            context.execute(|| work(self, input));
-            Ok(())
-        })
-        .now_or_never()
-        .transpose()?;
+        RegionOwner::try_run_group(owners, |_| {
+            if let Some(input) = pending.take() {
+                work(self, input);
+            }
+        })?;
         Ok(pending)
     }
 
@@ -954,8 +1070,17 @@ impl World {
         P: Fn(&T) -> Vector2<i32> + Send + Sync + 'static,
         F: Fn(&Arc<Self>, T) + Send + Sync + 'static,
     {
-        self.run_batches(items, move |item| Some(chunk(item)), false, work)
-            .await
+        self.run_batches(
+            items,
+            move |item| Some(chunk(item)),
+            false,
+            move |world, items| {
+                for item in items {
+                    work(world, item);
+                }
+            },
+        )
+        .await
     }
 
     pub(super) async fn run_batches<T, F, P>(
@@ -968,7 +1093,7 @@ impl World {
     where
         T: Send + 'static,
         P: Fn(&T) -> Option<Vector2<i32>> + Send + Sync + 'static,
-        F: Fn(&Arc<Self>, T) + Send + Sync + 'static,
+        F: Fn(&Arc<Self>, Vec<T>) + Send + Sync + 'static,
     {
         let batches = self
             .collect_region_batches(items, &chunk, skip_stale)
@@ -978,9 +1103,7 @@ impl World {
             Arc::new(chunk),
             skip_stale,
             Arc::new(move |world: &Arc<Self>, items: Vec<T>| {
-                for item in items {
-                    work(world, item);
-                }
+                work(world, items);
                 0
             }),
         )
@@ -1202,7 +1325,7 @@ impl World {
     }
 }
 
-#[derive(Debug, Error)]
+#[derive(Clone, Debug, Error)]
 pub enum RegionAccessError {
     #[error("Chunk {x}, {z} has no published region")]
     Unavailable { x: i32, z: i32 },
@@ -1213,6 +1336,19 @@ pub enum RegionAccessError {
 }
 
 impl RegionAccessError {
+    pub(crate) const fn can_skip_turn(&self) -> bool {
+        matches!(
+            self,
+            Self::Unavailable { .. }
+                | Self::Scheduler(
+                    SchedulerError::StaleRegion { .. }
+                        | SchedulerError::RegionBusy { .. }
+                        | SchedulerError::QueueFull { .. }
+                        | SchedulerError::QueueBytesFull { .. }
+                )
+        )
+    }
+
     pub(crate) const fn is_owner_unavailable(&self) -> bool {
         matches!(
             self,
@@ -1360,6 +1496,40 @@ impl RegionWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn queued_transfer_rechecks_stopped_owners_before_running() -> Result<(), SchedulerError>
+    {
+        let [source, destination] = [1, 2].map(|id| {
+            RegionOwner::new(
+                RegionRoute {
+                    id: RegionDomainId::new(id),
+                    generation: 1,
+                },
+                (),
+            )
+        });
+        let (context, retained) = RegionOwner::run_group(
+            vec![source.clone(), destination.clone()],
+            |context| async move {
+                let retained = context.retain()?;
+                Ok((context, retained))
+            },
+        )
+        .await?;
+        let peer = if context.route() == source.route() {
+            destination
+        } else {
+            source
+        };
+        peer.stop();
+        assert!(matches!(
+            execute_transfer(&context, retained, || panic!("transfer ran after stop")),
+            Err(SchedulerError::Stopped)
+        ));
+        peer.join().await?;
+        Ok(())
+    }
 
     #[test]
     fn small_regions_share_jobs_and_large_regions_run_alone() {

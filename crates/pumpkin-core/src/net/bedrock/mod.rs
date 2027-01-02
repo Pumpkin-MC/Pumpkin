@@ -10,7 +10,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use tracing::{debug, error, warn};
@@ -175,6 +175,8 @@ pub struct BedrockStreamingPack {
 
 type TranslatedPacket = (Option<Bytes>, Vec<Bytes>);
 
+const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// Frames a raw Bedrock packet as `VarUInt(packet_id) + payload` for the outgoing queue.
 #[must_use]
 pub fn frame_raw_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {
@@ -225,6 +227,7 @@ pub struct BedrockClient {
     pub be_clients: Arc<Mutex<HashMap<SocketAddr, Arc<Self>>>>,
 
     tasks: TaskTracker,
+    task_scope: pumpkin_scheduler::WaitScope,
     rt_handle: tokio::runtime::Handle,
     outgoing_packet_queue_send: UnboundedSender<OutgoingPacket>,
     /// FIFO queue of serialized packets for the network
@@ -266,7 +269,8 @@ pub struct BedrockClient {
     pub(crate) stonecutter_recipes: ArcSwap<Box<[pumpkin_data::bedrock_recipe::StonecutterRecipe]>>,
     pub blob_cache: std::sync::Mutex<blob_cache::BlobCache>,
     pub streaming_packs: std::sync::Mutex<HashMap<String, BedrockStreamingPack>>,
-    /// An notifier that is triggered when this client is closed.
+    closing: AtomicBool,
+    flushing_disconnect: AtomicBool,
     close_token: CancellationToken,
     last_seen: Arc<AtomicCell<std::time::Instant>>,
     incoming_game_packet_send: Sender<RawPacket>,
@@ -319,6 +323,7 @@ impl BedrockClient {
             network_writer: Arc::new(RwLock::new(BedrockBatchEncoder::new())),
             network_reader: Mutex::new(BedrockBatchDecoder::new()),
             tasks: TaskTracker::new(),
+            task_scope: pumpkin_scheduler::WaitScope::default(),
             rt_handle,
             outgoing_packet_queue_send: send,
             outgoing_packet_queue_recv: Mutex::new(Some(recv)),
@@ -341,6 +346,8 @@ impl BedrockClient {
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
             stonecutter_recipes: ArcSwap::default(),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
+            closing: AtomicBool::new(false),
+            flushing_disconnect: AtomicBool::new(false),
             close_token: CancellationToken::new(),
             last_seen: Arc::new(AtomicCell::new(std::time::Instant::now())),
             incoming_game_packet_send: incoming_send,
@@ -386,6 +393,7 @@ impl BedrockClient {
             network_writer: self.network_writer.clone(),
             network_reader: Mutex::new(BedrockBatchDecoder::new()),
             tasks: TaskTracker::new(),
+            task_scope: pumpkin_scheduler::WaitScope::default(),
             rt_handle: self.rt_handle.clone(),
             outgoing_packet_queue_send: self.outgoing_packet_queue_send.clone(),
             outgoing_packet_queue_recv: Mutex::new(None),
@@ -408,6 +416,8 @@ impl BedrockClient {
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
             stonecutter_recipes: ArcSwap::default(),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
+            closing: AtomicBool::new(false),
+            flushing_disconnect: AtomicBool::new(false),
             close_token: CancellationToken::new(),
             last_seen: self.last_seen.clone(),
             incoming_game_packet_send: incoming_send,
@@ -626,6 +636,9 @@ impl BedrockClient {
     }
 
     pub fn try_kick(&self, reason: DisconnectReason, message: String) {
+        if self.is_closed() {
+            return;
+        }
         warn!("Closing connection for {}: {message}", self.address);
         let packet = CDisconnect::new(reason as i32, message);
         if let Some(data) = self
@@ -634,16 +647,29 @@ impl BedrockClient {
             .and_then(|data| self.translate_outgoing(data, false).0)
         {
             let packet_len = data.len();
-            let _ = self.pending_bytes.fetch_add(packet_len, Ordering::AcqRel);
-            let _ = self.outgoing_packet_queue_send.send(OutgoingPacket::normal(
-                data,
-                self.sub_client_id,
-                self.id,
-            ));
+            let mut packet = OutgoingPacket::normal(data, self.sub_client_id, self.id);
+            if !self.is_sub_client() {
+                if self.flushing_disconnect.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+                // Keep the session open until the disconnect flushes or times out.
+                let (sent, written) = oneshot::channel();
+                packet.completion = Some(sent);
+                let session = self.session.clone();
+                self.tasks.spawn_on(
+                    self.task_scope.detached(async move {
+                        if tokio::time::timeout(DISCONNECT_TIMEOUT, written).await == Ok(Ok(())) {
+                            let _ = session.flush_reliable(DISCONNECT_TIMEOUT).await;
+                        }
+                        session.close().await;
+                    }),
+                    &self.rt_handle,
+                );
+            }
+            self.pending_bytes.fetch_add(packet_len, Ordering::AcqRel);
+            self.queue_outgoing(packet, packet_len);
         }
-        if !self.close_token.is_cancelled() {
-            self.close_token.cancel();
-        }
+        self.close_token.cancel();
     }
 
     pub async fn kick(self: &Arc<Self>, reason: DisconnectReason, message: String) {
@@ -689,10 +715,7 @@ impl BedrockClient {
 
     async fn finish_disconnect(&self, packet: CDisconnect) {
         self.send_packet(&packet).await;
-        let _ = self
-            .session
-            .flush_reliable(std::time::Duration::from_secs(1))
-            .await;
+        let _ = self.session.flush_reliable(DISCONNECT_TIMEOUT).await;
         self.close().await;
     }
 
@@ -981,17 +1004,12 @@ impl BedrockClient {
         if self.is_closed() {
             return None;
         }
-        let prev_bytes = self.pending_bytes.fetch_add(packet_len, Ordering::AcqRel);
-        let new_bytes = prev_bytes.saturating_add(packet_len);
-
-        if new_bytes > MAX_PENDING_BYTES {
-            decrement_pending_bytes(&self.pending_bytes, packet_len);
-            if !self.is_closed() {
+        if let Err(new_bytes) = super::try_reserve(&self.pending_bytes, packet_len) {
+            if super::defer_disconnect(&self.closing, &self.close_token, &self.rt_handle) {
                 warn!(
                     "Bedrock client {} outbound packet buffer overflow ({} bytes > {} bytes). Closing connection.",
                     self.address, new_bytes, MAX_PENDING_BYTES
                 );
-                self.close_token.cancel();
             }
             return None;
         }
@@ -1342,7 +1360,6 @@ impl BedrockClient {
     }
 
     pub async fn close(&self) {
-        let already_cancelled = self.close_token.is_cancelled();
         self.close_token.cancel();
         if self.parent.is_some() {
             // Always detach the slot even when `try_kick()` already cancelled the token.
@@ -1361,20 +1378,33 @@ impl BedrockClient {
         for sub in active_subs {
             sub.close_token.cancel();
         }
-        if already_cancelled {
-            return;
+        {
+            let mut clients = self.be_clients.lock().await;
+            if clients
+                .get(&self.address)
+                .is_some_and(|entry| std::ptr::eq(entry.as_ref(), self))
+            {
+                clients.remove(&self.address);
+            }
         }
-        self.session.close().await;
-        self.be_clients.lock().await.remove(&self.address);
+        if !self.flushing_disconnect.load(Ordering::Acquire) {
+            self.session.close().await;
+        }
     }
 
+    /// Waits for the connection's tasks unless the caller is one of them.
     pub async fn await_tasks(&self) {
+        if self.task_scope.is_current() {
+            return;
+        }
         self.tasks.close();
         self.tasks.wait().await;
     }
 
     pub fn is_closed(&self) -> bool {
-        self.close_token.is_cancelled() || self.session.is_closed()
+        self.closing.load(Ordering::Acquire)
+            || self.close_token.is_cancelled()
+            || self.session.is_closed()
     }
 
     pub fn enqueue_spawn_packet(&self, entity: &dyn crate::entity::EntityBase) {
@@ -1428,7 +1458,9 @@ impl BedrockClient {
                     return Ok(());
                 }
 
-                self.handle_game_packet(game_packet.packet).await?;
+                if !self.handle_game_packet(game_packet.packet).await {
+                    break;
+                }
                 continue;
             }
 
@@ -1699,11 +1731,19 @@ impl BedrockClient {
         }
     }
 
-    async fn handle_game_packet(&self, packet: RawPacket) -> Result<(), Error> {
-        if let Err(err) = self.incoming_game_packet_send.send(packet).await {
-            debug!("Failed to send game packet to session task: {err}");
+    async fn handle_game_packet(&self, packet: RawPacket) -> bool {
+        match self
+            .close_token
+            .run_until_cancelled(self.incoming_game_packet_send.send(packet))
+            .await
+        {
+            Some(Ok(())) => true,
+            Some(Err(err)) => {
+                debug!("Failed to send game packet to session task: {err}");
+                false
+            }
+            None => false,
         }
-        Ok(())
     }
 
     async fn translate_incoming_login(
@@ -1736,6 +1776,15 @@ impl BedrockClient {
         self: &Arc<Self>,
         server: &Arc<Server>,
     ) -> PacketHandlerResult {
+        // Pending logins have no player for shutdown to kick.
+        tokio::select! {
+            biased;
+            () = server.stop_token.cancelled() => PacketHandlerResult::Stop,
+            result = self.login(server) => result,
+        }
+    }
+
+    async fn login(self: &Arc<Self>, server: &Arc<Server>) -> PacketHandlerResult {
         while let Some(packet) = self.get_packet().await {
             if packet.id == SRequestNetworkSettings::PACKET_ID {
                 let payload = &mut Cursor::new(&packet.payload);
@@ -2086,7 +2135,10 @@ impl BedrockClient {
         if self.close_token.is_cancelled() {
             None
         } else {
-            Some(self.tasks.spawn_on(task, &self.rt_handle))
+            Some(
+                self.tasks
+                    .spawn_on(self.task_scope.track(task), &self.rt_handle),
+            )
         }
     }
 }
@@ -2095,6 +2147,120 @@ impl BedrockClient {
 mod tests {
     use super::*;
     use pumpkin_protocol::bedrock::client::biome_definition_list::CBiomeDefinitionList;
+
+    #[tokio::test]
+    async fn overflow_releases_a_blocked_receiver_and_unregisters_the_session()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let client = nethernet::test_client(&server).await?;
+        client
+            .be_clients
+            .lock()
+            .await
+            .insert(client.address, client.clone());
+        let input = &client.incoming_game_packet_send;
+        let _full = input.try_reserve_many(input.max_capacity())?;
+        let mut receive = std::pin::pin!(client.session.recv());
+        let mut send = std::pin::pin!(client.handle_game_packet(RawPacket {
+            id: SText::PACKET_ID,
+            payload: Bytes::new(),
+        }));
+        assert!(futures::poll!(&mut receive).is_pending());
+        assert!(futures::poll!(&mut send).is_pending());
+
+        client
+            .pending_bytes
+            .store(MAX_PENDING_BYTES, Ordering::Release);
+        assert!(!client.try_enqueue_raw_packet_direct(SText::PACKET_ID as u16, &[1]));
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            client.await_close_interrupt(),
+        )
+        .await?;
+        client.close().await;
+        assert!(client.be_clients.lock().await.is_empty());
+        assert!(futures::poll!(&mut send).is_ready());
+        assert!(matches!(
+            futures::poll!(&mut receive),
+            std::task::Poll::Ready(None)
+        ));
+
+        let replacement = nethernet::test_client(&server).await?;
+        client
+            .be_clients
+            .lock()
+            .await
+            .insert(client.address, replacement.clone());
+        client.close().await;
+        assert!(Arc::ptr_eq(
+            &client.be_clients.lock().await[&client.address],
+            &replacement
+        ));
+        replacement.close().await;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn server_stop_releases_an_idle_bedrock_login() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let client = nethernet::test_client(&server).await?;
+        let mut login = Box::pin(client.handle_login_sequence(&server));
+        assert!(futures::poll!(&mut login).is_pending());
+        server.stop();
+        assert!(matches!(
+            futures::poll!(&mut login),
+            std::task::Poll::Ready(PacketHandlerResult::Stop)
+        ));
+        client.close().await;
+        client.await_tasks().await;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_queued_bedrock_kick_flushes_only_the_main_connection()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let client = nethernet::test_client(&server).await?;
+        let mut queue = client
+            .outgoing_packet_queue_recv
+            .lock()
+            .await
+            .take()
+            .ok_or("Missing Bedrock writer")?;
+        let guest = client.new_sub_client(SubClient::SubClient0, &server);
+        client
+            .sub_clients
+            .lock()
+            .unwrap()
+            .insert(guest.sub_client_id, guest.clone());
+        guest.try_kick(DisconnectReason::Kicked, "Guest".into());
+        guest.close().await;
+        guest.await_tasks().await;
+        assert_eq!(queue.try_recv()?.target_sub_client, guest.sub_client_id);
+        assert!(!guest.is_registered_in_parent());
+        assert!(!client.is_closed());
+
+        client.try_kick(DisconnectReason::Shutdown, "Shutdown".into());
+        let disconnect = queue.try_recv()?;
+        assert_eq!(disconnect.target_sub_client, SubClient::Main);
+        client.close().await;
+        assert!(!client.session.is_closed());
+        disconnect
+            .completion
+            .ok_or("Missing disconnect acknowledgment")?
+            .send(())
+            .map_err(|()| "Writer acknowledgment was dropped")?;
+        client.await_tasks().await;
+        assert!(client.session.is_closed());
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[test]
     fn embedded_and_standalone_actions_only_check_the_blocks_they_use() {
