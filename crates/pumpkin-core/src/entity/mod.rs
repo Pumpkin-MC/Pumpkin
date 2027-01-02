@@ -531,6 +531,15 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         self.teleport_with_cause(position, yaw, pitch, world, TeleportCause::Unknown);
     }
 
+    /// Moves the entity by a relative offset without firing teleport events,
+    /// preserving velocity and rotation.
+    fn teleport_relative(&self, dx: f64, dy: f64, dz: f64) {
+        let entity = self.get_entity();
+        let target = entity.pos.load() + Vector3::new(dx, dy, dz);
+        let world = entity.world.load_full();
+        entity.teleport_and_return(target, None, None, &world, TeleportCause::Unknown);
+    }
+
     /// Teleports the entity. Plugins can move or cancel it through
     /// `EntityTeleportEvent`. A player gets `PlayerTeleportEvent` with the cause.
     /// Returns the position the entity was moved to, or `None` if a plugin

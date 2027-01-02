@@ -194,7 +194,15 @@ mod tests {
         plugin::{BoxFuture, EventPriority, EventRwHandler},
         server::Server,
     };
-    use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use pumpkin_data::{dimension::Dimension, entity::EntityType, packet::CURRENT_MC_VERSION};
+    use pumpkin_protocol::{
+        MultiVersionJavaPacket,
+        java::{
+            client::play::{CKeepAlive, CPlayerPosition},
+            packet_decoder::TCPNetworkDecoder,
+        },
+        ser::NetworkReadExt,
+    };
     use pumpkin_util::PermissionLvl;
     use pumpkin_world::chunk::ChunkData;
     use std::sync::{
@@ -223,6 +231,48 @@ mod tests {
         }
     }
 
+    async fn assert_relative_teleport_packet(
+        player: &crate::entity::player::Player,
+        peer: tokio::io::DuplexStream,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const MARKER: i64 = 42;
+        let client = player.client.java().ok_or("Expected Java client")?;
+        let marker = client.serialize_packet(&CKeepAlive::new(MARKER))?;
+        assert!(client.try_enqueue_packet_data_unobserved(marker));
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let packets = test_support::read_java_packets_through_marker(
+            &mut decoder,
+            CURRENT_MC_VERSION,
+            MARKER,
+        )
+        .await?;
+        let pos_id = CPlayerPosition::to_id(CURRENT_MC_VERSION);
+        let packet = packets
+            .iter()
+            .rfind(|packet| packet.id == pos_id)
+            .ok_or("Missing CPlayerPosition packet")?;
+        let mut payload = packet.payload.as_ref();
+        payload.get_var_int()?;
+        let position = (
+            payload.get_f64_be()?,
+            payload.get_f64_be()?,
+            payload.get_f64_be()?,
+        );
+        let delta = (
+            payload.get_f64_be()?,
+            payload.get_f64_be()?,
+            payload.get_f64_be()?,
+        );
+        let yaw = payload.get_f32_be()?;
+        let pitch = payload.get_f32_be()?;
+        let relatives = payload.get_i32_be()?;
+        assert_eq!(position, (0.0, 0.0625, 0.0));
+        assert_eq!(delta, (0.0, 0.0, 0.0));
+        assert_eq!((yaw, pitch), (0.0, 0.0));
+        assert_eq!(relatives, 0x1ff);
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn trample_event_can_preserve_farmland_for_players_and_mobs()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -234,11 +284,12 @@ mod tests {
             .level
             .loaded_chunks
             .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
-        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Trampler")?;
+        let (player, peer) = test_support::java_sound_recipient(&server, &world, "Trampler")?;
         player.permission_lvl.store(PermissionLvl::Four);
         let landing_pos = Vector3::new(8.5, 65.0, 8.5);
         player.get_entity().set_pos(landing_pos);
         let cow = CowEntity::new(Entity::new(world.clone(), landing_pos, &EntityType::COW));
+        world.spawn_entity_non_save(cow.clone());
         let handler = Arc::new(Handler {
             cancel: AtomicBool::new(true),
             seen: Mutex::new(Vec::new()),
@@ -279,6 +330,7 @@ mod tests {
         }
 
         handler.cancel.store(false, Ordering::Relaxed);
+        cow.get_entity().set_pos(Vector3::new(8.5, 64.9375, 8.5));
         FarmlandBlock.on_landed_upon(OnLandedUponArgs {
             world: &world,
             block: &Block::FARMLAND,
@@ -286,6 +338,23 @@ mod tests {
             entity: cow.as_ref(),
         });
         assert_eq!(world.get_block(&pos), &Block::DIRT);
+        assert_eq!(cow.get_entity().pos.load().y, 65.0);
+
+        world.set_block_state(
+            &pos,
+            Block::FARMLAND.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        player.get_entity().set_pos(Vector3::new(8.5, 64.9375, 8.5));
+        FarmlandBlock.on_landed_upon(OnLandedUponArgs {
+            world: &world,
+            block: &Block::FARMLAND,
+            fall_distance: 2.0,
+            entity: &*player,
+        });
+        assert_eq!(world.get_block(&pos), &Block::DIRT);
+        assert_eq!(player.get_entity().pos.load().y, 65.0);
+        assert_relative_teleport_packet(&player, peer).await?;
         server.shutdown().await;
         Ok(())
     }
