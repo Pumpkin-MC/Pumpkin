@@ -179,7 +179,7 @@ pub fn update_position(player: &Arc<Player>) {
     schedule_chunk_cleanup(&world, chunks_to_clean);
 
     if !loading_chunks.is_empty() {
-        world.spawn_world_entity_chunks(player.clone(), loading_chunks);
+        world.spawn_world_entity_chunks(player, loading_chunks);
     }
 }
 

@@ -5,20 +5,14 @@ use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::server::Server;
 use crate::world::World;
-use crate::world::chunks::chunker;
-use bytes::BufMut;
 use pumpkin_config::BasicConfiguration;
-use pumpkin_data::data_component_impl::EquipmentSlot;
-use pumpkin_data::packet::CURRENT_MC_VERSION;
-use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use pumpkin_inventory::screen_handler::InventoryPlayer;
 use pumpkin_protocol::bedrock::client::set_actor_data::{CSetActorData, PropertySyncData};
-use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::codec::var_ulong::VarULong;
 use pumpkin_protocol::java::client::play::{
-    CGameEvent, CLogin, CPlayerSpawnPosition, CRecipeBookAdd, CRecipeBookSettings,
-    CSetEntityMetadata, CSetEquipment, CSetSelectedSlot, GameEvent, Metadata, PlayerSpawnData,
+    CGameEvent, CLogin, CPlayerSpawnPosition, CRecipeBookSettings, CSetSelectedSlot, GameEvent,
+    PlayerSpawnData,
 };
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
@@ -179,114 +173,28 @@ impl World {
         if client.is_closed() || server.stop_token.is_cancelled() {
             return false;
         }
-        chunker::update_position(player);
-        if !self.send_center_chunk(player).await
-            || client.is_closed()
+        if !self
+            .send_login_position(player, server, position, yaw, pitch)
+            .await
             || server.stop_token.is_cancelled()
         {
             return false;
         }
 
-        debug!("Sending player teleport to {}", player.gameprofile.name);
-        player.request_teleport(position, yaw, pitch);
-
-        // Vanilla pairs after the teleport; range, watched section and chunk readiness need the spawn position.
-        self.pair_new_player_with_tracked_entities(player);
-
         // Vanilla `level.addNewPlayer`: in-range viewers get the spawn from the tracker.
         self.entity_tracker
             .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
 
-        // Broadcast metadata to Java players so they can correctly interact with the new player
-        let skin_parts = player.config.load().skin_parts;
-
-        self.broadcast_skin_parts(
-            &[player.gameprofile.id],
-            entity_id,
-            skin_parts,
-            &CSetActorData {
-                target_runtime_id: VarULong(entity_id as u64),
-                actor_data: player.get_entity().bedrock_metadata(),
-                synced_properties: PropertySyncData {
-                    int_entries_list: HashMap::new(),
-                    float_entries_list: HashMap::new(),
-                },
-                tick: VarULong(0),
+        self.broadcast_bedrock_actor_data(player.gameprofile.id, || CSetActorData {
+            target_runtime_id: VarULong(entity_id as u64),
+            actor_data: player.get_entity().bedrock_metadata(),
+            synced_properties: PropertySyncData {
+                int_entries_list: HashMap::new(),
+                float_entries_list: HashMap::new(),
             },
-        );
+            tick: VarULong(0),
+        });
 
-        // Sync existing players' world-local entity data.
-        let id = player.gameprofile.id;
-        for existing_player in self
-            .players
-            .load()
-            .iter()
-            .filter(|c| c.gameprofile.id != id)
-        {
-            let config = existing_player.config.load();
-            let mut buf = Vec::new();
-            {
-                let meta = Metadata::new(
-                    pumpkin_data::tracked_data::player::PLAYER_MODE_CUSTOMISATION,
-                    config.skin_parts,
-                );
-                let _ = meta.write(&mut buf, &CURRENT_MC_VERSION);
-            };
-            {
-                let meta = Metadata::new(
-                    pumpkin_data::tracked_data::player::PLAYER_MODE_CUSTOMIZATION_ID,
-                    config.skin_parts,
-                );
-                let _ = meta.write(&mut buf, &CURRENT_MC_VERSION);
-            };
-            drop(config);
-            // END
-            buf.put_u8(255);
-            client
-                .enqueue_client_packet(&CSetEntityMetadata::new(
-                    existing_player.get_entity().entity_id.into(),
-                    buf.into(),
-                ))
-                .await;
-
-            {
-                let held_item = existing_player.inventory.held_item();
-                let equipment_list = {
-                    let mut equipment_list =
-                        vec![(EquipmentSlot::MAIN_HAND.discriminant(), held_item.clone())];
-
-                    let equipment_guard = existing_player
-                        .inventory
-                        .entity_equipment
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    for (slot, item_stack) in &equipment_guard.equipment {
-                        equipment_list.push((slot.discriminant(), item_stack.clone()));
-                    }
-                    equipment_list
-                };
-
-                let equipment: Vec<(i8, ItemStackSerializer)> = equipment_list
-                    .iter()
-                    .map(|(slot, stack)| (*slot, ItemStackSerializer::from(stack.clone())))
-                    .collect();
-
-                let je_packet = CSetEquipment::new(existing_player.entity_id().into(), equipment);
-
-                let be_mob_equipment = pumpkin_protocol::bedrock::client::CMobEquipment {
-                    target_runtime_id: (existing_player.entity_id() as u64).into(),
-                    item: (&held_item).into(),
-                    slot: 0,
-                    selected_slot: 0,
-                    container_id: 0,
-                };
-
-                player
-                    .client
-                    .enqueue_packet_editioned(&je_packet, &be_mob_equipment)
-                    .await;
-            }
-        }
         player.send_client_information();
 
         player.send_abilities_update();
@@ -383,7 +291,7 @@ impl World {
 
         player.send_active_effects();
         player.breath_manager.send_air_supply(player);
-        self.send_player_equipment(player);
+        self.send_bedrock_player_equipment(player);
         player
             .living_entity
             .send_current_equipment_attribute_modifiers();
@@ -398,9 +306,7 @@ impl World {
             if let Ok(data) = java_client.serialize_packet(&settings_packet) {
                 java_client.send_packet_now(data).await;
             }
-            let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
-            let add_packet = CRecipeBookAdd::new(true, &dynamic_recipes);
-            if let Ok(data) = java_client.serialize_packet(&add_packet) {
+            if let Ok(data) = server.recipe_manager.replacement_book() {
                 java_client.send_packet_now(data).await;
             }
         }

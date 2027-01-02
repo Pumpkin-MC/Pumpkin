@@ -231,6 +231,7 @@ impl World {
         server: &Server,
         player: &Arc<Player>,
         route: RegionRoute,
+        terrain_deadline: Option<std::time::Instant>,
     ) -> bool {
         let turn = PlayerTurn::new(0, player.clone());
         if !turn.active(self, false)
@@ -242,7 +243,7 @@ impl World {
         {
             return false;
         }
-        player.tick(server);
+        player.tick_with_chunk_deadline(server, terrain_deadline);
         true
     }
 
@@ -451,9 +452,8 @@ impl World {
         packets: bool,
         work: &PlayerAction,
     ) -> Result<Vec<PlayerTurn>, SchedulerError> {
-        let _batch = packets.then(|| {
-            crate::net::java::PacketBatch::new(turns.iter().map(|turn| turn.player.as_ref()))
-        });
+        let _batch =
+            packets.then(|| self.packet_batch(turns.iter().map(|turn| turn.player.as_ref())));
         let mut retry = Vec::new();
         for mut turn in turns {
             if !turn.active(self, packets) {

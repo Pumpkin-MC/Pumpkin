@@ -22,13 +22,16 @@ use std::io::Write;
 /// This includes heightmaps, the actual block and biome data (organized into sections),
 /// block entities (like signs or chests), and the light level information for both
 /// sky and block light.
-pub struct CChunkData<'a> {
+pub type CChunkData<'a> = ChunkPacket<'a, [SectionBiomePalette]>;
+pub(in crate::net) type PackedChunk<'a> = ChunkPacket<'a, PackedBiomes>;
+
+pub struct ChunkPacket<'a, B: ?Sized> {
     pub chunk: &'a ChunkData,
-    pub biomes: &'a [SectionBiomePalette],
+    pub biomes: &'a B,
     pub has_skylight: bool,
 }
 
-impl MultiVersionJavaPacket for CChunkData<'_> {
+impl<B: ?Sized> MultiVersionJavaPacket for ChunkPacket<'_, B> {
     fn to_id(version: JavaMinecraftVersion) -> i32 {
         LEVEL_CHUNK_WITH_LIGHT.to_id(version)
     }
@@ -49,7 +52,56 @@ impl<'a> CChunkData<'a> {
     }
 }
 
-impl ClientPacket for CChunkData<'_> {
+// All supported Java versions use the same biome palette format.
+pub(in crate::net) struct PackedBiomes {
+    bytes: Box<[u8]>,
+    ends: Box<[usize]>,
+}
+
+impl PackedBiomes {
+    pub(in crate::net) fn encode(sections: &[SectionBiomePalette]) -> Result<Self, WritingError> {
+        let mut bytes = Vec::new();
+        let mut ends = Vec::with_capacity(sections.len());
+        for section in sections {
+            write_palette(&mut bytes, section.convert_network())?;
+            ends.push(bytes.len());
+        }
+        Ok(Self {
+            bytes: bytes.into_boxed_slice(),
+            ends: ends.into_boxed_slice(),
+        })
+    }
+
+    pub(in crate::net) fn size(&self) -> usize {
+        self.bytes.len() + size_of_val(self.ends.as_ref())
+    }
+}
+
+trait WriteBiomes {
+    fn write_section(&self, index: usize, out: &mut Vec<u8>) -> Result<(), WritingError>;
+}
+
+fn missing_biomes(index: usize) -> WritingError {
+    WritingError::Message(format!("no upscaled biomes for section {index}"))
+}
+
+impl WriteBiomes for PackedBiomes {
+    fn write_section(&self, index: usize, out: &mut Vec<u8>) -> Result<(), WritingError> {
+        let end = *self.ends.get(index).ok_or_else(|| missing_biomes(index))?;
+        let start = if index == 0 { 0 } else { self.ends[index - 1] };
+        out.extend_from_slice(&self.bytes[start..end]);
+        Ok(())
+    }
+}
+
+impl WriteBiomes for [SectionBiomePalette] {
+    fn write_section(&self, index: usize, out: &mut Vec<u8>) -> Result<(), WritingError> {
+        let palette = self.get(index).ok_or_else(|| missing_biomes(index))?;
+        write_palette(out, palette.convert_network())
+    }
+}
+
+impl<B: WriteBiomes + ?Sized> ClientPacket for ChunkPacket<'_, B> {
     fn write_packet_data(
         &self,
         mut write: impl Write,
@@ -93,10 +145,8 @@ impl ClientPacket for CChunkData<'_> {
                 sections_buf.write_i16_be(block_palette.liquid_block_count() as i16)?;
                 write_palette(&mut sections_buf, block_palette.convert_network())?;
 
-                let biomes = self.biomes.get(section_index).ok_or_else(|| {
-                    WritingError::Message(format!("no upscaled biomes for section {section_index}"))
-                })?;
-                write_palette(&mut sections_buf, biomes.convert_network())?;
+                self.biomes
+                    .write_section(section_index, &mut sections_buf)?;
             }
             for mut trial in trials {
                 if trial.is_active(&block_sections, chunk.section.min_y) {
@@ -126,7 +176,7 @@ impl ClientPacket for CChunkData<'_> {
     }
 }
 
-impl CChunkData<'_> {
+impl<B: ?Sized> ChunkPacket<'_, B> {
     fn write_block_entities(
         &self,
         mut write: impl Write,

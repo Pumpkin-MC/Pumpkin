@@ -11,12 +11,10 @@ use crate::world::World;
 use crate::world::entities::entity_tracker;
 use pumpkin_data::translation;
 use pumpkin_protocol::bedrock::client::player_list::CPlayerList;
-use pumpkin_protocol::bedrock::client::remove_actor::CRemoveActor;
 use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::codec::var_long::VarLong;
 use pumpkin_protocol::java;
 use pumpkin_protocol::java::client::play::{
-    CPlayerInfoUpdate, CRemoveEntities, CRemovePlayerInfo, InitChat, PlayerAction, PlayerInfoFlags,
+    CPlayerInfoUpdate, CRemovePlayerInfo, InitChat, PlayerAction, PlayerInfoFlags,
 };
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
@@ -187,10 +185,6 @@ impl World {
         if !left_credits && let Some(ref player) = removed_player {
             self.entity_tracker
                 .remove_entity(player.as_ref() as &dyn EntityBase, self);
-            self.broadcast_editioned(
-                &CRemoveEntities::new(&[player.entity_id().into()]),
-                &CRemoveActor::new(VarLong(i64::from(player.entity_id()))),
-            );
         }
         if let Some(ref player) = removed_player {
             if fire_event {

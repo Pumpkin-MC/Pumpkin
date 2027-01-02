@@ -515,6 +515,7 @@ async fn player_world_change_waits_for_destination_ownership()
     let owner = destination.regions().owner(route)?;
     let held = owner.begin(route).await?;
     let stale = super::entity_tracker::TrackingBatch {
+        partial: false,
         players: vec![player.clone()],
         entities: source
             .entity_tracker
@@ -671,7 +672,7 @@ async fn player_chunk_completion_retries_after_region_merge()
         .run_player_chunk_job(
             player.clone(),
             super::region::PlayerChunks::Watched(missing),
-            |_, _| (),
+            |_, _, _| (),
         )
         .await?;
     assert_eq!(skipped, None);
@@ -680,7 +681,7 @@ async fn player_chunk_completion_retries_after_region_merge()
     let mut completion = std::pin::pin!(world.run_player_chunk_job(
         player.clone(),
         super::region::PlayerChunks::Delivery(vec![Vector2::new(0, 0), Vector2::new(192, 0)]),
-        |world, player| {
+        |world, player, _| {
             let route = world
                 .regions()
                 .published_region_for_member(player.get_entity().region_member())
@@ -716,6 +717,149 @@ async fn player_chunk_completion_retries_after_region_merge()
 }
 
 #[tokio::test]
+async fn a_delivery_only_pairs_actors_still_in_the_chunks_it_reserved()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::region::PlayerChunks;
+    use crate::entity::ai::test_support::{java_sound_recipient, regional_server};
+    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
+    let folder = tempfile::tempdir()?;
+    let server = regional_server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let (player, _peer) = java_sound_recipient(&server, &world, "Pair")?;
+    let here = Vector3::new(8.0, 64.0, 8.0);
+    let next = Vector3::new(24.0, 64.0, 8.0);
+    let first = Vector2::new(0, 0);
+    let second = Vector2::new(1, 0);
+    player.get_entity().set_pos(here);
+    player
+        .watched_section
+        .store(Cylindrical::new(first, player.config.load().view_distance));
+    let spawn = |pos| {
+        let cow = CowEntity::new(Entity::new(world.clone(), pos, &EntityType::COW));
+        assert!(world.add_entity_silent(cow.clone()));
+        world
+            .entity_tracker
+            .get_tracked_entity(cow.get_entity().entity_id)
+            .unwrap()
+    };
+    let leaving = spawn(here);
+    let arriving = spawn(next);
+    load_player_regions(&world, &[first, second]).await?;
+    for pos in [first, second] {
+        player
+            .chunk_sender
+            .lock()
+            .unwrap()
+            .mark_sent_out_of_band(pos);
+    }
+
+    let a = leaving.clone();
+    let b = arriving.clone();
+    world
+        .run_player_chunk_job(
+            player.clone(),
+            PlayerChunks::Delivery(vec![first]),
+            move |world, player, batch| {
+                a.entity.get_entity().set_pos(next);
+                b.entity.get_entity().set_pos(here);
+                batch.apply(&player, &world, |_| true);
+            },
+        )
+        .await?
+        .ok_or("Delivery did not run")?;
+
+    let id = &player.gameprofile.id;
+    assert!(!leaving.is_seen_by(id));
+    assert!(!arriving.is_seen_by(id));
+    let refreshed = world
+        .entity_tracker
+        .chunk_pairings(&player, &world, &[first, second]);
+    refreshed.apply(&player, &world, |chunk| *chunk == first);
+    assert!(arriving.is_seen_by(id));
+    assert!(!leaving.is_seen_by(id));
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn chunk_jobs_recheck_the_source_of_an_actor_arriving_above_build_height()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::region::PlayerChunks;
+    use crate::entity::ai::test_support::{java_sound_recipient, regional_server};
+    use pumpkin_scheduler::RegionContext;
+    use pumpkin_util::math::vector2::Vector2;
+    use std::time::Duration;
+
+    let folder = tempfile::tempdir()?;
+    let server = regional_server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let (player, _peer) = java_sound_recipient(&server, &world, "Delivery")?;
+    player.get_entity().set_pos(Vector3::new(8.0, 64.0, 8.0));
+    let target = player.get_entity().chunk_pos.load();
+    let cow = CowEntity::new(Entity::new(
+        world.clone(),
+        Vector3::new(2048.0, 64.0, 8.0),
+        &EntityType::COW,
+    ));
+    assert!(world.add_entity_silent(cow.clone()));
+    let origin = cow.get_entity().chunk_pos.load();
+    let distant = Vector2::new(256, 0);
+    load_player_regions(&world, &[target, origin, distant]).await?;
+    let directory = world.regions();
+    let destination = directory.region_at(target).ok_or("Missing destination")?;
+    let source = directory.region_at(origin).ok_or("Missing source")?;
+    let other = directory
+        .region_at(distant)
+        .ok_or("Missing remote region")?;
+    assert_ne!(source, destination);
+    let holds_source = move |_: Arc<super::World>, _: Arc<Player>, _| {
+        let context = RegionContext::current()?;
+        assert!(context.contains_route(destination));
+        assert!(!context.contains_route(other));
+        Some(context.contains_route(source))
+    };
+
+    // The loaded neighbor keeps this unloaded chunk in the region.
+    let unloaded = Vector2::new(distant.x + 1, distant.y);
+    assert_eq!(directory.region_at(unloaded), Some(other));
+    assert!(!world.level.is_chunk_loaded(&unloaded));
+    let held = directory.owner(destination)?.begin(destination).await?;
+    let mut delivery = std::pin::pin!(world.run_player_chunk_job(
+        player.clone(),
+        PlayerChunks::Delivery(vec![target, unloaded]),
+        holds_source,
+    ));
+    assert!(futures::poll!(&mut delivery).is_pending());
+    cow.get_entity()
+        .set_pos(Vector3::new(8.0, f64::from(world.get_top_y()) + 1.0, 8.0));
+    let member = cow.get_entity().region_member();
+    assert_eq!(directory.region_for_member(member), Some(destination));
+    assert_eq!(directory.published_region_for_member(member), Some(source));
+    drop(held);
+
+    let limit = Duration::from_secs(5);
+    let delivery = tokio::time::timeout(limit, delivery).await??;
+    assert_eq!(delivery.flatten(), Some(true));
+    let activation =
+        world.run_player_chunk_job(player.clone(), PlayerChunks::Watched(target), holds_source);
+    assert_eq!(
+        tokio::time::timeout(limit, activation).await??.flatten(),
+        Some(true)
+    );
+
+    world.level.maintain_regions().await?;
+    let settled =
+        world.run_player_chunk_job(player, PlayerChunks::Delivery(vec![target]), holds_source);
+    assert_eq!(
+        tokio::time::timeout(limit, settled).await??.flatten(),
+        Some(false)
+    );
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn player_chunk_delivery_keeps_its_result_when_the_region_merges()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::entity::ai::test_support::{java_sound_recipient, regional_server};
@@ -736,7 +880,7 @@ async fn player_chunk_delivery_keeps_its_result_when_the_region_merges()
     let mut delivery = std::pin::pin!(world.run_player_chunk_job(
         player.clone(),
         super::region::PlayerChunks::Delivery(vec![origin]),
-        move |_, selected| {
+        move |_, selected, _| {
             assert!(started.send(()).is_ok());
             assert!(resume.recv_timeout(limit).is_ok());
             selected.entity_id()
@@ -1641,8 +1785,8 @@ async fn a_spawn_during_a_recount_counts_once_towards_the_cap()
     ));
     let category = EntityType::COW.category;
     let chunks = (289 + category.max - 1) / category.max;
-    world.refresh_spawn_state(|| {
-        let state = SpawnState::new(chunks, &world.entities, &world);
+    world.refresh_spawn_state(|actors| {
+        let state = SpawnState::from_roster(chunks, actors, &world);
         if world.entities.load().is_empty() {
             assert!(world.add_entity_silent(cow.clone()));
         }
@@ -1691,8 +1835,8 @@ async fn a_recount_during_registration_counts_the_entity_before_publication()
             // Replace the state while the first count is in progress.
             if !self.1.swap(true, Ordering::Relaxed) {
                 let max = EntityType::COW.category.max;
-                world.refresh_spawn_state(|| {
-                    SpawnState::new((289 + max - 1) / max, &world.entities, &world)
+                world.refresh_spawn_state(|actors| {
+                    SpawnState::from_roster((289 + max - 1) / max, actors, &world)
                 });
             }
             assert!(

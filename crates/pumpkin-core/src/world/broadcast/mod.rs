@@ -1,5 +1,6 @@
 //! Packet fan-out from `World` to its players: all players, everyone but one, or players watching a chunk.
 
+mod batch;
 mod chat;
 mod entity;
 
@@ -8,38 +9,94 @@ use crate::{
     entity::{EntityBase, player::Player},
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
 };
-use bytes::BufMut;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
-use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
 use pumpkin_protocol::{BClientPacket, ClientPacket};
 use pumpkin_util::math::vector2::Vector2;
 use std::sync::Arc;
 use tracing::error;
 
 impl World {
+    pub(crate) fn observes_packets(&self) -> bool {
+        use crate::plugin::server::packet::PacketSentEvent;
+        self.server
+            .upgrade()
+            .is_none_or(|server| server.plugin_manager.has_handlers::<PacketSentEvent>())
+    }
+
     pub fn broadcast_java_clients<'a, P: ClientPacket>(
         packet: &P,
         recipients: impl Iterator<Item = &'a JavaClient>,
     ) {
-        let mut packet_data = None;
-        for recipient in recipients {
-            let data = match &packet_data {
-                Some(data) => data,
-                None => match JavaClient::encode_packet(packet) {
-                    Ok(data) => packet_data.insert(data),
-                    Err(pumpkin_protocol::ser::WritingError::UnsupportedVersion(_)) => return,
-                    Err(err) => {
-                        error!(
-                            "Failed to serialize packet {}: {}",
-                            std::any::type_name::<P>(),
-                            err
-                        );
-                        return;
-                    }
-                },
-            };
-            recipient.try_enqueue_packet(data.clone());
+        Self::broadcast_java_update(packet, recipients, || true, |_| false);
+    }
+
+    pub(in crate::world) fn encode_java_update<P: ClientPacket>(
+        packet: &P,
+    ) -> Option<bytes::Bytes> {
+        match JavaClient::encode_packet(packet) {
+            Ok(data) => Some(data),
+            Err(pumpkin_protocol::ser::WritingError::UnsupportedVersion(_)) => None,
+            Err(err) => {
+                error!(
+                    "Failed to serialize packet {}: {}",
+                    std::any::type_name::<P>(),
+                    err
+                );
+                None
+            }
         }
+    }
+
+    fn broadcast_java_update<'a, P: ClientPacket>(
+        packet: &P,
+        recipients: impl Iterator<Item = &'a JavaClient>,
+        observed: impl FnOnce() -> bool,
+        group: impl FnOnce(&bytes::Bytes) -> bool,
+    ) {
+        let mut recipients = recipients.peekable();
+        if recipients.peek().is_none() {
+            return;
+        }
+        if let Some(data) = Self::encode_java_update(packet) {
+            // Check for observers after serialization because a native serializer can register one.
+            Self::send_java_update(&data, recipients, observed(), group);
+        }
+    }
+
+    pub(in crate::world) fn send_java_update<'a>(
+        data: &bytes::Bytes,
+        recipients: impl Iterator<Item = &'a JavaClient>,
+        observed: bool,
+        group: impl FnOnce(&bytes::Bytes) -> bool,
+    ) {
+        if !observed && group(data) {
+            return;
+        }
+        for recipient in recipients {
+            if !observed && recipient.version.load() == CURRENT_MC_VERSION {
+                recipient.enqueue_unobserved_update(data, None);
+            } else {
+                recipient.try_enqueue_packet(data.clone());
+            }
+        }
+    }
+
+    pub(in crate::world) fn broadcast_java_subset<'a, P: ClientPacket>(
+        &self,
+        packet: &P,
+        players: impl Iterator<Item = &'a Arc<Player>>,
+    ) {
+        let clients: Vec<_> = players
+            .filter(|player| player.client.java().is_some())
+            .map(|player| &player.client)
+            .collect();
+        let recipients = clients.iter().filter_map(|client| client.java());
+        Self::broadcast_java_update(
+            packet,
+            recipients,
+            || self.observes_packets(),
+            |data| crate::net::java::PacketBatch::send_filtered(&clients, data),
+        );
     }
 
     pub(crate) fn broadcast_java_players<'a, P: ClientPacket>(
@@ -114,7 +171,7 @@ impl World {
         be_packet: &B,
     ) {
         let players = self.players.load();
-        Self::broadcast_java_players(
+        self.broadcast_java_subset(
             je_packet,
             players
                 .iter()
@@ -134,51 +191,20 @@ impl World {
         );
     }
 
-    /// Broadcasts the skin layers of a player, encoding the metadata for each Java client's own
-    /// protocol version since the tracked data index differs between versions.
-    pub(in crate::world) fn broadcast_skin_parts<B: BClientPacket>(
+    pub(in crate::world) fn broadcast_bedrock_actor_data<B: BClientPacket>(
         &self,
-        except: &[uuid::Uuid],
-        entity_id: i32,
-        skin_parts: u8,
-        be_packet: &B,
+        except: uuid::Uuid,
+        packet: impl FnOnce() -> B,
     ) {
         let players = self.players.load();
-        let mut java_recipients = Vec::new();
-        let mut bedrock_recipients = Vec::new();
-
-        for p in players.iter() {
-            if except.contains(&p.gameprofile.id) {
-                continue;
-            }
-            match p.client.as_ref() {
-                ClientPlatform::Java(java_client) => java_recipients.push(java_client),
-                ClientPlatform::Bedrock(be_client) => bedrock_recipients.push(be_client),
-                ClientPlatform::SimulatedPlayer(_) => {}
-            }
+        let mut recipients = players
+            .iter()
+            .filter(|p| p.gameprofile.id != except)
+            .filter_map(|p| p.client.bedrock())
+            .peekable();
+        if recipients.peek().is_some() {
+            Self::broadcast_bedrock_grouped(&packet(), recipients);
         }
-
-        if !java_recipients.is_empty() {
-            let version = CURRENT_MC_VERSION;
-            let mut buf = Vec::new();
-            for meta in [
-                Metadata::new(
-                    pumpkin_data::tracked_data::player::PLAYER_MODE_CUSTOMISATION,
-                    skin_parts,
-                ),
-                Metadata::new(
-                    pumpkin_data::tracked_data::player::PLAYER_MODE_CUSTOMIZATION_ID,
-                    skin_parts,
-                ),
-            ] {
-                let _ = meta.write(&mut buf, &version);
-            }
-            buf.put_u8(255);
-            let packet = CSetEntityMetadata::new(entity_id.into(), buf.into());
-            Self::broadcast_java_clients(&packet, java_recipients.into_iter());
-        }
-
-        Self::broadcast_bedrock_grouped(be_packet, bedrock_recipients.into_iter());
     }
 
     /// Broadcasts a packet to all connected players within the world, excluding the specified players.

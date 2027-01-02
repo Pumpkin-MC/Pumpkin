@@ -20,6 +20,23 @@ impl Cylindrical {
         }
     }
 
+    /// Returns bounds that may include chunks beyond the corners of the view.
+    /// Use [`Self::is_within_distance`] for an exact check.
+    #[must_use]
+    pub fn chunk_bounds(self) -> (Vector2<i32>, Vector2<i32>) {
+        let radius = i32::from(self.view_distance.get()) + 2;
+        (
+            Vector2::new(
+                self.center.x.saturating_sub(radius),
+                self.center.y.saturating_sub(radius),
+            ),
+            Vector2::new(
+                self.center.x.saturating_add(radius),
+                self.center.y.saturating_add(radius),
+            ),
+        )
+    }
+
     #[inline]
     pub fn changed_chunks(
         old: Self,
@@ -122,7 +139,9 @@ mod test {
             cylinder.view_distance = NonZero::new(view_distance).unwrap();
             let bound = view_distance as i32 + 1;
 
+            let (min, max) = cylinder.chunk_bounds();
             for chunk in cylinder.all_chunks_within() {
+                assert!((min.x..=max.x).contains(&chunk.x) && (min.y..=max.y).contains(&chunk.y));
                 assert!(chunk.x >= -bound && chunk.x <= bound);
                 assert!(chunk.y >= -bound && chunk.y <= bound);
             }

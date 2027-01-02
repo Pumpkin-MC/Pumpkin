@@ -612,8 +612,8 @@ impl World {
 
         let t_players = std::time::Instant::now();
         let encode_budget = time.map_or(std::time::Duration::from_millis(12), |t| t.interval / 4);
-        self.encoded_chunk_cache.begin_tick_budget(encode_budget);
-        self.tick_players(server, &players).await?;
+        self.tick_players(server, &players, Some(t_players + encode_budget))
+            .await?;
         self.encoded_chunk_cache.clear();
         let player_elapsed = t_players.elapsed();
 
@@ -839,9 +839,14 @@ impl World {
         let regional = server.advanced_config.world.region_tick_scheduler
             && !entity_islands::plugins_observe_entity_ticks(&server.plugin_manager);
         let batches = if regional {
-            let deferred = deferred.clone();
-            self.run_simulation(move |world| world.entity_tracker.update_regions(&world, &deferred))
-                .await??
+            let active = self.ticking_chunks(&deferred);
+            let players = players.to_vec();
+            self.run_simulation(move |world| {
+                world
+                    .entity_tracker
+                    .update_regions(&world, &active, &players)
+            })
+            .await??
         } else {
             None
         };
@@ -849,10 +854,11 @@ impl World {
             let players = players.to_vec();
             return self
                 .run_shared_gameplay(move |world| {
-                    for player in players {
-                        player.send_velocity_changes();
-                    }
-                    world.entity_tracker.update_all_except(&world, &deferred);
+                    super::entity_tracker::TrackingBatch::apply_all(
+                        &world,
+                        &players,
+                        &world.ticking_chunks(&deferred),
+                    );
                 })
                 .await;
         };
@@ -1159,12 +1165,13 @@ impl World {
         self: &Arc<Self>,
         server: &Arc<Server>,
         players: &[Arc<crate::entity::player::Player>],
+        terrain_deadline: Option<std::time::Instant>,
     ) -> Result<(), super::region::RegionAccessError> {
         let ticking_server = server.clone();
         let push_entities = server.tick_rate_manager.runs_normally();
         if server.advanced_config.world.region_tick_scheduler {
             self.run_player_batches(players.to_vec(), move |_, player| {
-                player.tick(&ticking_server);
+                player.tick_with_chunk_deadline(&ticking_server, terrain_deadline);
             })
             .await?;
             self.maintain_regions().await?;
@@ -1185,7 +1192,7 @@ impl World {
             let serial_for_plugins = plugins_observe_world_tick(&server.plugin_manager);
             if serial_for_plugins {
                 self.run_player_batches(players.clone(), move |_, player| {
-                    player.tick(&ticking_server);
+                    player.tick_with_chunk_deadline(&ticking_server, terrain_deadline);
                 })
                 .await?;
                 self.run_all_regions(move |world| {
@@ -1209,13 +1216,13 @@ impl World {
                     drop(phase_guard);
                     for player in &players {
                         if Arc::ptr_eq(&player.world(), &world) {
-                            player.tick(&ticking_server);
+                            player.tick_with_chunk_deadline(&ticking_server, terrain_deadline);
                         }
                     }
                 } else if players.len() <= 1 {
                     for player in &players {
                         if Arc::ptr_eq(&player.world(), &world) {
-                            player.tick(&ticking_server);
+                            player.tick_with_chunk_deadline(&ticking_server, terrain_deadline);
                         }
                     }
                 } else {
@@ -1412,7 +1419,7 @@ impl World {
                             unload_hold.with_chunk_read_cache(|| {
                                 for &(_, player) in chunk {
                                     if Arc::ptr_eq(&player.world(), &world) {
-                                        player.tick(&ticking_server);
+                                        player.tick_with_chunk_deadline(&ticking_server, terrain_deadline);
                                     }
                                 }
                             });
@@ -1421,7 +1428,7 @@ impl World {
                     if local_write_players.len() <= 1 {
                         for (_, player) in local_write_players {
                             if Arc::ptr_eq(&player.world(), &world) {
-                                player.tick(&ticking_server);
+                                player.tick_with_chunk_deadline(&ticking_server, terrain_deadline);
                             }
                         }
                     } else {
@@ -1471,7 +1478,7 @@ impl World {
                         groups.par_iter().for_each(|group| {
                             for player in group {
                                 if Arc::ptr_eq(&player.world(), &world) {
-                                    player.tick(&ticking_server);
+                                    player.tick_with_chunk_deadline(&ticking_server, terrain_deadline);
                                 }
                             }
                         });
@@ -1479,7 +1486,7 @@ impl World {
                     drop(unload_hold);
                     for (_, player) in serial_players {
                         if Arc::ptr_eq(&player.world(), &world) {
-                            player.tick(&ticking_server);
+                            player.tick_with_chunk_deadline(&ticking_server, terrain_deadline);
                         }
                     }
                     drop(phase_guard);

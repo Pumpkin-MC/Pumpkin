@@ -218,6 +218,14 @@ impl SynchedEntityData {
         &self,
         version: &JavaMinecraftVersion,
     ) -> Option<Box<[u8]>> {
+        self.pack_non_default(*version, |_| {})
+    }
+
+    pub(crate) fn pack_non_default(
+        &self,
+        version: JavaMinecraftVersion,
+        mut included: impl FnMut(TrackedData),
+    ) -> Option<Box<[u8]>> {
         let items = self
             .items
             .lock()
@@ -230,10 +238,11 @@ impl SynchedEntityData {
                 let before_len = buf.len();
                 if item
                     .serializer
-                    .write(item.tracked.id, item.tracked.r#type, &mut buf, version)
+                    .write(item.tracked.id, item.tracked.r#type, &mut buf, &version)
                     .is_ok()
                     && buf.len() > before_len
                 {
+                    included(item.tracked);
                     has_any = true;
                 }
             }

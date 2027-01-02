@@ -206,25 +206,24 @@ impl World {
         let pad = (f64::from(audible_chunks) + 1.0) * 16.0;
 
         let players = self.players.load_full();
-        let mut recipients = Vec::new();
-        self.entity_index.for_each_player_in_xz(
+        let nearby = self.entity_index.players_in_xz(
             &players,
             position.x - pad,
             position.x + pad,
             position.z - pad,
             position.z + pad,
-            |p| {
-                if except.is_some_and(|id| p.gameprofile.id == id) {
-                    return;
-                }
-                let center = p.get_entity().chunk_pos.load();
-                if is_within_chebyshev_distance(chunk_pos, center, audible_chunks) {
-                    recipients.push(p.clone());
-                }
-            },
         );
-
-        Self::broadcast_java_players(packet, recipients.iter());
+        self.broadcast_java_subset(
+            packet,
+            nearby.filter(|player| {
+                except != Some(player.gameprofile.id)
+                    && is_within_chebyshev_distance(
+                        chunk_pos,
+                        player.get_entity().chunk_pos.load(),
+                        audible_chunks,
+                    )
+            }),
+        );
     }
 
     pub fn play_sound_raw_with_seed(

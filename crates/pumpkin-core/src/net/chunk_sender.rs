@@ -1,15 +1,21 @@
 use bytes::Bytes;
-use crossbeam::atomic::AtomicCell;
+mod biomes;
+mod center;
+pub(crate) use center::CenterChunkReservation;
+mod cache;
+mod sources;
+pub(crate) use cache::ChunkEncodeCache;
 use dashmap::DashMap;
 use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+pub(super) use sources::TerrainRevision;
 use std::collections::VecDeque;
 use std::num::NonZero;
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 use tracing::warn;
 
-use crate::net::java::chunk_data::CChunkData;
+use crate::net::java::chunk_data::{CChunkData, level_chunk::PackedChunk};
 use pumpkin_protocol::java::client::play::CUnloadChunk;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -19,7 +25,7 @@ use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 use pumpkin_world::level::{Level, SyncChunk};
 
 use crate::net::ClientPlatform;
-use crate::net::java::{Enqueued, JavaClient};
+use crate::net::java::{ChunkFrame, Enqueued, JavaClient};
 
 const MIN_CHUNKS_PER_TICK: f32 = 0.01;
 const MAX_CHUNKS_PER_TICK: f32 = 64.0;
@@ -57,13 +63,13 @@ pub struct JavaCommit {
 /// A Java batch end awaiting the writer's delivery result.
 pub struct JavaBatchEnd {
     written: tokio::sync::oneshot::Receiver<bool>,
-    sender_state: Arc<()>,
+    batch_state: Arc<()>,
 }
 
 impl JavaBatchEnd {
-    /// Returns the sender state whose slot must be released if the writer dropped the end.
+    /// Identifies the connection whose slot must be released if the writer dropped the end.
     pub async fn wait_for_unsent(self) -> Option<Arc<()>> {
-        (self.written.await != Ok(true)).then_some(self.sender_state)
+        (self.written.await != Ok(true)).then_some(self.batch_state)
     }
 }
 
@@ -115,6 +121,7 @@ impl ChunkSendOutcome {
 }
 
 pub struct PreparedBatch {
+    pub(crate) offer: u64,
     pub chunks: Vec<PreparedChunk>,
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub biome_zoom_seed: i64,
@@ -128,96 +135,74 @@ pub struct PreparedBatch {
 pub struct EncodedChunk {
     pub position: Vector2<i32>,
     pub payload: Bytes,
+    frame: Arc<ChunkFrame>,
     pub chunk_ref: Weak<ChunkData>,
-    block_revision: u64,
+    sources: Arc<sources::ChunkPacketSources>,
 }
 
 impl EncodedChunk {
-    fn encode(batch: &PreparedBatch, candidate: &PreparedChunk) -> Option<Self> {
+    fn encode(
+        batch: &PreparedBatch,
+        candidate: &PreparedChunk,
+        cache: Option<&biomes::BiomeCache>,
+    ) -> Option<Self> {
         let chunk = &candidate.chunk;
-        // A block change during encoding must invalidate the resulting packet.
-        let block_revision = chunk.section.block_revision();
+        let (sources, input) = sources::ChunkPacketSources::capture(batch, chunk);
         let mut chunk_buf = Vec::with_capacity(32 * 1024);
-        let biomes =
-            CachedChunkBiomeResolver::new(chunk, &batch.loaded_chunks, batch.biome_zoom_seed)
-                .fill_sections();
-        let packet = CChunkData::new(chunk, &biomes, batch.has_skylight);
-        JavaClient::write_packet(&packet, &mut chunk_buf).ok()?;
+        if let Some(cache) = cache {
+            let packed = cache.get(candidate.position, input)?;
+            let packet = PackedChunk {
+                chunk,
+                biomes: packed.as_ref(),
+                has_skylight: batch.has_skylight,
+            };
+            JavaClient::write_packet(&packet, &mut chunk_buf).ok()?;
+        } else {
+            let biomes = input.fill_sections();
+            let packet = CChunkData::new(chunk, &biomes, batch.has_skylight);
+            JavaClient::write_packet(&packet, &mut chunk_buf).ok()?;
+        }
         Some(Self {
             position: candidate.position,
             payload: Bytes::from(chunk_buf),
+            frame: Arc::default(),
             chunk_ref: Arc::downgrade(chunk),
-            block_revision,
+            sources: Arc::new(sources),
         })
     }
 
     #[must_use]
     pub fn is_fresh_for(&self, candidate: &PreparedChunk) -> bool {
-        let Some(held) = self.chunk_ref.upgrade() else {
-            return false;
-        };
-
         self.position == candidate.position
-            && Arc::ptr_eq(&held, &candidate.chunk)
-            && self.block_revision == held.section.block_revision()
+            && std::ptr::eq(self.chunk_ref.as_ptr(), Arc::as_ptr(&candidate.chunk))
+            && self.sources.current(&candidate.chunk)
+    }
+
+    fn fits(&self, batch: &PreparedBatch, candidate: &PreparedChunk) -> bool {
+        self.sources.matches(batch) && self.is_fresh_for(candidate)
     }
 }
 
-#[derive(Default)]
-pub(crate) struct ChunkEncodeCache {
-    pub(crate) chunks: DashMap<Vector2<i32>, EncodedChunk>,
-    deadline: AtomicCell<Option<Instant>>,
-}
-
-impl ChunkEncodeCache {
-    pub(crate) fn clear(&self) {
-        self.chunks.clear();
-        self.deadline.store(None);
+fn encode_ordered(
+    batch: &PreparedBatch,
+    cached: impl Fn(&PreparedChunk) -> Option<EncodedChunk>,
+    encode: impl Fn(&PreparedChunk) -> Option<EncodedChunk> + Send + Sync,
+) -> Vec<EncodedChunk> {
+    // Fully cached batches need no Rayon job.
+    let mut encoded: Vec<_> = batch.chunks.iter().map_while(cached).collect();
+    let remaining = &batch.chunks[encoded.len()..];
+    if !remaining.is_empty() {
+        encoded.par_extend(remaining.par_iter().filter_map(encode));
     }
-
-    pub(crate) fn begin_tick(&self, time: pumpkin_world::region::RegionTickTime) {
-        self.chunks.clear();
-        // Leave time for entities, tracking and block entities after player ticks.
-        self.deadline.store(Some(time.now + time.interval / 4));
-    }
-
-    pub(crate) fn begin_tick_budget(&self, budget: std::time::Duration) {
-        self.chunks.clear();
-        self.deadline.store(Some(Instant::now() + budget));
-    }
-
-    /// Late in a tick, send the nearest ready chunk and any cached chunks
-    /// that follow it. Leave the rest in order for the next tick.
-    pub(crate) fn limit_batch(&self, batch: &mut PreparedBatch) {
-        if batch.chunks.len() <= 1
-            || self
-                .deadline
-                .load()
-                .is_none_or(|deadline| Instant::now() < deadline)
-        {
-            return;
-        }
-        if let Some(index) = batch
-            .chunks
-            .iter()
-            .enumerate()
-            .skip(1)
-            .find_map(|(i, candidate)| {
-                self.chunks
-                    .get(&candidate.position)
-                    .is_none_or(|entry| !entry.is_fresh_for(candidate))
-                    .then_some(i)
-            })
-        {
-            batch.chunks.truncate(index);
-        }
-    }
+    encoded
 }
 
 /// A committed Bedrock dispatch whose packet is still being encoded.
 #[derive(Debug)]
 struct AwaitingDelivery {
     token: u64,
+    /// A superseded dispatch must never retry or count against the new chunk.
+    retry: bool,
     /// The client already held a copy before this dispatch.
     held_before: bool,
     /// Superseded dispatches of the position that may still queue the chunk.
@@ -228,6 +213,10 @@ struct AwaitingDelivery {
 pub struct ChunkSender {
     pub pending_chunks: FxHashSet<Vector2<i32>>,
     sent_chunks: FxHashSet<Vector2<i32>>,
+    /// Tracks the chunk offered at each position so a reload in view invalidates the offer.
+    sources: FxHashMap<Vector2<i32>, Weak<ChunkData>>,
+    source_revision: u64,
+    offer: u64,
     /// Committed Bedrock chunks whose packets are still being encoded.
     awaiting_delivery: FxHashMap<Vector2<i32>, AwaitingDelivery>,
     /// Failed Bedrock encode attempts per chunk.
@@ -241,8 +230,12 @@ pub struct ChunkSender {
     batch_tick: u64,
     /// Monotonic across resets, so a superseded dispatch can never match again.
     next_delivery_token: u64,
-    /// Identity of the sender state that owns the in-flight Java batch slots.
+    /// A spawn claim expires when the player leaves the world.
     sender_state: Arc<()>,
+    center: Weak<()>,
+    spawning: bool,
+    /// Java acknowledges batch ends in connection order, even across world changes.
+    batch_state: Option<Arc<()>>,
     pub in_flight_batches: u16,
     pub desired_rate: f32,
     pub send_quota: f32,
@@ -255,6 +248,9 @@ impl ChunkSender {
         Self {
             pending_chunks: FxHashSet::default(),
             sent_chunks: FxHashSet::default(),
+            sources: FxHashMap::default(),
+            source_revision: 0,
+            offer: 0,
             awaiting_delivery: FxHashMap::default(),
             encode_failures: FxHashMap::default(),
             parked_chunks: FxHashMap::default(),
@@ -262,6 +258,9 @@ impl ChunkSender {
             batch_tick: 0,
             next_delivery_token: 0,
             sender_state: Arc::new(()),
+            center: Weak::new(),
+            spawning: false,
+            batch_state: None,
             in_flight_batches: 0,
             desired_rate: INITIAL_CHUNKS_PER_TICK,
             send_quota: 0.0,
@@ -269,15 +268,48 @@ impl ChunkSender {
         }
     }
 
+    pub(crate) fn reset_for_world(&mut self, level: &Level) {
+        self.clear_chunks();
+        self.source_revision = level.chunk_source_revision();
+    }
+
+    pub(crate) fn claim_spawn(&mut self) -> Option<Arc<()>> {
+        if self.spawning || self.ready_chunks_count() < 5 {
+            return None;
+        }
+        self.spawning = true;
+        Some(self.sender_state.clone())
+    }
+
+    pub(crate) fn spawn_ready(&self, claim: &Arc<()>) -> bool {
+        Arc::ptr_eq(claim, &self.sender_state) && self.ready_chunks_count() >= 5
+    }
+
+    pub(crate) fn release_spawn(&mut self, claim: &Arc<()>) -> bool {
+        if !Arc::ptr_eq(claim, &self.sender_state) {
+            return false;
+        }
+        std::mem::take(&mut self.spawning)
+    }
+
     pub fn reset(&mut self) {
+        self.clear_chunks();
+        self.batch_state = None;
+        self.in_flight_batches = 0;
+    }
+
+    fn clear_chunks(&mut self) {
         self.pending_chunks.clear();
         self.sent_chunks.clear();
+        self.sources.clear();
+        self.offer = self.offer.wrapping_add(1);
         self.awaiting_delivery.clear();
         self.encode_failures.clear();
         self.parked_chunks.clear();
         self.park_queue.clear();
         self.sender_state = Arc::new(());
-        self.in_flight_batches = 0;
+        self.center = Weak::new();
+        self.spawning = false;
         self.send_quota = 0.0;
     }
 
@@ -325,7 +357,7 @@ impl ChunkSender {
             return;
         }
         for &pos in cancelled {
-            if self.pending_chunks.remove(&pos) {
+            if self.eligible(batch, pos) {
                 self.park(pos);
             }
         }
@@ -373,9 +405,11 @@ impl ChunkSender {
                 }
                 continue;
             }
+            let retry = awaiting.retry;
             if let Some(earlier) = awaiting.earlier.pop() {
                 // An earlier dispatch could still queue the chunk, so it stays sent
                 awaiting.token = earlier;
+                awaiting.retry = false;
             } else {
                 let held_before = awaiting.held_before;
                 self.awaiting_delivery.remove(&pos);
@@ -386,6 +420,9 @@ impl ChunkSender {
                 }
             }
 
+            if !retry {
+                continue;
+            }
             let retry = match failure {
                 DeliveryFailure::Cancelled => {
                     self.park(pos);
@@ -435,6 +472,19 @@ impl ChunkSender {
         self.sent_chunks.insert(pos);
     }
 
+    pub(crate) fn mark_center_sent(&mut self, level: &Level, pos: Vector2<i32>, chunk: &SyncChunk) {
+        self.refresh_sources(level);
+        self.mark_sent_out_of_band(pos);
+        self.sources.insert(pos, Arc::downgrade(chunk));
+        if !level
+            .loaded_chunks
+            .get(&pos)
+            .is_some_and(|entry| Arc::ptr_eq(entry.value(), chunk))
+        {
+            self.replace_source(pos);
+        }
+    }
+
     pub const fn on_batch_acknowledged(&mut self, client_requested_rate: f32) -> bool {
         if self.in_flight_batches == 0 {
             return false;
@@ -463,6 +513,8 @@ impl ChunkSender {
     }
 
     pub fn unload_chunk(&mut self, client: &ClientPlatform, pos: Vector2<i32>) {
+        self.offer = self.offer.wrapping_add(1);
+        self.sources.remove(&pos);
         self.pending_chunks.remove(&pos);
         self.awaiting_delivery.remove(&pos);
         self.encode_failures.remove(&pos);
@@ -473,6 +525,74 @@ impl ChunkSender {
         {
             java_client.try_send_packet(&CUnloadChunk::new(pos.x, pos.y));
         }
+    }
+
+    fn replace_source(&mut self, pos: Vector2<i32>) {
+        self.offer = self.offer.wrapping_add(1);
+        self.sources.remove(&pos);
+        self.encode_failures.remove(&pos);
+        if let Some(previous) = self.awaiting_delivery.get_mut(&pos) {
+            previous.retry = false;
+        }
+        self.enqueue_chunk(pos);
+    }
+
+    // New chunks are already pending. Only unloaded or replaced chunks invalidate an offer.
+    fn refresh_sources(&mut self, level: &Level) {
+        let revision = level.chunk_source_revision();
+        if revision == self.source_revision {
+            return;
+        }
+        self.source_revision = revision;
+        let removed: Vec<_> = self
+            .sources
+            .iter()
+            .filter_map(|(&pos, source)| {
+                level
+                    .loaded_chunks
+                    .get(&pos)
+                    .is_none_or(|entry| !std::ptr::eq(Arc::as_ptr(entry.value()), source.as_ptr()))
+                    .then_some(pos)
+            })
+            .collect();
+        for pos in removed {
+            self.replace_source(pos);
+        }
+    }
+
+    fn eligible(&self, batch: &PreparedBatch, pos: Vector2<i32>) -> bool {
+        self.offer == batch.offer
+            && self.pending_chunks.contains(&pos)
+            && self.sources.get(&pos).is_none_or(|source| {
+                batch
+                    .loaded_chunks
+                    .get(&pos)
+                    .is_some_and(|entry| std::ptr::eq(Arc::as_ptr(entry.value()), source.as_ptr()))
+            })
+    }
+
+    fn ready_source(&self, batch: &PreparedBatch, encoded: &EncodedChunk) -> Option<SyncChunk> {
+        let source = encoded.chunk_ref.upgrade()?;
+        (encoded.sources.matches(batch)
+            && encoded.sources.current(&source)
+            && self
+                .sources
+                .get(&encoded.position)
+                .is_none_or(|current| Weak::ptr_eq(current, &encoded.chunk_ref))
+            && self.eligible(batch, encoded.position))
+        .then_some(source)
+    }
+
+    pub(crate) fn current_dispatch(&self, level: &Level, pos: Vector2<i32>, token: u64) -> bool {
+        self.awaiting_delivery
+            .get(&pos)
+            .is_some_and(|delivery| delivery.retry && delivery.token == token)
+            && self.sources.get(&pos).is_some_and(|source| {
+                level
+                    .loaded_chunks
+                    .get(&pos)
+                    .is_some_and(|entry| std::ptr::eq(Arc::as_ptr(entry.value()), source.as_ptr()))
+            })
     }
 
     fn collect_sorted_candidates(
@@ -551,8 +671,12 @@ impl ChunkSender {
         epoch: u32,
         version: JavaMinecraftVersion,
     ) -> Option<PreparedBatch> {
+        if self.center.strong_count() != 0 {
+            return None;
+        }
         self.batch_tick += 1;
         self.release_parked();
+        self.refresh_sources(level);
 
         if version >= JavaMinecraftVersion::V_1_20_2 && self.in_flight_batches >= self.max_in_flight
         {
@@ -571,7 +695,13 @@ impl ChunkSender {
             return None;
         }
 
+        self.offer = self.offer.wrapping_add(1);
+        for candidate in &candidates {
+            self.sources
+                .insert(candidate.position, Arc::downgrade(&candidate.chunk));
+        }
         Some(PreparedBatch {
+            offer: self.offer,
             chunks: candidates,
             loaded_chunks: level.loaded_chunks.clone(),
             biome_zoom_seed: level.biome_zoom_seed(),
@@ -593,12 +723,12 @@ impl ChunkSender {
             .map(|candidate| {
                 let pos = candidate.position;
                 if let Some(cached) = cached_map.get(&pos)
-                    && cached.is_fresh_for(candidate)
+                    && cached.fits(batch, candidate)
                 {
                     return Some(cached.clone());
                 }
 
-                EncodedChunk::encode(batch, candidate)
+                EncodedChunk::encode(batch, candidate, None)
             })
             .collect();
 
@@ -617,32 +747,35 @@ impl ChunkSender {
         cache: &dashmap::DashMap<Vector2<i32>, EncodedChunk>,
     ) -> Vec<EncodedChunk> {
         let cached = |candidate: &PreparedChunk| {
-            let entry = cache.get(&candidate.position)?;
-            entry.is_fresh_for(candidate).then(|| entry.value().clone())
+            let entry = cache.get(&candidate.position)?.value().clone();
+            entry.fits(batch, candidate).then_some(entry)
         };
-        // Players sharing a view can usually reuse the entire batch without a Rayon job.
-        let mut encoded: Vec<_> = batch.chunks.iter().map_while(cached).collect();
-        let remaining = &batch.chunks[encoded.len()..];
-        if remaining.is_empty() {
-            return encoded;
-        }
-        encoded.par_extend(remaining.par_iter().filter_map(|candidate| {
+        encode_ordered(batch, cached, |candidate| {
             if let Some(hit) = cached(candidate) {
                 return Some(hit);
             }
-            let encoded = EncodedChunk::encode(batch, candidate)?;
+            let encoded = EncodedChunk::encode(batch, candidate, None)?;
             cache.insert(encoded.position, encoded.clone());
             Some(encoded)
-        }));
-        encoded
+        })
     }
 
     /// Chunks `encode_batch` dropped stay pending, retried a bounded number of times.
     fn settle_unencoded(&mut self, batch: &PreparedBatch, encoded_chunks: &[EncodedChunk]) {
+        if batch.chunks.len() == encoded_chunks.len()
+            && batch
+                .chunks
+                .iter()
+                .zip(encoded_chunks)
+                .all(|(a, b)| a.position == b.position)
+        {
+            return;
+        }
+        let encoded: FxHashSet<_> = encoded_chunks.iter().map(|chunk| chunk.position).collect();
         for candidate in &batch.chunks {
             let pos = candidate.position;
-            if self.pending_chunks.contains(&pos)
-                && !encoded_chunks.iter().any(|encoded| encoded.position == pos)
+            if !encoded.contains(&pos)
+                && self.eligible(batch, pos)
                 && !self.record_encode_failure(pos)
             {
                 self.pending_chunks.remove(&pos);
@@ -666,7 +799,10 @@ impl ChunkSender {
         }
 
         self.settle_unencoded(batch, encoded_chunks);
-        if encoded_chunks.is_empty() {
+        if !encoded_chunks
+            .iter()
+            .any(|chunk| self.ready_source(batch, chunk).is_some())
+        {
             return commit;
         }
 
@@ -683,19 +819,27 @@ impl ChunkSender {
         };
 
         for chunk in encoded_chunks {
-            if !self.pending_chunks.remove(&chunk.position) {
+            let Some(source) = self.ready_source(batch, chunk) else {
                 continue;
-            }
+            };
 
             let enqueued = match client {
-                ClientPlatform::Java(java_client) => java_client
-                    .try_enqueue_packet_data_tracked(chunk.payload.clone(), batch_start.as_ref()),
+                ClientPlatform::Java(java_client) => java_client.enqueue_chunk(
+                    chunk.payload.clone(),
+                    batch_start.as_ref(),
+                    &chunk.frame,
+                    || chunk.sources.same_chunk(&source),
+                ),
                 ClientPlatform::Bedrock(_) => {
                     client.try_enqueue_packet(chunk.payload.clone());
                     Enqueued::Queued
                 }
                 ClientPlatform::SimulatedPlayer(_) => Enqueued::Queued,
             };
+            if matches!(enqueued, Enqueued::Dropped) && !chunk.sources.same_chunk(&source) {
+                continue;
+            }
+            self.pending_chunks.remove(&chunk.position);
             match enqueued {
                 Enqueued::Queued => {
                     self.encode_failures.remove(&chunk.position);
@@ -737,16 +881,20 @@ impl ChunkSender {
             Enqueued::Queued => None,
             Enqueued::Tracked(written) => Some(JavaBatchEnd {
                 written,
-                sender_state: self.sender_state.clone(),
+                batch_state: self.batch_state.get_or_insert_default().clone(),
             }),
         };
         self.in_flight_batches = self.in_flight_batches.saturating_add(1);
         batch_end
     }
 
-    /// Releases the slot for an unwritten batch end that belongs to the current sender state.
-    pub fn release_unsent_batch(&mut self, sender_state: &Arc<()>) {
-        if Arc::ptr_eq(&self.sender_state, sender_state) {
+    /// Releases an unwritten batch end only if it belongs to this connection.
+    pub fn release_unsent_batch(&mut self, batch_state: &Arc<()>) {
+        if self
+            .batch_state
+            .as_ref()
+            .is_some_and(|state| Arc::ptr_eq(state, batch_state))
+        {
             self.in_flight_batches = self.in_flight_batches.saturating_sub(1);
         }
     }
@@ -767,6 +915,7 @@ impl ChunkSender {
             pos,
             AwaitingDelivery {
                 token: delivery_token,
+                retry: true,
                 held_before,
                 earlier,
             },
@@ -791,9 +940,10 @@ impl ChunkSender {
 
         let mut dispatched_chunks = Vec::with_capacity(batch.chunks.len());
         for candidate in &batch.chunks {
-            if !self.pending_chunks.remove(&candidate.position) {
+            if !self.eligible(batch, candidate.position) {
                 continue;
             }
+            self.pending_chunks.remove(&candidate.position);
 
             let delivery_token = self.begin_delivery(candidate.position);
             dispatched_chunks.push(DispatchedChunk {
@@ -827,17 +977,87 @@ mod tests {
         batch
     }
 
+    #[tokio::test]
+    async fn a_frozen_tick_uses_a_fresh_packet_window() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let cache = &world.encoded_chunk_cache;
+        let mut previous = cache.packets();
+        for _ in 0..2 {
+            assert_eq!(previous.encode(&terrain_batch(3)).len(), 3);
+            server.tick_players_and_network().await?;
+            let current = cache.packets();
+            assert!(!Arc::ptr_eq(&previous, &current));
+            let mut batch = terrain_batch(3);
+            current.limit_batch(&mut batch, None);
+            assert_eq!(batch.chunks.len(), 3);
+            previous = current;
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn a_light_update_alone_invalidates_a_shared_packet() {
+        use pumpkin_world::chunk::format::LightContainer;
+        let batch = terrain_batch(1);
+        let center = &batch.chunks[0];
+        let cache = DashMap::new();
+        let first = ChunkSender::encode_batch_shared(&batch, &cache);
+        center.chunk.light_engine.lock().unwrap().block_light =
+            vec![LightContainer::new_filled(6)].into_boxed_slice();
+        assert!(!first[0].is_fresh_for(center));
+        let next = ChunkSender::encode_batch_shared(&batch, &cache);
+        assert_ne!(first[0].payload, next[0].payload);
+        assert!(next[0].is_fresh_for(center));
+    }
+
+    #[test]
+    fn a_late_heightmap_write_expires_a_packet_encoded_after_the_block_write() {
+        use pumpkin_world::chunk::ChunkHeightmapType;
+        let batch = terrain_batch(1);
+        let center = &batch.chunks[0];
+        let cache = DashMap::new();
+        let first = ChunkSender::encode_batch_shared(&batch, &cache);
+        let min_y = center.chunk.section.min_y;
+        center.chunk.heightmap.lock().unwrap().set(
+            ChunkHeightmapType::WorldSurface,
+            0,
+            0,
+            min_y + 5,
+            min_y,
+        );
+        assert!(!first[0].is_fresh_for(center));
+        let next = ChunkSender::encode_batch_shared(&batch, &cache);
+        assert_ne!(first[0].payload, next[0].payload);
+        assert!(next[0].is_fresh_for(center));
+    }
+
+    #[test]
+    fn a_direct_palette_edit_invalidates_border_biomes() {
+        use pumpkin_world::chunk::palette::BiomePalette;
+        let batch = terrain_batch(1);
+        let center = &batch.chunks[0];
+        let east = ChunkData::empty_sync(1, 0);
+        batch.loaded_chunks.insert(Vector2::new(1, 0), east.clone());
+        let cache = DashMap::new();
+        let first = ChunkSender::encode_batch_shared(&batch, &cache);
+        east.section
+            .biome_sections
+            .write()
+            .unwrap()
+            .fill(BiomePalette::Homogeneous(7));
+        assert!(!first[0].is_fresh_for(center));
+        let next = ChunkSender::encode_batch_shared(&batch, &cache);
+        assert_ne!(first[0].payload, next[0].payload);
+        assert!(next[0].is_fresh_for(center));
+    }
+
     #[test]
     fn exhausted_tick_budget_sends_the_center_and_leaves_the_rest_pending() {
         let cache = ChunkEncodeCache::default();
         let now = Instant::now();
-        let mut time = pumpkin_world::region::RegionTickTime {
-            scheduled: now,
-            now,
-            interval: std::time::Duration::ZERO,
-        };
-        cache.begin_tick(time);
-
         let mut batch = terrain_batch(3);
         let mut sender = ChunkSender::new();
         sender.send_quota = 3.0;
@@ -845,15 +1065,10 @@ mod tests {
             sender.enqueue_chunk(candidate.position);
         }
 
-        cache.limit_batch(&mut batch);
+        cache.packets().limit_batch(&mut batch, Some(now));
         assert_eq!(batch.chunks.len(), 1);
         let center = &batch.chunks[0];
-        let encoded = EncodedChunk {
-            position: center.position,
-            payload: Bytes::new(),
-            chunk_ref: Arc::downgrade(&center.chunk),
-            block_revision: center.chunk.section.block_revision(),
-        };
+        let encoded = EncodedChunk::encode(&batch, center, None).unwrap();
         let client = ClientPlatform::simulated_player(false);
         let commit = sender.commit_batch(&batch, &[encoded], &client, 7);
         assert_eq!(commit.sent, [Vector2::new(0, 0)]);
@@ -861,33 +1076,221 @@ mod tests {
         assert_eq!(sender.pending_chunks.len(), 2);
         assert!(sender.encode_failures.is_empty());
 
-        time.interval = std::time::Duration::from_secs(60);
-        cache.begin_tick(time);
+        cache.clear();
         let mut next = terrain_batch(6);
-        cache.limit_batch(&mut next);
+        cache.packets().limit_batch(
+            &mut next,
+            Some(Instant::now() + std::time::Duration::from_secs(60)),
+        );
         assert_eq!(next.chunks.len(), 6);
+    }
+
+    #[test]
+    fn a_late_cache_miss_leaves_the_remaining_quota_and_chunk_order_intact() {
+        let cache = ChunkEncodeCache::default();
+        let now = Instant::now();
+        let chunk_packets = cache.packets();
+        let mut batch = terrain_batch(4);
+        let cached = chunk_packets.encode(&batch);
+        let mut sender = ChunkSender::new();
+        sender.send_quota = 4.0;
+        for candidate in &batch.chunks {
+            sender.enqueue_chunk(candidate.position);
+        }
+        for i in [0, 2] {
+            batch.chunks[i].chunk.section.set_relative_biome(1, 1, 1, 3);
+        }
+        let packets = chunk_packets.encode_ready(&mut batch, Some(now));
+        assert_eq!(packets.len(), 2);
+        assert_ne!(packets[0].payload, cached[0].payload);
+        assert!(Arc::ptr_eq(&packets[1].frame, &cached[1].frame));
+        let client = ClientPlatform::simulated_player(false);
+        let commit = sender.commit_batch(&batch, &packets, &client, 7);
+        assert_eq!(commit.sent, [Vector2::new(0, 0), Vector2::new(1, 0)]);
+        assert_eq!(sender.send_quota, 2.);
+        assert_eq!(sender.pending_chunks.len(), 2);
+        assert!(sender.encode_failures.is_empty());
     }
 
     #[test]
     fn a_late_batch_keeps_cached_chunks_until_the_first_replacement() {
         let cache = ChunkEncodeCache::default();
-        cache.deadline.store(Some(Instant::now()));
+        let now = Instant::now();
         let mut batch = terrain_batch(4);
-        for candidate in &batch.chunks[1..] {
-            cache.chunks.insert(
-                candidate.position,
-                EncodedChunk {
-                    position: candidate.position,
-                    payload: Bytes::new(),
-                    chunk_ref: Arc::downgrade(&candidate.chunk),
-                    block_revision: candidate.chunk.section.block_revision(),
-                },
-            );
-        }
+        assert_eq!(cache.packets().encode(&batch).len(), 4);
         let _old = std::mem::replace(&mut batch.chunks[2].chunk, ChunkData::empty_sync(2, 0));
-        cache.limit_batch(&mut batch);
+        cache.packets().limit_batch(&mut batch, Some(now));
         assert_eq!(batch.chunks.len(), 2);
         assert_eq!(batch.chunks[1].position, Vector2::new(1, 0));
+    }
+
+    #[test]
+    fn biome_edits_between_viewers_invalidate_the_packet_without_spending_quota() {
+        let batch = terrain_batch(1);
+        let cache = DashMap::new();
+        let center = &batch.chunks[0];
+        let first = ChunkSender::encode_batch_shared(&batch, &cache);
+        center.chunk.section.set_relative_biome(1, 1, 1, 2);
+        assert!(!first[0].is_fresh_for(center));
+        let mut sender = ChunkSender::new();
+        sender.send_quota = 1.0;
+        sender.enqueue_chunk(center.position);
+        let client = ClientPlatform::simulated_player(false);
+        assert!(
+            sender
+                .commit_batch(&batch, &first, &client, 7)
+                .sent
+                .is_empty()
+        );
+        assert_eq!(sender.send_quota, 1.0);
+        assert!(sender.pending_chunks.contains(&center.position));
+        assert!(sender.encode_failures.is_empty());
+        let next = ChunkSender::encode_batch_shared(&batch, &cache);
+        assert_ne!(next[0].payload, first[0].payload);
+        center.chunk.section.set_relative_biome(1, 1, 1, 2);
+        assert!(next[0].is_fresh_for(center));
+        assert_eq!(
+            sender.commit_batch(&batch, &next, &client, 7).sent,
+            [center.position]
+        );
+    }
+
+    #[test]
+    fn chunk_border_biomes_follow_neighbour_arrival_replacement_and_unload() {
+        let mut batch = terrain_batch(1);
+        let east = Vector2::new(1, 0);
+        let neighbour = ChunkData::empty_sync(1, 0);
+        let paint_edge = |id| {
+            for y in 0..neighbour.section.count * 4 {
+                for z in 0..4 {
+                    neighbour.section.set_relative_biome(0, y, z, id);
+                }
+            }
+        };
+        paint_edge(3);
+        let cache = DashMap::new();
+        let read = |batch: &PreparedBatch| {
+            let encoded = ChunkSender::encode_batch_shared(batch, &cache);
+            let direct = ChunkSender::encode_batch(batch, &mut FxHashMap::default());
+            assert_eq!(encoded[0].payload, direct[0].payload);
+            encoded[0].clone()
+        };
+        let absent = read(&batch);
+        batch.loaded_chunks.insert(east, neighbour.clone());
+        let arrived = read(&batch);
+        assert_ne!(arrived.payload, absent.payload);
+        paint_edge(7);
+        assert!(!arrived.is_fresh_for(&batch.chunks[0]));
+        let painted = read(&batch);
+        assert_ne!(painted.payload, arrived.payload);
+        batch
+            .loaded_chunks
+            .insert(east, ChunkData::empty_sync(1, 0));
+        assert!(!painted.is_fresh_for(&batch.chunks[0]));
+        assert_eq!(read(&batch).payload, absent.payload);
+        batch.loaded_chunks.insert(east, neighbour);
+        assert_eq!(read(&batch).payload, painted.payload);
+        batch.loaded_chunks.remove(&east);
+        assert_eq!(read(&batch).payload, absent.payload);
+        batch.has_skylight = false;
+        let dark = read(&batch);
+        assert!(!Arc::ptr_eq(&absent.frame, &dark.frame));
+    }
+
+    #[test]
+    fn a_replaced_block_entity_snapshot_expires_the_current_packet() {
+        let batch = terrain_batch(1);
+        let center = &batch.chunks[0];
+        let cache = DashMap::new();
+        let old = ChunkSender::encode_batch_shared(&batch, &cache);
+        center
+            .chunk
+            .block_entity_snapshot_revision
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        assert!(!old[0].is_fresh_for(center));
+        let next = ChunkSender::encode_batch_shared(&batch, &cache);
+        assert!(!Arc::ptr_eq(&old[0].frame, &next[0].frame));
+    }
+
+    #[test]
+    fn concurrent_terrain_requests_share_one_frame_and_leave_late_results_in_their_tick() {
+        let cache = ChunkEncodeCache::default();
+        let batch = terrain_batch(3);
+        let first = cache.packets();
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            let requests = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        first.encode(&batch)
+                    })
+                })
+                .collect::<Vec<_>>();
+            let frames = requests
+                .into_iter()
+                .map(|task| task.join().unwrap())
+                .collect::<Vec<_>>();
+            for encoded in &frames {
+                assert_eq!(encoded.len(), 3);
+                for (i, packet) in encoded.iter().enumerate() {
+                    assert!(Arc::ptr_eq(&frames[0][i].frame, &packet.frame));
+                    assert_eq!(packet.position, batch.chunks[i].position);
+                }
+            }
+        });
+
+        cache.clear();
+        let current = cache.packets();
+        batch.chunks[0]
+            .chunk
+            .section
+            .set_relative_biome(0, 0, 0, 23);
+        let late = first.encode(&batch);
+        let next = current.encode(&batch);
+        let direct = ChunkSender::encode_batch(&batch, &mut FxHashMap::default());
+        for ((old, current), reference) in late.iter().zip(&next).zip(&direct) {
+            assert!(!Arc::ptr_eq(&old.frame, &current.frame));
+            assert_eq!(current.payload, reference.payload);
+        }
+    }
+
+    #[test]
+    fn packed_biomes_match_fresh_packets_after_adjacent_edits_and_new_block_data() {
+        let mut batch = terrain_batch(1);
+        let cache = ChunkEncodeCache::default();
+        let encode = |batch: &PreparedBatch| {
+            let encoded = cache.packets().encode(batch);
+            let direct = ChunkSender::encode_batch(batch, &mut FxHashMap::default());
+            assert_eq!(encoded.len(), 1);
+            assert_eq!(encoded[0].payload, direct[0].payload);
+            encoded[0].clone()
+        };
+        let start = encode(&batch);
+        let origin = &batch.chunks[0];
+        let neighbour = ChunkData::empty_sync(-1, 0);
+        batch
+            .loaded_chunks
+            .insert(Vector2::new(-1, 0), neighbour.clone());
+        for y in 0..neighbour.section.count * 4 {
+            for z in 0..4 {
+                neighbour
+                    .section
+                    .set_relative_biome(3, y, z, 1 + ((y + z) % 10) as u8);
+            }
+        }
+        let edge = encode(&batch);
+        assert_ne!(start.payload, edge.payload);
+        cache.clear();
+        origin
+            .chunk
+            .set_block_absolute_y(2, 64, 2, pumpkin_data::Block::STONE.default_state.id);
+        assert_ne!(edge.payload, encode(&batch).payload);
+        batch.biome_zoom_seed = 858;
+        let reseeded = encode(&batch);
+        assert_ne!(reseeded.payload, edge.payload);
+        batch.loaded_chunks.clear();
+        assert_ne!(reseeded.payload, encode(&batch).payload);
     }
 
     #[test]
@@ -903,8 +1306,20 @@ mod tests {
         let stone = Block::STONE.default_state.id;
         candidate.chunk.set_block_absolute_y(1, 64, 1, stone);
         assert!(!first[0].is_fresh_for(candidate));
+        let mut sender = ChunkSender::new();
+        sender.enqueue_chunk(candidate.position);
+        sender.send_quota = 1.0;
+        let client = ClientPlatform::simulated_player(false);
+        let stale = sender.commit_batch(&batch, &first, &client, 7);
+        assert!(stale.sent.is_empty());
+        assert!(sender.pending_chunks.contains(&candidate.position));
+        assert_eq!(sender.send_quota, 1.0);
         let updated = ChunkSender::encode_batch_shared(&batch, &cache);
         assert!(updated[0].payload != first[0].payload);
+        assert_eq!(
+            sender.commit_batch(&batch, &updated, &client, 7).sent,
+            [candidate.position]
+        );
 
         candidate.chunk.set_block_absolute_y(1, 64, 1, stone);
         assert!(updated[0].is_fresh_for(candidate));
@@ -924,15 +1339,9 @@ mod tests {
         let cache = DashMap::new();
         for i in [0, 2] {
             let candidate = &batch.chunks[i];
-            cache.insert(
-                candidate.position,
-                EncodedChunk {
-                    position: candidate.position,
-                    payload: Bytes::from_static(b"cached"),
-                    chunk_ref: Arc::downgrade(&candidate.chunk),
-                    block_revision: candidate.chunk.section.block_revision(),
-                },
-            );
+            let mut encoded = EncodedChunk::encode(&batch, candidate, None).unwrap();
+            encoded.payload = Bytes::from_static(b"cached");
+            cache.insert(candidate.position, encoded);
         }
         let encoded = ChunkSender::encode_batch_shared(&batch, &cache);
         assert_eq!(encoded.len(), 3);
@@ -952,6 +1361,7 @@ mod tests {
         let position = Vector2::new(3, -2);
         let chunk = ChunkData::empty_sync(position.x, position.y);
         let batch = PreparedBatch {
+            offer: 0,
             chunks: vec![PreparedChunk {
                 position,
                 chunk: chunk.clone(),
@@ -986,6 +1396,7 @@ mod tests {
     fn bedrock_batch_ignores_a_stale_epoch() {
         let position = Vector2::new(3, -2);
         let batch = PreparedBatch {
+            offer: 0,
             chunks: vec![PreparedChunk {
                 position,
                 chunk: ChunkData::empty_sync(position.x, position.y),
@@ -1010,6 +1421,7 @@ mod tests {
     fn watchers_become_ready_on_their_own_delivery() {
         let position = Vector2::new(1, 4);
         let batch = PreparedBatch {
+            offer: 0,
             chunks: vec![PreparedChunk {
                 position,
                 chunk: ChunkData::empty_sync(position.x, position.y),
@@ -1056,7 +1468,9 @@ mod tests {
 
         sender.reset();
         sender.enqueue_chunk(position);
-        sender.commit_bedrock_batch(&batch_for(position, 1), 1);
+        let mut next = batch_for(position, 1);
+        next.offer = sender.offer;
+        sender.commit_bedrock_batch(&next, 1);
         assert!(!sender.is_chunk_ready(&position));
 
         let delivered = sender.mark_delivered(&[(position, stale[0].delivery_token)]);
@@ -1352,8 +1766,147 @@ mod tests {
         assert!(sender.parked_chunks.contains_key(&position));
     }
 
+    #[tokio::test]
+    async fn old_offers_cannot_consume_an_unloaded_and_rewatched_position()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let pos = Vector2::new(1, 2);
+        let source = ChunkData::empty_sync(pos.x, pos.y);
+        world.level.insert_loaded_chunk(pos, source);
+        let mut sender = ChunkSender::new();
+        let client = ClientPlatform::simulated_player(false);
+        let version = JavaMinecraftVersion::V_1_20_2;
+        let distance = NonZero::new(3).unwrap();
+        sender.enqueue_chunk(pos);
+        let batch = sender
+            .prepare_batch(&world.level, pos, distance, 1, version)
+            .unwrap();
+        let encoded = ChunkSender::encode_batch_shared(&batch, &DashMap::default());
+        sender.unload_chunk(&client, pos);
+        sender.enqueue_chunk(pos);
+        sender.cancel_pending(&batch, 1, &[pos]);
+        assert!(sender.pending_chunks.contains(&pos));
+        sender.commit_batch(&batch, &[], &client, 1);
+        assert!(sender.encode_failures.is_empty());
+        assert!(
+            sender
+                .commit_batch(&batch, &encoded, &client, 1)
+                .sent
+                .is_empty()
+        );
+        assert!(sender.commit_bedrock_batch(&batch, 1).is_empty());
+        let next = sender
+            .prepare_batch(&world.level, pos, distance, 1, version)
+            .unwrap();
+        assert_eq!(sender.commit_batch(&next, &encoded, &client, 1).sent, [pos]);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn replacement_during_encoding_survives_cancellation_of_the_previous_delivery()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let pos = Vector2::new(5, 2);
+        let mut sender = ChunkSender::new();
+        let version = JavaMinecraftVersion::V_1_20_2;
+        let distance = NonZero::new(3).unwrap();
+        world
+            .level
+            .insert_loaded_chunk(pos, ChunkData::empty_sync(pos.x, pos.y));
+        sender.enqueue_chunk(pos);
+        let batch = sender
+            .prepare_batch(&world.level, pos, distance, 2, version)
+            .unwrap();
+        let sent = sender.commit_bedrock_batch(&batch, 2);
+        let replacement = ChunkData::empty_sync(pos.x, pos.y);
+        world.level.insert_loaded_chunk(pos, replacement.clone());
+        let next = sender
+            .prepare_batch(&world.level, pos, distance, 2, version)
+            .unwrap();
+        sender.fail_delivery(&[(pos, sent[0].delivery_token, DeliveryFailure::Cancelled)]);
+        assert!(sender.pending_chunks.contains(&pos));
+        let current = sender.commit_bedrock_batch(&next, 2);
+        assert!(Arc::ptr_eq(&current[0].chunk, &replacement));
+        assert!(
+            sender
+                .mark_delivered(&[(pos, sent[0].delivery_token)])
+                .is_empty()
+        );
+        assert_eq!(
+            sender.mark_delivered(&[(pos, current[0].delivery_token)]),
+            [pos]
+        );
+        assert!(
+            sender
+                .prepare_batch(&world.level, pos, distance, 2, version)
+                .is_none()
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn replacement_before_commit_cannot_be_parked_or_charged_to_the_old_batch()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let pos = Vector2::new(8, 1);
+        let version = JavaMinecraftVersion::V_1_20_2;
+        let distance = NonZero::new(3).unwrap();
+        let mut sender = ChunkSender::new();
+        sender.enqueue_chunk(pos);
+        world
+            .level
+            .insert_loaded_chunk(pos, ChunkData::empty_sync(pos.x, pos.y));
+        let batch = sender
+            .prepare_batch(&world.level, pos, distance, 2, version)
+            .unwrap();
+        let encoded = ChunkSender::encode_batch_shared(&batch, &DashMap::default());
+        let replacement = ChunkData::empty_sync(pos.x, pos.y);
+        world.level.insert_loaded_chunk(pos, replacement.clone());
+        sender.cancel_pending(&batch, 2, &[pos]);
+        assert!(sender.pending_chunks.contains(&pos));
+        let client = ClientPlatform::simulated_player(false);
+        assert!(
+            sender
+                .commit_batch(&batch, &encoded, &client, 2)
+                .sent
+                .is_empty()
+        );
+        assert!(sender.commit_bedrock_batch(&batch, 2).is_empty());
+        assert_eq!(sender.send_quota, INITIAL_CHUNKS_PER_TICK);
+        let next = sender
+            .prepare_batch(&world.level, pos, distance, 2, version)
+            .unwrap();
+        assert!(Arc::ptr_eq(&next.chunks[0].chunk, &replacement));
+        sender.cancel_pending(&next, 2, &[pos]);
+        world.level.insert_loaded_chunk(pos, replacement);
+        assert!(
+            sender
+                .prepare_batch(&world.level, pos, distance, 2, version)
+                .is_none()
+        );
+        world
+            .level
+            .insert_loaded_chunk(pos, ChunkData::empty_sync(pos.x, pos.y));
+        assert!(
+            sender
+                .prepare_batch(&world.level, pos, distance, 2, version)
+                .is_some()
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
     fn batch_for(position: Vector2<i32>, epoch_snapshot: u32) -> PreparedBatch {
         PreparedBatch {
+            offer: 0,
             chunks: vec![PreparedChunk {
                 position,
                 chunk: ChunkData::empty_sync(position.x, position.y),

@@ -1,8 +1,8 @@
 use crate::block::PathComputationType;
 use crate::block::blocks::campfire::CampfireBlock;
-use crate::entity::EntityBase;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnRuleLevel, finalize_spawn};
 use crate::entity::r#type::{check_spawn_rules, from_type};
+use crate::entity::{Entity, EntityBase};
 use crate::world::{World, player_search};
 
 use dashmap::DashMap;
@@ -27,9 +27,11 @@ use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::world::BlockAccessor;
 use rand::seq::IndexedRandom;
 use rand::{RngExt, rng};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::ops::Range;
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use uuid::Uuid;
 
 const MAGIC_NUMBER: i32 = 17 * 17;
@@ -37,7 +39,9 @@ const MAGIC_NUMBER: i32 = 17 * 17;
 pub(crate) const SPAWN_DISTANCE_CHUNK: u8 = 8;
 const SPAWN_RADIUS: f64 = SPAWN_DISTANCE_CHUNK as f64 * 16.0;
 
-pub struct MobCounts([AtomicI32; 8]);
+const CATEGORIES: usize = MobCategory::SPAWNING_CATEGORIES.len();
+
+pub struct MobCounts([AtomicI32; CATEGORIES]);
 
 impl Default for MobCounts {
     fn default() -> Self {
@@ -80,7 +84,6 @@ impl MobCounts {
 
 #[derive(Clone, Copy)]
 struct ActiveSpawnPlayer {
-    entity_id: i32,
     chunk_pos: Vector2<i32>,
     pos: Vector3<f64>,
 }
@@ -91,6 +94,7 @@ struct ActiveSpawnPlayer {
 struct SpawnPlayers {
     players: Arc<[ActiveSpawnPlayer]>,
     sorted_by: Option<Axis>,
+    nearby: DashMap<Vector2<i32>, Arc<[Range<usize>]>>,
 }
 
 impl SpawnPlayers {
@@ -100,7 +104,24 @@ impl SpawnPlayers {
         Self {
             players: players.into(),
             sorted_by,
+            nearby: DashMap::new(),
         }
+    }
+
+    fn for_world(world: &World) -> Self {
+        let players = world.players.load();
+        let mut active = Vec::with_capacity(players.len());
+        for player in players.iter() {
+            if player.gamemode.load() == GameMode::Spectator {
+                continue;
+            }
+            let pos = player.get_entity().pos.load();
+            active.push(ActiveSpawnPlayer {
+                chunk_pos: BlockPos::floored_v(pos).chunk_position(),
+                pos,
+            });
+        }
+        Self::new(active)
     }
 
     fn nearest_distance_sq(&self, pos: &Vector3<f64>) -> Option<f64> {
@@ -120,25 +141,51 @@ impl SpawnPlayers {
         (best < f64::MAX).then_some(best)
     }
 
-    fn near_chunk(&self, chunk: Vector2<i32>) -> impl Iterator<Item = i32> + '_ {
+    fn near_chunk(&self, chunk: Vector2<i32>) -> impl Iterator<Item = usize> + '_ {
         let center = chunk_center(chunk);
+        let mut start = 0;
         let mut candidates = self.players.as_ref();
         if let Some(axis) = self.sorted_by {
             let origin = center.get_axis(axis);
-            let start =
-                candidates.partition_point(|p| p.pos.get_axis(axis) < origin - SPAWN_RADIUS);
+            start = candidates.partition_point(|p| p.pos.get_axis(axis) < origin - SPAWN_RADIUS);
             candidates = &candidates[start..];
             let end = candidates.partition_point(|p| p.pos.get_axis(axis) < origin + SPAWN_RADIUS);
             candidates = &candidates[..end];
         }
         // Local mob caps use horizontal distance from the chunk center,
         // even when the nearest player is far above or below the spawn.
-        candidates.iter().filter_map(move |p| {
-            (chunk.x.abs_diff(p.chunk_pos.x) <= 9
-                && chunk.y.abs_diff(p.chunk_pos.y) <= 9
-                && center.squared_distance_to_vec_xz(p.pos) < SPAWN_RADIUS * SPAWN_RADIUS)
-                .then_some(p.entity_id)
-        })
+        candidates
+            .iter()
+            .enumerate()
+            .filter_map(move |(offset, p)| {
+                (chunk.x.abs_diff(p.chunk_pos.x) <= 9
+                    && chunk.y.abs_diff(p.chunk_pos.y) <= 9
+                    && center.squared_distance_to_vec_xz(p.pos) < SPAWN_RADIUS * SPAWN_RADIUS)
+                    .then_some(start + offset)
+            })
+    }
+
+    // Players within the spawn radius need not be adjacent in the sorted list.
+    fn ranges(&self, chunk: Vector2<i32>) -> Arc<[Range<usize>]> {
+        if let Some(ranges) = self.nearby.get(&chunk) {
+            return ranges.clone();
+        }
+        self.nearby
+            .entry(chunk)
+            .or_insert_with(|| {
+                let mut ranges: Vec<Range<usize>> = Vec::new();
+                for index in self.near_chunk(chunk) {
+                    if let Some(last) = ranges.last_mut()
+                        && last.end == index
+                    {
+                        last.end += 1;
+                    } else {
+                        ranges.push(index..index + 1);
+                    }
+                }
+                ranges.into()
+            })
+            .clone()
     }
 }
 
@@ -150,36 +197,30 @@ fn chunk_center(chunk: Vector2<i32>) -> Vector3<f64> {
     )
 }
 
+#[derive(Clone)]
 pub struct LocalMobCapCalculator {
-    player_mob_counts: DashMap<i32, MobCounts>,
-    players_near_chunk: DashMap<Vector2<i32>, Arc<[i32]>>,
-    active_players: Option<SpawnPlayers>,
+    players: MobCapPlayers,
 }
 
-impl Clone for LocalMobCapCalculator {
-    fn clone(&self) -> Self {
-        let player_mob_counts = DashMap::new();
-        for r in &self.player_mob_counts {
-            player_mob_counts.insert(*r.key(), r.value().clone());
-        }
-        let players_near_chunk = DashMap::new();
-        for r in &self.players_near_chunk {
-            players_near_chunk.insert(*r.key(), r.value().clone());
-        }
-        Self {
-            player_mob_counts,
-            players_near_chunk,
-            active_players: self.active_players.clone(),
-        }
-    }
+#[derive(Clone)]
+enum MobCapPlayers {
+    Snapshot {
+        roster: SpawnPlayers,
+        counts: Box<[OnceLock<MobCounts>]>,
+    },
+    Live {
+        counts: DashMap<i32, MobCounts>,
+        nearby: DashMap<Vector2<i32>, Arc<[i32]>>,
+    },
 }
 
 impl Default for LocalMobCapCalculator {
     fn default() -> Self {
         Self {
-            player_mob_counts: DashMap::new(),
-            players_near_chunk: DashMap::new(),
-            active_players: None,
+            players: MobCapPlayers::Live {
+                counts: DashMap::new(),
+                nearby: DashMap::new(),
+            },
         }
     }
 }
@@ -192,88 +233,146 @@ impl fmt::Debug for LocalMobCapCalculator {
     }
 }
 
-impl LocalMobCapCalculator {
-    fn for_world(world: &World) -> Self {
-        let players = world.players.load();
-        let mut active = Vec::with_capacity(players.len());
-        for player in players.iter() {
-            if player.gamemode.load() == GameMode::Spectator {
-                continue;
-            }
-            let pos = player.get_entity().pos.load();
-            active.push(ActiveSpawnPlayer {
-                entity_id: player.entity_id(),
-                chunk_pos: BlockPos::floored_v(pos).chunk_position(),
-                pos,
-            });
+enum NearbyPlayers<'a> {
+    Snapshot {
+        counts: &'a [OnceLock<MobCounts>],
+        ranges: Arc<[Range<usize>]>,
+    },
+    Live {
+        counts: &'a DashMap<i32, MobCounts>,
+        ids: Arc<[i32]>,
+    },
+}
+
+impl NearbyPlayers<'_> {
+    fn can_spawn(&self, category: &'static MobCategory) -> bool {
+        match self {
+            Self::Snapshot { counts, ranges } => ranges.iter().any(|range| {
+                counts[range.clone()]
+                    .iter()
+                    .any(|slot| slot.get().is_none_or(|count| count.can_spawn(category)))
+            }),
+            Self::Live { counts, ids } => ids
+                .iter()
+                .any(|id| counts.get(id).is_none_or(|count| count.can_spawn(category))),
         }
+    }
+}
+
+// A recount can sum range differences at the end. Live counts must reflect each spawn immediately.
+struct MobCapRecount {
+    roster: SpawnPlayers,
+    changes: Vec<[i32; CATEGORIES]>,
+}
+
+impl MobCapRecount {
+    fn new(roster: SpawnPlayers) -> Self {
         Self {
-            player_mob_counts: DashMap::new(),
-            players_near_chunk: DashMap::new(),
-            active_players: Some(SpawnPlayers::new(active)),
+            changes: vec![[0; CATEGORIES]; roster.players.len() + 1],
+            roster,
         }
     }
 
+    fn add(&mut self, chunk: Vector2<i32>, category: &'static MobCategory) {
+        for range in self.roster.ranges(chunk).iter() {
+            self.changes[range.start][category.id] += 1;
+            self.changes[range.end][category.id] -= 1;
+        }
+    }
+
+    fn finish(self) -> LocalMobCapCalculator {
+        let mut total = [0; CATEGORIES];
+        let counts = self
+            .changes
+            .into_iter()
+            .take(self.roster.players.len())
+            .map(|changes| {
+                for (count, delta) in total.iter_mut().zip(changes) {
+                    *count += delta;
+                }
+                if total == [0; CATEGORIES] {
+                    OnceLock::new()
+                } else {
+                    OnceLock::from(MobCounts(total.map(AtomicI32::new)))
+                }
+            })
+            .collect();
+        LocalMobCapCalculator {
+            players: MobCapPlayers::Snapshot {
+                roster: self.roster,
+                counts,
+            },
+        }
+    }
+}
+
+impl LocalMobCapCalculator {
     fn nearest_player_distance_sq(&self, world: &World, x: f64, y: f64, z: f64) -> Option<f64> {
         let pos = Vector3::new(x, y, z);
-        if let Some(players) = &self.active_players {
-            return players.nearest_distance_sq(&pos);
+        match &self.players {
+            MobCapPlayers::Snapshot { roster, .. } => roster.nearest_distance_sq(&pos),
+            MobCapPlayers::Live { .. } => world.nearest_player_distance_sq(pos),
         }
-        world.nearest_player_distance_sq(pos)
     }
 
-    fn fill_players_near(&self, world: &World, chunk_pos: Vector2<i32>, out: &mut Vec<i32>) {
-        out.clear();
-        if let Some(players) = self.players_near_chunk.get(&chunk_pos) {
-            out.extend_from_slice(players.value());
-            return;
-        }
-        if let Some(active_players) = &self.active_players {
-            out.extend(active_players.near_chunk(chunk_pos));
-        } else {
-            let center = chunk_center(chunk_pos);
-            for player in world.players.load().iter() {
-                if player.gamemode.load() != GameMode::Spectator
-                    && center.squared_distance_to_vec_xz(player.position())
-                        < SPAWN_RADIUS * SPAWN_RADIUS
-                {
-                    out.push(player.entity_id());
-                }
+    fn fill_live_players(world: &World, chunk_pos: Vector2<i32>, out: &mut Vec<i32>) {
+        let center = chunk_center(chunk_pos);
+        for player in world.players.load().iter() {
+            if player.gamemode.load() != GameMode::Spectator
+                && center.squared_distance_to_vec_xz(player.position())
+                    < SPAWN_RADIUS * SPAWN_RADIUS
+            {
+                out.push(player.entity_id());
             }
         }
     }
 
-    fn get_players_near(&self, world: &World, chunk_pos: Vector2<i32>) -> Arc<[i32]> {
-        if let Some(players) = self.players_near_chunk.get(&chunk_pos) {
-            return players.value().clone();
-        }
-
-        let mut players = Vec::new();
-        if let Some(active_players) = &self.active_players {
-            players.extend(active_players.near_chunk(chunk_pos));
-        } else {
-            let center = chunk_center(chunk_pos);
-            for player in world.players.load().iter() {
-                if player.gamemode.load() != GameMode::Spectator
-                    && center.squared_distance_to_vec_xz(player.position())
-                        < SPAWN_RADIUS * SPAWN_RADIUS
-                {
-                    players.push(player.entity_id());
+    fn get_players_near(&self, world: &World, chunk_pos: Vector2<i32>) -> NearbyPlayers<'_> {
+        match &self.players {
+            MobCapPlayers::Snapshot { roster, counts } => NearbyPlayers::Snapshot {
+                counts,
+                ranges: roster.ranges(chunk_pos),
+            },
+            MobCapPlayers::Live { counts, nearby } => {
+                if let Some(ids) = nearby.get(&chunk_pos) {
+                    return NearbyPlayers::Live {
+                        counts,
+                        ids: ids.clone(),
+                    };
                 }
+                let mut ids = Vec::new();
+                Self::fill_live_players(world, chunk_pos, &mut ids);
+                let ids: Arc<[i32]> = ids.into();
+                nearby.insert(chunk_pos, ids.clone());
+                NearbyPlayers::Live { counts, ids }
             }
         }
-        let players: Arc<[i32]> = players.into();
-        self.players_near_chunk.insert(chunk_pos, players.clone());
-        players
     }
 
     pub fn add_mob(&self, chunk_pos: Vector2<i32>, world: &World, category: &'static MobCategory) {
-        let players = self.get_players_near(world, chunk_pos);
-        for &player in players.iter() {
-            self.player_mob_counts
-                .entry(player)
-                .or_default()
-                .add(category);
+        match self.get_players_near(world, chunk_pos) {
+            NearbyPlayers::Snapshot { counts, ranges } => {
+                for range in ranges.iter() {
+                    for slot in &counts[range.clone()] {
+                        // Publish the first count before a removal can decrement it.
+                        let mut first = false;
+                        let count = slot.get_or_init(|| {
+                            first = true;
+                            let count = MobCounts::default();
+                            count.add(category);
+                            count
+                        });
+                        if !first {
+                            count.add(category);
+                        }
+                    }
+                }
+            }
+            NearbyPlayers::Live { counts, ids } => {
+                for &id in ids.iter() {
+                    counts.entry(id).or_default().add(category);
+                }
+            }
         }
     }
 
@@ -283,10 +382,20 @@ impl LocalMobCapCalculator {
         world: &World,
         category: &'static MobCategory,
     ) {
-        let players = self.get_players_near(world, chunk_pos);
-        for &player in players.iter() {
-            if let Some(count) = self.player_mob_counts.get(&player) {
-                count.remove(category);
+        match self.get_players_near(world, chunk_pos) {
+            NearbyPlayers::Snapshot { counts, ranges } => {
+                for range in ranges.iter() {
+                    for count in counts[range.clone()].iter().filter_map(OnceLock::get) {
+                        count.remove(category);
+                    }
+                }
+            }
+            NearbyPlayers::Live { counts, ids } => {
+                for id in ids.iter() {
+                    if let Some(count) = counts.get(id) {
+                        count.remove(category);
+                    }
+                }
             }
         }
     }
@@ -297,48 +406,51 @@ impl LocalMobCapCalculator {
         world: &World,
         chunk_pos: Vector2<i32>,
     ) -> bool {
-        self.can_spawn_near(category, &self.get_players_near(world, chunk_pos))
+        self.get_players_near(world, chunk_pos).can_spawn(category)
     }
 
-    fn eligible_category_mask(&self, categories: &[&'static MobCategory], players: &[i32]) -> u32 {
+    fn eligible_category_mask(
+        &self,
+        categories: &[&'static MobCategory],
+        chunk_pos: Vector2<i32>,
+        players: &[i32],
+    ) -> u32 {
         let mut wanted = 0u32;
         for category in categories {
             wanted |= 1u32 << category.id;
         }
         let mut eligible = 0u32;
-        for &player in players {
-            if let Some(count) = self.player_mob_counts.get(&player) {
-                for category in categories {
-                    let bit = 1u32 << category.id;
-                    if (eligible & bit) == 0 && count.can_spawn(category) {
-                        eligible |= bit;
-                    }
-                }
-            } else {
-                return wanted;
-            }
-            if eligible == wanted {
-                return wanted;
-            }
-        }
-        eligible
-    }
-
-    fn can_spawn_near(&self, category: &'static MobCategory, players: &[i32]) -> bool {
-        for &player in players {
-            if let Some(count) = self.player_mob_counts.get(&player) {
-                if count.can_spawn(category) {
-                    return true;
-                }
-            } else {
+        let mut check = |count: Option<&MobCounts>| {
+            let Some(count) = count else {
                 return true;
+            };
+            for category in categories {
+                let bit = 1u32 << category.id;
+                if (eligible & bit) == 0 && count.can_spawn(category) {
+                    eligible |= bit;
+                }
             }
-        }
-        false
+            eligible == wanted
+        };
+        let all = match &self.players {
+            MobCapPlayers::Snapshot { roster, counts } => {
+                // A failed attempt need not allocate or cache the chunk's player ranges.
+                let mut visit = |index: usize| check(counts[index].get());
+                if let Some(ranges) = roster.nearby.get(&chunk_pos) {
+                    ranges.iter().any(|range| range.clone().any(&mut visit))
+                } else {
+                    roster.near_chunk(chunk_pos).any(visit)
+                }
+            }
+            MobCapPlayers::Live { counts, .. } => {
+                players.iter().any(|id| check(counts.get(id).as_deref()))
+            }
+        };
+        if all { wanted } else { eligible }
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct PointCharge(BlockPos, f64);
 
 impl PointCharge {
@@ -411,7 +523,45 @@ impl PotentialCalculator {
     }
 }
 
+// Removal must undo the original charge even if the mob moved or became persistent.
+#[derive(Clone, Copy)]
+pub(in crate::world) struct CountedMob {
+    category: &'static MobCategory,
+    local: Option<Vector2<i32>>,
+    charge: Option<PointCharge>,
+}
+
+type CountedMobs = FxHashMap<u64, CountedMob>;
+
+impl CountedMob {
+    pub(in crate::world) fn of(world: &World, entity: &dyn EntityBase) -> Option<Self> {
+        let base = entity.get_entity();
+        let kind = base.entity_type;
+        if kind.category == &MobCategory::MISC {
+            return None;
+        }
+        let mob = entity.get_mob();
+        if let Some(mob) = mob
+            && (mob.get_mob_entity().persistence_required.load(Relaxed)
+                || mob.requires_custom_persistence())
+        {
+            return None;
+        }
+        let pos = base.block_pos.load();
+        let charge = world
+            .environment_attributes()
+            .get_natural_mob_spawn_cost(kind, &pos)
+            .map(|cost| PointCharge(pos, cost.charge));
+        Some(Self {
+            category: kind.category,
+            local: (mob.is_some() || kind.mob).then(|| base.chunk_pos.load()),
+            charge,
+        })
+    }
+}
+
 pub struct SpawnState {
+    counted_mobs: Mutex<CountedMobs>,
     spawnable_chunk_count: i32,
     pub mob_category_counts: MobCounts,
     spawn_potential: PotentialCalculator,
@@ -420,7 +570,12 @@ pub struct SpawnState {
 
 impl Clone for SpawnState {
     fn clone(&self) -> Self {
+        let counted_mobs = self
+            .counted_mobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         Self {
+            counted_mobs: Mutex::new(counted_mobs.clone()),
             spawnable_chunk_count: self.spawnable_chunk_count,
             mob_category_counts: self.mob_category_counts.clone(),
             spawn_potential: self.spawn_potential.clone(),
@@ -436,7 +591,7 @@ impl fmt::Debug for SpawnState {
             .field("mob_category_counts", &self.mob_category_counts)
             .field("spawn_potential", &self.spawn_potential)
             .field("local_mob_cap_calculator", &self.local_mob_cap_calculator)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -444,15 +599,16 @@ impl SpawnState {
     /// Without a player snapshot the local cap check reads live positions,
     /// so it can only rule out a chunk when the spawn attempt runs.
     pub(in crate::world) fn has_nearby_player(&self, chunk: Vector2<i32>) -> bool {
-        self.local_mob_cap_calculator
-            .active_players
-            .as_ref()
-            .is_none_or(|players| players.near_chunk(chunk).next().is_some())
+        match &self.local_mob_cap_calculator.players {
+            MobCapPlayers::Snapshot { roster, .. } => roster.near_chunk(chunk).next().is_some(),
+            MobCapPlayers::Live { .. } => true,
+        }
     }
 
     #[must_use]
     pub fn empty() -> Self {
         Self {
+            counted_mobs: Mutex::default(),
             spawnable_chunk_count: 0,
             mob_category_counts: MobCounts::default(),
             spawn_potential: PotentialCalculator::default(),
@@ -465,61 +621,55 @@ impl SpawnState {
     }
 
     pub fn add_entity(&self, world: &World, entity: &dyn EntityBase) {
-        if let Some(mob) = entity.get_mob()
-            && (mob.get_mob_entity().persistence_required.load(Relaxed)
-                || mob.requires_custom_persistence())
-        {
+        self.count_mob(world, entity.get_entity(), CountedMob::of(world, entity));
+    }
+
+    pub(in crate::world) fn count_mob(
+        &self,
+        world: &World,
+        entity: &Entity,
+        mob: Option<CountedMob>,
+    ) {
+        let Some(mob) = mob else {
             return;
-        }
-        let base_entity = entity.get_entity();
-        let entity_type = base_entity.entity_type;
-        if entity_type.category == &MobCategory::MISC {
+        };
+        let mut counted_mobs = self
+            .counted_mobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let std::collections::hash_map::Entry::Vacant(entry) =
+            counted_mobs.entry(entity.instance_id)
+        else {
             return;
+        };
+        entry.insert(mob);
+        if let Some(PointCharge(pos, charge)) = mob.charge {
+            self.spawn_potential.add_charge(&pos, charge);
         }
-        let entity_pos = base_entity.block_pos.load();
-        if let Some(cost) = world
-            .environment_attributes()
-            .get_natural_mob_spawn_cost(entity_type, &entity_pos)
-        {
-            self.spawn_potential.add_charge(&entity_pos, cost.charge);
+        if let Some(chunk) = mob.local {
+            self.local_mob_cap_calculator
+                .add_mob(chunk, world, mob.category);
         }
-        if entity.get_mob().is_some() || entity_type.mob {
-            self.local_mob_cap_calculator.add_mob(
-                base_entity.chunk_pos.load(),
-                world,
-                entity_type.category,
-            );
-        }
-        self.mob_category_counts.add(entity_type.category);
+        self.mob_category_counts.add(mob.category);
     }
 
     pub fn remove_entity(&self, world: &World, entity: &dyn EntityBase) {
-        if let Some(mob) = entity.get_mob()
-            && (mob.get_mob_entity().persistence_required.load(Relaxed)
-                || mob.requires_custom_persistence())
-        {
+        let key = entity.get_entity().instance_id;
+        let mut counted_mobs = self
+            .counted_mobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(mob) = counted_mobs.remove(&key) else {
             return;
+        };
+        if let Some(PointCharge(pos, charge)) = mob.charge {
+            self.spawn_potential.remove_charge(&pos, charge);
         }
-        let base_entity = entity.get_entity();
-        let entity_type = base_entity.entity_type;
-        if entity_type.category == &MobCategory::MISC {
-            return;
+        if let Some(chunk) = mob.local {
+            self.local_mob_cap_calculator
+                .remove_mob(chunk, world, mob.category);
         }
-        let entity_pos = base_entity.block_pos.load();
-        if let Some(cost) = world
-            .environment_attributes()
-            .get_natural_mob_spawn_cost(entity_type, &entity_pos)
-        {
-            self.spawn_potential.remove_charge(&entity_pos, cost.charge);
-        }
-        if entity.get_mob().is_some() || entity_type.mob {
-            self.local_mob_cap_calculator.remove_mob(
-                base_entity.chunk_pos.load(),
-                world,
-                entity_type.category,
-            );
-        }
-        self.mob_category_counts.remove(entity_type.category);
+        self.mob_category_counts.remove(mob.category);
     }
 
     pub fn new(
@@ -527,39 +677,72 @@ impl SpawnState {
         entities: &crate::world::entities::EntityRegistry,
         world: &World,
     ) -> Self {
+        Self::from_roster(chunk_count, &entities.load(), world)
+    }
+
+    pub(in crate::world) fn reconcile(
+        &self,
+        world: &World,
+        previous: &Self,
+        original: &[Arc<dyn EntityBase>],
+        current: &[Arc<dyn EntityBase>],
+    ) {
+        let mut added: FxHashSet<_> = current
+            .iter()
+            .map(|actor| Arc::as_ptr(actor).addr())
+            .collect();
+        for actor in original {
+            if !added.remove(&Arc::as_ptr(actor).addr()) {
+                self.remove_entity(world, actor.as_ref());
+            }
+        }
+        if !added.is_empty() {
+            let counted_mobs = previous
+                .counted_mobs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for actor in current {
+                if added.contains(&Arc::as_ptr(actor).addr()) {
+                    let base = actor.get_entity();
+                    self.count_mob(world, base, counted_mobs.get(&base.instance_id).copied());
+                }
+            }
+        }
+    }
+
+    pub(in crate::world) fn from_roster(
+        chunk_count: i32,
+        entities: &[Arc<dyn EntityBase>],
+        world: &World,
+    ) -> Self {
         let potential = PotentialCalculator::default();
-        let local_mob_cap = LocalMobCapCalculator::for_world(world);
+        let mut local_mob_cap = MobCapRecount::new(SpawnPlayers::for_world(world));
         let counter = MobCounts::default();
-        for entity in entities.load().iter() {
-            if let Some(mob) = entity.get_mob()
-                && (mob.get_mob_entity().persistence_required.load(Relaxed)
-                    || mob.requires_custom_persistence())
-            {
+        let mut counted_mobs = CountedMobs::with_capacity_and_hasher(entities.len(), FxBuildHasher);
+        for entity in entities {
+            let Some(mob) = CountedMob::of(world, entity.as_ref()) else {
                 continue;
-            }
-            let base_entity = entity.get_entity();
-            let entity_type = base_entity.entity_type;
-            if entity_type.category == &MobCategory::MISC {
+            };
+            let std::collections::hash_map::Entry::Vacant(entry) =
+                counted_mobs.entry(entity.get_entity().instance_id)
+            else {
                 continue;
+            };
+            entry.insert(mob);
+            if let Some(PointCharge(pos, charge)) = mob.charge {
+                potential.add_charge(&pos, charge);
             }
-            let chunk_pos = base_entity.chunk_pos.load();
-            let entity_pos = base_entity.block_pos.load();
-            if let Some(cost) = world
-                .environment_attributes()
-                .get_natural_mob_spawn_cost(entity_type, &entity_pos)
-            {
-                potential.add_charge(&entity_pos, cost.charge);
+            if let Some(chunk) = mob.local {
+                local_mob_cap.add(chunk, mob.category);
             }
-            if entity.get_mob().is_some() || entity_type.mob {
-                local_mob_cap.add_mob(chunk_pos, world, entity_type.category);
-            }
-            counter.add(entity_type.category);
+            counter.add(mob.category);
         }
         Self {
+            counted_mobs: Mutex::new(counted_mobs),
             spawnable_chunk_count: chunk_count,
             mob_category_counts: counter,
             spawn_potential: potential,
-            local_mob_cap_calculator: local_mob_cap,
+            local_mob_cap_calculator: local_mob_cap.finish(),
         }
     }
 
@@ -708,14 +891,18 @@ pub fn spawn_for_chunk_with_context(
     if spawn_list.is_empty() {
         return;
     }
-    // The nearby players stay the same for this chunk. Avoid inserting into
-    // `players_near_chunk` on chunks where nothing spawns.
     let caps = &spawn_state.local_mob_cap_calculator;
-    caps.fill_players_near(world, chunk_pos, &mut ctx.nearby_players_scratch);
-    if ctx.nearby_players_scratch.is_empty() {
-        return;
+    if let MobCapPlayers::Live { nearby, .. } = &caps.players {
+        let players = &mut ctx.nearby_players_scratch;
+        players.clear();
+        if let Some(ids) = nearby.get(&chunk_pos) {
+            players.extend_from_slice(ids.value());
+        } else {
+            LocalMobCapCalculator::fill_live_players(world, chunk_pos, players);
+        }
     }
-    let mut eligible_mask = caps.eligible_category_mask(spawn_list, &ctx.nearby_players_scratch);
+    let mut eligible_mask =
+        caps.eligible_category_mask(spawn_list, chunk_pos, &ctx.nearby_players_scratch);
     if eligible_mask == 0 {
         return;
     }
@@ -723,7 +910,8 @@ pub fn spawn_for_chunk_with_context(
     let mut rand_gen = rng();
     for category in spawn_list {
         if !mask_valid {
-            eligible_mask = caps.eligible_category_mask(spawn_list, &ctx.nearby_players_scratch);
+            eligible_mask =
+                caps.eligible_category_mask(spawn_list, chunk_pos, &ctx.nearby_players_scratch);
             mask_valid = true;
             if eligible_mask == 0 {
                 return;
@@ -1756,9 +1944,8 @@ mod tests {
         ));
     }
 
-    const fn spawn_player(entity_id: i32, pos: Vector3<f64>) -> ActiveSpawnPlayer {
+    const fn spawn_player(pos: Vector3<f64>) -> ActiveSpawnPlayer {
         ActiveSpawnPlayer {
-            entity_id,
             chunk_pos: BlockPos::floored_v(pos).chunk_position(),
             pos,
         }
@@ -1778,13 +1965,7 @@ mod tests {
                 positions.push(pos);
             }
             positions.push(Vector3::new(0., 300., 0.));
-            let players = SpawnPlayers::new(
-                positions
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &pos)| spawn_player(i as i32, pos))
-                    .collect(),
-            );
+            let players = SpawnPlayers::new(positions.iter().copied().map(spawn_player).collect());
             assert_eq!(players.sorted_by, Some(axis));
             for offset in [-5_000., -16.5, 0., 1., 32., 57., 5_000.] {
                 for y in [-64., 64., 300.] {
@@ -1799,37 +1980,193 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn local_mob_caps_follow_changes_to_the_same_group_of_players()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::{java_sound_recipient, server};
+        use pumpkin_data::dimension::Dimension;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (left, _left_peer) = java_sound_recipient(&server, &world, "Left")?;
+        let (right, _right_peer) = java_sound_recipient(&server, &world, "Right")?;
+        let (observer, _observer_peer) = java_sound_recipient(&server, &world, "Observer")?;
+        left.get_entity().set_pos(Vector3::new(8., 64., 8.));
+        right.get_entity().set_pos(Vector3::new(152., 300., 8.));
+        observer.get_entity().set_pos(Vector3::new(88., 64., 8.));
+        observer.gamemode.store(GameMode::Spectator);
+
+        let category = &MobCategory::CREATURE;
+        let shared = Vector2::new(4, 0);
+        let west = Vector2::new(0, 0);
+        let east = Vector2::new(9, 0);
+        let snapshot = SpawnState::new(289, &world.entities, &world);
+        for caps in [
+            LocalMobCapCalculator::default(),
+            snapshot.local_mob_cap_calculator,
+        ] {
+            assert!(!caps.can_spawn(category, &world, Vector2::new(5, 7)));
+            let nearby = caps.get_players_near(&world, shared);
+            caps.remove_mob(west, &world, category);
+            for chunk in [west, east] {
+                assert!(nearby.can_spawn(category));
+                for _ in 0..category.max {
+                    caps.add_mob(chunk, &world, category);
+                }
+                assert!(!caps.can_spawn(category, &world, chunk));
+            }
+            assert!(!nearby.can_spawn(category));
+            let copy = caps.clone();
+            caps.remove_mob(west, &world, category);
+            assert!(nearby.can_spawn(category));
+            assert!(!copy.can_spawn(category, &world, shared));
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_moved_mob_releases_the_original_players_cap()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{Entity, ai::test_support, passive::cow::CowEntity};
+        use pumpkin_data::dimension::Dimension;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (west, _west) = test_support::java_sound_recipient(&server, &world, "West")?;
+        let (east, _east) = test_support::java_sound_recipient(&server, &world, "East")?;
+        let start = Vector3::new(8., 64., 8.);
+        let end = Vector3::new(520., 64., 8.);
+        west.get_entity().set_pos(start);
+        east.get_entity().set_pos(end);
+        let category = EntityType::COW.category;
+        let cows: Vec<Arc<dyn EntityBase>> = [start, end]
+            .into_iter()
+            .flat_map(|pos| std::iter::repeat_n(pos, category.max as usize))
+            .map(|pos| {
+                CowEntity::new(Entity::new(world.clone(), pos, &EntityType::COW))
+                    as Arc<dyn EntityBase>
+            })
+            .collect();
+        let state = SpawnState::from_roster(289, &cows, &world);
+        let available =
+            |x| state.can_spawn_for_category_local(&world, category, Vector2::new(x, 0));
+        assert!(!available(0));
+        assert!(!available(32));
+        let first = &cows[0];
+        first.get_entity().set_pos(end);
+        state.remove_entity(&world, first.as_ref());
+        assert!(available(0));
+        assert!(!available(32));
+        state.add_entity(&world, first.as_ref());
+        first
+            .get_mob()
+            .unwrap()
+            .get_mob_entity()
+            .persistence_required
+            .store(true, Relaxed);
+        state.remove_entity(&world, first.as_ref());
+        state.remove_entity(&world, first.as_ref());
+        assert_eq!(
+            state.mob_category_counts.0[category.id].load(Relaxed),
+            category.max * 2 - 1
+        );
+        assert!(!available(32));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn removal_uses_persistence_at_the_time_of_the_recount()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{Entity, ai::test_support, passive::cow::CowEntity};
+
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let first = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(8., 64., 8.),
+            &EntityType::COW,
+        ));
+        let persistent = &first
+            .get_mob()
+            .unwrap()
+            .get_mob_entity()
+            .persistence_required;
+        let entities = crate::world::entities::EntityRegistry::default();
+        entities.store(Arc::new(vec![first.clone()]));
+        for counted in [true, false] {
+            persistent.store(!counted, Relaxed);
+            let state = SpawnState::new(289, &entities, &world);
+            let counter = &state.mob_category_counts.0[EntityType::COW.category.id];
+            assert_eq!(counter.load(Relaxed), i32::from(counted));
+            persistent.store(counted, Relaxed);
+            state.remove_entity(&world, first.as_ref());
+            assert_eq!(counter.load(Relaxed), 0);
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
+
     #[test]
-    fn local_mob_caps_follow_changes_to_the_same_group_of_players() {
-        let caps = LocalMobCapCalculator::default();
-        let players = [7, 9];
-        let category = &MobCategory::MONSTER;
-        assert!(!caps.can_spawn_near(category, &[]));
-        for player in players {
-            assert!(caps.can_spawn_near(category, &players));
-            let count = caps.player_mob_counts.entry(player).or_default();
-            for _ in 0..category.max {
-                count.add(category);
+    fn a_crowded_spawn_recount_keeps_separate_runs_of_nearby_players() {
+        let roster = SpawnPlayers::new(
+            (0..500)
+                .rev()
+                .map(|i| {
+                    let z = if i % 2 == 0 { 68. } else { -52. };
+                    spawn_player(Vector3::new(8. + f64::from(i - 250) / 3., f64::from(i), z))
+                })
+                .collect(),
+        );
+        let center = Vector2::new(0, 0);
+        assert_eq!(roster.ranges(center).len(), 1);
+        let mobs = [
+            (center, &MobCategory::MONSTER),
+            (Vector2::new(0, 5), &MobCategory::CREATURE),
+            (Vector2::new(6, 0), &MobCategory::MONSTER),
+            (Vector2::new(6, 0), &MobCategory::CREATURE),
+        ];
+        let mut recount = MobCapRecount::new(roster);
+        for (chunk, category) in mobs {
+            recount.add(chunk, category);
+        }
+        let MobCapPlayers::Snapshot { roster, counts } = recount.finish().players else {
+            panic!("A recount needs a player snapshot");
+        };
+        for (player, slot) in roster.players.iter().zip(counts) {
+            let counts = slot.get().expect("Every player sees the central mob");
+            for category in [&MobCategory::MONSTER, &MobCategory::CREATURE] {
+                let expected = mobs
+                    .iter()
+                    .filter(|(chunk, group)| {
+                        group.id == category.id
+                            && chunk_center(*chunk).squared_distance_to_vec_xz(player.pos)
+                                < 128. * 128.
+                    })
+                    .count();
+                assert_eq!(
+                    counts.0[category.id].load(Relaxed),
+                    expected as i32,
+                    "{:?}",
+                    player.pos
+                );
             }
         }
-        assert!(!caps.can_spawn_near(category, &players));
-        caps.player_mob_counts
-            .get(&players[0])
-            .unwrap()
-            .remove(category);
-        assert!(caps.can_spawn_near(category, &players));
     }
 
     #[test]
     fn local_mob_caps_use_a_strict_horizontal_radius() {
         for axis in Axis::horizontal() {
             let mut players = Vec::new();
-            for (i, offset) in [-128., -127.5, 127.5, 128.].into_iter().enumerate() {
+            for offset in [-128., -127.5, 127.5, 128.] {
                 let mut pos = Vector3::new(8., 300., 8.);
                 pos.set_axis(axis, 8. + offset);
-                players.push(spawn_player(i as i32, pos));
+                players.push(spawn_player(pos));
             }
-            players.push(spawn_player(4, Vector3::new(108., 0., 108.)));
+            players.push(spawn_player(Vector3::new(108., 0., 108.)));
             let chunk = Vector2::new(0, 0);
             let small = SpawnPlayers::new(players.clone());
             assert_eq!(small.sorted_by, None);
@@ -1837,11 +2174,15 @@ mod tests {
             for i in 5..64 {
                 let mut pos = Vector3::new(8., 64., 8.);
                 pos.set_axis(axis, -f64::from(100 * i));
-                players.push(spawn_player(i, pos));
+                players.push(spawn_player(pos));
             }
             let large = SpawnPlayers::new(players);
             assert_eq!(large.sorted_by, Some(axis));
-            assert_eq!(large.near_chunk(chunk).collect::<Vec<_>>(), [1, 2]);
+            let positions = large
+                .near_chunk(chunk)
+                .map(|i| large.players[i].pos)
+                .collect::<Vec<_>>();
+            assert_eq!(positions, [small.players[1].pos, small.players[2].pos]);
         }
     }
 
@@ -1984,6 +2325,10 @@ mod tests {
         world.level.loaded_chunks.insert(Vector2::new(-1, 0), chunk);
         let state = SpawnState::new(289, &entities, &world);
         assert!(!state.can_spawn(&EntityType::ENDERMAN, &pos, &world));
+        let mob = entities.load()[0].clone();
+        mob.get_entity().set_pos(Vector3::new(128.0, 64.0, 5.5));
+        state.remove_entity(&world, mob.as_ref());
+        assert!(state.can_spawn(&EntityType::ENDERMAN, &pos, &world));
         world.level.shutdown().await;
         Ok(())
     }
