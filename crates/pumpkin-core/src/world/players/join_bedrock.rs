@@ -444,20 +444,12 @@ impl World {
         self.entity_tracker
             .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
 
-        self.send_player_equipment(&player);
+        self.send_bedrock_player_equipment(&player);
         player
             .living_entity
             .send_current_equipment_attribute_modifiers();
 
-        // Broadcast metadata to Java players so they can correctly interact with the new player
-        let skin_parts = player.config.load().skin_parts;
-
-        self.broadcast_skin_parts(
-            &[gameprofile.id],
-            runtime_id as i32,
-            skin_parts,
-            &actor_data,
-        );
+        self.broadcast_bedrock_actor_data(gameprofile.id, || actor_data);
 
         let players = server.player_list();
         for existing in players.iter().filter(|p| {

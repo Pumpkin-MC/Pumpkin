@@ -1,17 +1,36 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use arc_swap::{ArcSwap, Guard};
 use rustc_hash::FxHashMap;
 
-use crate::entity::EntityBase;
+use crate::entity::{Entity, EntityBase, mob::has_game_event_listener};
 
 use super::EntityIndex;
 
-const COMPACT_MIN_SLOTS: usize = 256;
+pub(super) const COMPACT_MIN_SLOTS: usize = 256;
+
+pub(in crate::world) type EntitySnapshot = Vec<Arc<dyn EntityBase>>;
+
+// Listener and body part callbacks may query the world. Run them before taking the registry lock.
+pub(super) struct EntityIndexData {
+    pub(super) listens: bool,
+    pub(super) parts: Vec<Weak<dyn EntityBase>>,
+}
+
+impl EntityIndexData {
+    pub(super) fn of(entity: &dyn EntityBase) -> Option<Self> {
+        let mob = entity.get_mob()?;
+        let listens = has_game_event_listener(mob);
+        let mut parts = Vec::new();
+        mob.collect_sub_entities(&mut parts);
+        (listens || !parts.is_empty()).then_some(Self { listens, parts })
+    }
+}
 
 #[derive(Default)]
-struct LiveEntities {
+pub(super) struct LiveEntities {
+    index_data: FxHashMap<i32, EntityIndexData>,
     slots: Vec<Option<Arc<dyn EntityBase>>>,
     id_to_slot: FxHashMap<i32, usize>,
     live_count: usize,
@@ -19,7 +38,23 @@ struct LiveEntities {
 }
 
 impl LiveEntities {
-    fn snapshot_vec(&mut self) -> Vec<Arc<dyn EntityBase>> {
+    pub(super) fn indexed(
+        &self,
+    ) -> impl Iterator<Item = (&Arc<dyn EntityBase>, Option<&EntityIndexData>)> {
+        self.slots
+            .iter()
+            .flatten()
+            .map(|entity| (entity, self.index_data.get(&entity.get_entity().entity_id)))
+    }
+
+    fn contains(&self, entity: &Entity) -> bool {
+        self.id_to_slot
+            .get(&entity.entity_id)
+            .and_then(|&slot| self.slots[slot].as_ref())
+            .is_some_and(|current| current.get_entity().instance_id == entity.instance_id)
+    }
+
+    fn snapshot_vec(&mut self) -> EntitySnapshot {
         let mut out = Vec::with_capacity(self.live_count);
         for entity in self.slots.iter().flatten() {
             out.push(entity.clone());
@@ -44,7 +79,7 @@ impl LiveEntities {
 #[derive(Default)]
 pub struct EntityRegistry {
     live: Mutex<LiveEntities>,
-    snapshot: ArcSwap<Vec<Arc<dyn EntityBase>>>,
+    snapshot: ArcSwap<EntitySnapshot>,
     live_gen: AtomicU64,
     snapshot_gen: AtomicU64,
 }
@@ -70,7 +105,7 @@ impl EntityRegistry {
     }
 
     #[inline]
-    pub fn load(&self) -> Guard<Arc<Vec<Arc<dyn EntityBase>>>> {
+    pub fn load(&self) -> Guard<Arc<EntitySnapshot>> {
         if self.snapshot_gen.load(Ordering::Acquire) != self.live_gen.load(Ordering::Acquire) {
             self.refresh_snapshot();
         }
@@ -78,7 +113,7 @@ impl EntityRegistry {
     }
 
     #[inline]
-    pub fn load_full(&self) -> Arc<Vec<Arc<dyn EntityBase>>> {
+    pub fn load_full(&self) -> Arc<EntitySnapshot> {
         if self.snapshot_gen.load(Ordering::Acquire) != self.live_gen.load(Ordering::Acquire) {
             self.refresh_snapshot();
         }
@@ -86,11 +121,19 @@ impl EntityRegistry {
     }
 
     /// Replaces the entire registry (primarily used by tests).
-    pub fn store(&self, entities: Arc<Vec<Arc<dyn EntityBase>>>) {
+    pub fn store(&self, entities: Arc<EntitySnapshot>) {
+        let index_data = entities
+            .iter()
+            .filter_map(|entity| {
+                EntityIndexData::of(entity.as_ref())
+                    .map(|data| (entity.get_entity().entity_id, data))
+            })
+            .collect();
         let mut live = self
             .live
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        live.index_data = index_data;
         live.slots.clear();
         live.id_to_slot.clear();
         live.slots.reserve(entities.len());
@@ -107,61 +150,58 @@ impl EntityRegistry {
     }
 
     /// Appends `entity` in O(1) and updates `index` incrementally under the registry lock.
-    pub(crate) fn push(&self, entity: &Arc<dyn EntityBase>, index: &EntityIndex) {
-        // Extract mob metadata before locking `live` so entity callbacks cannot re-enter `load()`.
-        let (is_listener, sub_parts) = EntityIndex::extract_push_meta(entity.as_ref());
+    pub(super) fn push(
+        &self,
+        entity: &Arc<dyn EntityBase>,
+        data: Option<EntityIndexData>,
+        index: &EntityIndex,
+    ) {
         let mut live = self
             .live
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let slot = live.slots.len();
-        live.id_to_slot.insert(entity.get_entity().entity_id, slot);
+        let id = entity.get_entity().entity_id;
+        live.id_to_slot.insert(id, slot);
         live.slots.push(Some(entity.clone()));
         live.live_count += 1;
         let prev_gen = self.live_gen.fetch_add(1, Ordering::AcqRel);
-        index.on_registry_push(prev_gen, prev_gen + 1, entity, is_listener, sub_parts);
+        index.on_registry_push(prev_gen, prev_gen + 1, entity, data.as_ref());
+        if let Some(data) = data {
+            live.index_data.insert(id, data);
+        }
     }
 
-    /// Tombstones the slot in O(1). Index cleanup also visits the affected buckets.
-    pub(crate) fn remove_by_id(&self, entity_id: i32, index: &EntityIndex) -> bool {
+    // Check the entire group first. A replacement can reuse both the entity ID and UUID.
+    pub(super) fn remove<'a>(
+        &self,
+        entities: impl ExactSizeIterator<Item = &'a Entity> + Clone,
+        index: &EntityIndex,
+    ) -> bool {
+        if entities.len() == 0 {
+            return true;
+        }
         let mut live = self
             .live
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(slot) = live.id_to_slot.remove(&entity_id) else {
+        if !entities.clone().all(|entity| live.contains(entity)) {
             return false;
-        };
-        let Some(removed) = live.slots[slot].take() else {
-            return false;
-        };
-        live.live_count -= 1;
-        live.tombstones += 1;
-        let prev_gen = self.live_gen.fetch_add(1, Ordering::AcqRel);
-        index.on_registry_remove_batch(prev_gen, prev_gen + 1, &[removed]);
-        true
-    }
-
-    pub(crate) fn remove_ids(&self, ids: impl Iterator<Item = i32>, index: &EntityIndex) {
-        let mut live = self
-            .live
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut removed = Vec::new();
-        for id in ids {
-            if let Some(slot) = live.id_to_slot.remove(&id)
-                && let Some(entity) = live.slots[slot].take()
-            {
+        }
+        for entity in entities.clone() {
+            let id = entity.entity_id;
+            if let Some(slot) = live.id_to_slot.remove(&id) {
+                live.slots[slot] = None;
+                live.index_data.remove(&id);
                 live.live_count -= 1;
                 live.tombstones += 1;
-                removed.push(entity);
             }
         }
-        if !removed.is_empty() {
-            let prev_gen = self.live_gen.fetch_add(1, Ordering::AcqRel);
-            if removed.len() <= 32 {
-                index.on_registry_remove_batch(prev_gen, prev_gen + 1, &removed);
-            }
+        let prev_gen = self.live_gen.fetch_add(1, Ordering::AcqRel);
+        if entities.len() <= 32 {
+            index.on_registry_remove_batch(prev_gen, prev_gen + 1, entities, &live);
         }
+        true
     }
 
     /// Other regions may still be spawning. Only reorder this turn's live slots.
@@ -202,6 +242,6 @@ impl EntityRegistry {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let generation = self.live_gen.load(Ordering::Acquire);
-        index.rebuild_from_iter(generation, live.slots.iter().flatten());
+        index.rebuild(generation, &live);
     }
 }

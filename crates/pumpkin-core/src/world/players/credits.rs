@@ -4,9 +4,6 @@ use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::world::{PlayerRegistry, World};
 use arc_swap::ArcSwap;
-use pumpkin_protocol::bedrock::client::remove_actor::CRemoveActor;
-use pumpkin_protocol::codec::var_long::VarLong;
-use pumpkin_protocol::java::client::play::CRemoveEntities;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -20,7 +17,7 @@ impl World {
             let mut new_list = (**current_list).clone();
             removed = new_list
                 .iter()
-                .position(|p| p.gameprofile.id == player.gameprofile.id)
+                .position(|p| std::ptr::eq(p.as_ref(), player))
                 .map(|pos| new_list.remove(pos));
             new_list
         });
@@ -49,10 +46,6 @@ impl World {
         };
         self.entity_tracker
             .remove_entity(player.as_ref() as &dyn EntityBase, self);
-        self.broadcast_editioned(
-            &CRemoveEntities::new(&[player.entity_id().into()]),
-            &CRemoveActor::new(VarLong(i64::from(player.entity_id()))),
-        );
         true
     }
 

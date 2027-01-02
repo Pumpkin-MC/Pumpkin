@@ -2,6 +2,7 @@ use aes::cipher::KeyIvInit;
 use bytes::Bytes;
 use flate2::{Compress, Compression, FlushCompress, Status};
 use pumpkin_util::version::JavaMinecraftVersion;
+use std::cell::Cell;
 use thiserror::Error;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
@@ -10,21 +11,78 @@ use crate::{
     MAX_PACKET_SIZE, PacketEncodeError, VarInt, WritingError, ser::NetworkWriteExt,
 };
 
-// raw -> compress -> encrypt
+struct Deflater {
+    level: CompressionLevel,
+    compressor: Compress,
+    output: Vec<u8>,
+}
 
-/// Encoder: Server -> Client
-/// Supports `ZLib` endecoding/compression
-/// Supports Aes128 Encryption
+thread_local! {
+    // Compression finishes before I/O, so connections on this thread can reuse one compressor.
+    static DEFLATER: Cell<Option<Deflater>> = const { Cell::new(None) };
+}
+
+fn with_compressed(
+    data: &[u8],
+    level: CompressionLevel,
+    append: impl FnOnce(&[u8]) -> Result<(), PacketEncodeError>,
+) -> Result<(), PacketEncodeError> {
+    // A nested encoder needs its own compression stream.
+    let mut state = DEFLATER
+        .take()
+        .filter(|state| state.level == level)
+        .unwrap_or_else(|| Deflater {
+            level,
+            compressor: Compress::new(Compression::new(level), true),
+            output: Vec::new(),
+        });
+    state.compressor.reset();
+    state.output.clear();
+    state.output.reserve(data.len() + data.len() / 16 + 64);
+    let status = state
+        .compressor
+        .compress_vec(data, &mut state.output, FlushCompress::Finish)
+        .map_err(|err| PacketEncodeError::CompressionFailed(err.to_string()))?;
+    if !matches!(status, Status::StreamEnd) {
+        return Err(PacketEncodeError::CompressionFailed(format!(
+            "Unexpected compressor status: {status:?}"
+        )));
+    }
+    let result = append(&state.output);
+    if state.output.capacity() > MAX_PACKET_SIZE as usize {
+        state.output = Vec::new();
+    }
+    DEFLATER.set(Some(state));
+    result
+}
+
+fn append_frame(
+    payload: &[u8],
+    raw: Option<VarInt>,
+    out: &mut Vec<u8>,
+) -> Result<(), PacketEncodeError> {
+    let len = payload.len() + raw.as_ref().map_or(0, VarInt::written_size);
+    let length = VarInt::try_from(len).map_err(|_| PacketEncodeError::TooLong(len))?;
+    let total = length.written_size() + len;
+    if total > MAX_PACKET_SIZE as usize {
+        return Err(PacketEncodeError::TooLong(total));
+    }
+
+    out.reserve(total);
+    for field in std::iter::once(length).chain(raw) {
+        field
+            .encode(out)
+            .map_err(|err| PacketEncodeError::Message(err.to_string()))?;
+    }
+    out.extend_from_slice(payload);
+    Ok(())
+}
+
+/// Frames Java packets using the connection's compression settings and cipher.
 pub struct TCPNetworkEncoder<W: AsyncWrite + Unpin> {
     writer: W,
     cipher: Option<Aes128Cfb8Enc>,
-    // compression and compression threshold
     compression: Option<(CompressionThreshold, CompressionLevel)>,
-    // Reused compressor to avoid constructing zlib state per packet.
-    compressor: Option<(CompressionLevel, Compress)>,
-    // Reused compression buffer to avoid allocating a new Vec for each packet.
-    compression_scratch: Vec<u8>,
-    frame_scratch: Vec<u8>,
 }
 
 impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
@@ -33,9 +91,6 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
             writer,
             cipher: None,
             compression: None,
-            compressor: None,
-            compression_scratch: Vec::new(),
-            frame_scratch: Vec::new(),
         }
     }
 
@@ -63,91 +118,15 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
         Ok(())
     }
 
-    fn compress_packet_data(
-        &mut self,
-        packet_data: &[u8],
-        compression_level: CompressionLevel,
-    ) -> Result<(), PacketEncodeError> {
-        self.compression_scratch.clear();
-        let reserve_hint = packet_data
-            .len()
-            .saturating_add(packet_data.len() / 16)
-            .saturating_add(64);
-        self.compression_scratch.reserve(reserve_hint);
-
-        let needs_new_compressor = match self.compressor.as_ref() {
-            Some((level, _)) => *level != compression_level,
-            None => true,
-        };
-        if needs_new_compressor {
-            self.compressor = Some((
-                compression_level,
-                Compress::new(Compression::new(compression_level), true),
-            ));
-        }
-
-        let (_, compressor) = self.compressor.as_mut().ok_or_else(|| {
-            PacketEncodeError::Message("compressor must be present after initialization".into())
-        })?;
-        compressor.reset();
-        let status = compressor
-            .compress_vec(
-                packet_data,
-                &mut self.compression_scratch,
-                FlushCompress::Finish,
-            )
-            .map_err(|err| PacketEncodeError::CompressionFailed(err.to_string()))?;
-
-        if !matches!(status, Status::StreamEnd) {
-            return Err(PacketEncodeError::CompressionFailed(format!(
-                "Unexpected compressor status: {status:?}"
-            )));
-        }
-        Ok(())
-    }
-
-    /// Appends a Clientbound `ClientPacket` to the internal buffer and applies compression when needed.
+    /// Frames and writes one packet. Call [`Self::flush`] to flush buffered data.
     ///
-    /// If compression is enabled and the packet size exceeds the threshold, the packet is compressed.
-    /// The packet is prefixed with its length and, if compressed, the uncompressed data length.
-    /// The packet format is as follows:
-    ///
-    /// **Uncompressed:**
-    /// |-----------------------|
-    /// | Packet Length (`VarInt`)|
-    /// |-----------------------|
-    /// | Packet ID (`VarInt`)    |
-    /// |-----------------------|
-    /// | Data (Byte Array)     |
-    /// |-----------------------|
-    ///
-    /// **Compressed:**
-    /// |------------------------|
-    /// | Packet Length (`VarInt`) |
-    /// |------------------------|
-    /// | Data Length (`VarInt`)   |
-    /// |------------------------|
-    /// | Packet ID (`VarInt`)     |
-    /// |------------------------|
-    /// | Data (Byte Array)      |
-    /// |------------------------|
-    ///
-    /// -   `Packet Length`: The total length of the packet *excluding* the `Packet Length` field itself.
-    /// -   `Data Length`: (Only present in compressed packets) The length of the uncompressed `Packet ID` and `Data`.
-    /// -   `Packet ID`: The ID of the packet.
-    /// -   `Data`: The packet's data.
-    ///
-    /// NOTE: This method does not flush. Call [`Self::flush`] to flush buffered data.
+    /// The first `VarInt` counts the bytes after it. With compression enabled, a second
+    /// `VarInt` gives the uncompressed length of the packet ID and data. Below the
+    /// threshold this field is zero and the payload stays uncompressed.
     pub async fn write_packet(&mut self, packet_data: Bytes) -> Result<(), PacketEncodeError> {
-        let mut frame = std::mem::take(&mut self.frame_scratch);
-        frame.clear();
-        let framed = self.frame_packet(&packet_data, &mut frame);
-        let result = match framed {
-            Ok(()) => self.write_frame(&mut frame).await,
-            Err(err) => Err(err),
-        };
-        self.frame_scratch = frame;
-        result
+        let mut frame = Vec::new();
+        self.frame_packet(&packet_data, &mut frame)?;
+        self.write_frame(&mut frame).await
     }
 
     /// Encrypts the owned frame in place, then writes the resulting ciphertext through
@@ -163,111 +142,83 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
             .map_err(|err| PacketEncodeError::Message(err.to_string()))
     }
 
-    #[must_use]
-    pub fn is_compressing_packet(&self, packet_data: &Bytes) -> bool {
-        self.compression
-            .is_some_and(|(threshold, _)| packet_data.len() >= threshold)
+    /// Writes shared frames without modifying the original bytes.
+    /// As with [`Self::write_frame`], discard the connection after a write error.
+    pub async fn write_shared_frames(&mut self, data: &[u8]) -> Result<(), PacketEncodeError> {
+        if self.cipher.is_some() {
+            const BLOCK: usize = 32 * 1024;
+            let mut buffer = Vec::with_capacity(data.len().min(BLOCK));
+            for block in data.chunks(BLOCK) {
+                buffer.clear();
+                buffer.extend_from_slice(block);
+                self.write_frame(&mut buffer).await?;
+            }
+            return Ok(());
+        }
+        self.writer
+            .write_all(data)
+            .await
+            .map_err(|err| PacketEncodeError::Message(err.to_string()))
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[must_use]
+    pub const fn compression_settings(&self) -> Option<(CompressionThreshold, CompressionLevel)> {
+        self.compression
+    }
+
+    #[must_use]
+    pub fn is_compressing_packet(&self, packet_data: &[u8]) -> bool {
+        self.compression_level_for(packet_data).is_some()
+    }
+
+    /// Returns the minimum packet size in bytes for compression, or `None` if disabled.
+    #[must_use]
+    pub const fn compression_threshold(&self) -> Option<CompressionThreshold> {
+        match self.compression {
+            Some((threshold, _)) => Some(threshold),
+            None => None,
+        }
+    }
+
+    /// Returns the negotiated compression level if this packet needs compression.
+    #[must_use]
+    pub fn compression_level_for(&self, packet_data: &[u8]) -> Option<CompressionLevel> {
+        let (threshold, level) = self.compression?;
+        (packet_data.len() >= threshold).then_some(level)
+    }
+
     pub fn frame_packet(
         &mut self,
-        packet_data: &Bytes,
+        packet_data: &[u8],
         out: &mut Vec<u8>,
     ) -> Result<(), PacketEncodeError> {
         let data_len = packet_data.len();
+        // Below the compression threshold, the zero data length takes one extra byte.
+        match self.compression {
+            None if data_len < 128 => {
+                out.push(data_len as u8);
+                out.extend_from_slice(packet_data);
+                return Ok(());
+            }
+            Some((minimum, _)) if data_len < 127 && data_len < minimum => {
+                out.extend_from_slice(&[data_len as u8 + 1, 0]);
+                out.extend_from_slice(packet_data);
+                return Ok(());
+            }
+            _ => {}
+        }
         if data_len > MAX_PACKET_DATA_SIZE {
             return Err(PacketEncodeError::TooLong(data_len));
         }
 
-        let data_len_var_int: VarInt = data_len.try_into().map_err(|_| {
-            PacketEncodeError::Message(format!(
-                "Packet data length is too large to fit in VarInt! ({data_len})"
-            ))
-        })?;
-
-        let mut header_buf = [0u8; 10];
-        let mut header_cursor = std::io::Cursor::new(&mut header_buf[..]);
-
-        let payload_to_write: &[u8] = if let Some((compression_threshold, compression_level)) =
-            self.compression
-        {
-            if data_len >= compression_threshold {
-                self.compress_packet_data(packet_data.as_ref(), compression_level)?;
-                debug_assert!(!self.compression_scratch.is_empty());
-
-                let full_packet_len_var_int: VarInt = (data_len_var_int.written_size()
-                    + self.compression_scratch.len())
-                .try_into()
-                .map_err(|_| {
-                    PacketEncodeError::Message(format!(
-                        "Full packet length is too large to fit in VarInt! ({data_len})"
-                    ))
-                })?;
-
-                let complete_serialization_length =
-                    full_packet_len_var_int.written_size() + full_packet_len_var_int.0 as usize;
-                if complete_serialization_length > MAX_PACKET_SIZE as usize {
-                    return Err(PacketEncodeError::TooLong(complete_serialization_length));
-                }
-
-                full_packet_len_var_int
-                    .encode(&mut header_cursor)
-                    .map_err(|err| PacketEncodeError::Message(err.to_string()))?;
-                data_len_var_int
-                    .encode(&mut header_cursor)
-                    .map_err(|err| PacketEncodeError::Message(err.to_string()))?;
-
-                self.compression_scratch.as_slice()
-            } else {
-                let data_len_var_int: VarInt = 0.into();
-                let full_packet_len_var_int: VarInt = (data_len_var_int.written_size() + data_len)
-                    .try_into()
-                    .map_err(|_| {
-                        PacketEncodeError::Message(format!(
-                            "Full packet length is too large to fit in VarInt! ({data_len})"
-                        ))
-                    })?;
-
-                let complete_serialization_length =
-                    full_packet_len_var_int.written_size() + full_packet_len_var_int.0 as usize;
-                if complete_serialization_length > MAX_PACKET_SIZE as usize {
-                    return Err(PacketEncodeError::TooLong(complete_serialization_length));
-                }
-
-                full_packet_len_var_int
-                    .encode(&mut header_cursor)
-                    .map_err(|err| PacketEncodeError::Message(err.to_string()))?;
-                data_len_var_int
-                    .encode(&mut header_cursor)
-                    .map_err(|err| PacketEncodeError::Message(err.to_string()))?;
-
-                packet_data.as_ref()
-            }
-        } else {
-            let full_packet_len_var_int: VarInt = data_len_var_int;
-
-            let complete_serialization_length =
-                full_packet_len_var_int.written_size() + full_packet_len_var_int.0 as usize;
-            if complete_serialization_length > MAX_PACKET_SIZE as usize {
-                return Err(PacketEncodeError::TooLong(complete_serialization_length));
-            }
-
-            full_packet_len_var_int
-                .encode(&mut header_cursor)
-                .map_err(|err| PacketEncodeError::Message(err.to_string()))?;
-
-            packet_data.as_ref()
-        };
-
-        let header_len = header_cursor.position() as usize;
-        let header_bytes = &header_buf[..header_len];
-
-        out.reserve(header_len + payload_to_write.len());
-        out.extend_from_slice(header_bytes);
-        out.extend_from_slice(payload_to_write);
-
-        Ok(())
+        if let Some(level) = self.compression_level_for(packet_data) {
+            let raw =
+                VarInt::try_from(data_len).map_err(|_| PacketEncodeError::TooLong(data_len))?;
+            return with_compressed(packet_data, level, |payload| {
+                append_frame(payload, Some(raw), out)
+            });
+        }
+        append_frame(packet_data, self.compression.map(|_| VarInt(0)), out)
     }
 
     pub async fn flush(&mut self) -> Result<(), PacketEncodeError> {
@@ -688,7 +639,114 @@ mod tests {
         Ok(())
     }
 
-    /// Test encoding with a small payload that should not be compressed
+    #[test]
+    fn interleaved_connections_reset_compression_and_use_their_own_level()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::packet::CURRENT_MC_VERSION;
+        let mut legacy = TCPNetworkEncoder::new(tokio::io::sink());
+        let mut current = TCPNetworkEncoder::new(tokio::io::sink());
+        legacy.set_compression((0, 0));
+        current.set_compression((0, 9));
+        let older = serialize_packet(
+            &CStatusResponse::new("legacy".repeat(512)),
+            &JavaMinecraftVersion::V_1_21_11,
+        )?;
+        let newer = serialize_packet(
+            &CStatusResponse::new("current".repeat(512)),
+            &CURRENT_MC_VERSION,
+        )?;
+        let mut wire = Vec::new();
+        legacy.frame_packet(&older, &mut wire)?;
+        current.frame_packet(&newer, &mut wire)?;
+        current.frame_packet(&older, &mut wire)?;
+        legacy.frame_packet(&newer, &mut wire)?;
+        let mut frames = wire.as_slice();
+        for (data, shrinks) in [
+            (&older, false),
+            (&newer, true),
+            (&older, true),
+            (&newer, false),
+        ] {
+            let length = decode_varint(&mut frames).map_err(|e| e.to_string())? as usize;
+            let (mut frame, rest) = frames.split_at(length);
+            frames = rest;
+            let raw = decode_varint(&mut frame).map_err(|e| e.to_string())? as usize;
+            assert_eq!(raw, data.len());
+            assert_eq!(frame.len() < raw, shrinks);
+            assert_eq!(decompress_zlib(frame, raw)?, data.as_ref());
+        }
+        assert!(frames.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_nested_encoder_can_run_while_another_write_is_cancelled()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::task::{Context, Waker};
+        let mut blocked = TCPNetworkEncoder::new(PartialPendingWriter {
+            bytes: std::sync::Arc::default(),
+            max_write: 1,
+            pending_next: true,
+        });
+        blocked.set_compression((0, 4));
+        let mut send = Box::pin(blocked.write_packet(Bytes::from_static(b"pending")));
+        assert!(
+            send.as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+
+        let mut output = Vec::new();
+        let mut first = Vec::new();
+        with_compressed(b"first", 4, |bytes| {
+            drop(send);
+            let mut nested = TCPNetworkEncoder::new(tokio::io::sink());
+            nested.set_compression((0, 4));
+            nested.frame_packet(b"second", &mut output)?;
+            first.extend_from_slice(bytes);
+            Ok(())
+        })?;
+        assert_eq!(decompress_zlib(&first, 5)?, b"first");
+        let mut frame = output.as_slice();
+        let len = decode_varint(&mut frame).map_err(|e| e.to_string())? as usize;
+        assert_eq!(frame.len(), len);
+        assert_eq!(decode_varint(&mut frame).map_err(|e| e.to_string())?, 6);
+        assert_eq!(decompress_zlib(frame, 6)?, b"second");
+        Ok(())
+    }
+
+    #[test]
+    fn short_frames_keep_the_length_prefix_and_compression_boundary()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for threshold in [None, Some(1), Some(126), Some(127), Some(128), Some(256)] {
+            let mut encoder = TCPNetworkEncoder::new(tokio::io::sink());
+            if let Some(minimum) = threshold {
+                encoder.set_compression((minimum, 4));
+            }
+            let mut output = vec![99];
+            for len in [0usize, 1, 2, 7, 125, 126, 127, 128, 129] {
+                let start = output.len();
+                let data = vec![42; len];
+                encoder.frame_packet(&data, &mut output)?;
+                assert_eq!(output[0], 99);
+                let mut frame = &output[start..];
+                let length = decode_varint(&mut frame).map_err(|e| e.to_string())? as usize;
+                assert_eq!(frame.len(), length);
+                if let Some(minimum) = threshold {
+                    let raw = decode_varint(&mut frame).map_err(|e| e.to_string())? as usize;
+                    if len >= minimum {
+                        assert_eq!(raw, len);
+                        assert_eq!(decompress_zlib(frame, raw)?, data);
+                        continue;
+                    }
+                    assert_eq!(raw, 0);
+                }
+                assert_eq!(frame, data);
+            }
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn encode_small_payload_no_compression() -> Result<(), Box<dyn std::error::Error>> {
         // Create a CStatusResponse packet with small payload
@@ -776,8 +834,10 @@ mod tests {
         let key = [0x35; 16];
         let mut first: Vec<u8> = (0..50_000).map(|i| (i % 251) as u8).collect();
         let mut second: Vec<u8> = (0..3_000).map(|i| (i % 197) as u8).collect();
+        let shared: Vec<u8> = (0..70_111).map(|i| (i % 239) as u8).collect();
         let first_len = first.len();
         let mut expected = first.clone();
+        expected.extend_from_slice(&shared);
         expected.extend_from_slice(&second);
         Aes128Cfb8Enc::new_from_slices(&key, &key)
             .unwrap()
@@ -792,12 +852,23 @@ mod tests {
         encoder.set_encryption(&key, &key).unwrap();
         encoder.write_frame(&mut first).await.unwrap();
         encoder.flush().await.unwrap();
+        encoder.write_shared_frames(&shared).await.unwrap();
         assert!(encoder.set_encryption(&key, &key).is_err());
         encoder.write_frame(&mut second).await.unwrap();
         encoder.flush().await.unwrap();
 
         assert_eq!(first.as_slice(), &expected[..first_len]);
-        assert_eq!(second.as_slice(), &expected[first_len..]);
+        assert_eq!(second.as_slice(), &expected[first_len + shared.len()..]);
+        let mut other = Vec::new();
+        let mut peer = TCPNetworkEncoder::new(&mut other);
+        let peer_key = [0x19; 16];
+        peer.set_encryption(&peer_key, &peer_key).unwrap();
+        peer.write_shared_frames(&shared).await.unwrap();
+        let mut standalone = shared.clone();
+        Aes128Cfb8Enc::new_from_slices(&peer_key, &peer_key)
+            .unwrap()
+            .encrypt(&mut standalone);
+        assert_eq!(standalone, other);
         assert_eq!(*bytes.lock().unwrap(), expected);
     }
 

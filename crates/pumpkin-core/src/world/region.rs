@@ -41,7 +41,7 @@ use pumpkin_world::{region::RegionBatch, world::BlockFlags};
 use rustc_hash::FxHashMap;
 use thiserror::Error;
 
-use super::World;
+use super::{World, entity_tracker::ChunkPairings};
 use crate::entity::{EntityBase, player::Player};
 
 /// Keep each region's callbacks together. Two jobs per worker leave room for
@@ -600,39 +600,26 @@ impl World {
         player: &Player,
         chunks: &PlayerChunks,
     ) -> Option<Vec<RegionRoute>> {
-        let mut routes = FxHashMap::default();
-        let route = self
-            .regions()
-            .published_region_for_member(player.get_entity().region_member())?;
-        routes.insert(route.id, route);
-        for &chunk in chunks.positions() {
-            if matches!(chunks, PlayerChunks::Delivery(_)) && !self.level.is_chunk_loaded(&chunk) {
-                continue;
+        let directory = self.regions();
+        let player_route =
+            directory.published_region_for_member(player.get_entity().region_member())?;
+        // Pairing needs the source region of an actor in transit, even above build height.
+        let mut routes = match chunks {
+            PlayerChunks::Watched(pos) => directory.routes_for_chunks([*pos])?,
+            PlayerChunks::Delivery(positions) => {
+                // Check terrain before acquiring the directory's membership lock.
+                let loaded: Vec<_> = positions
+                    .iter()
+                    .copied()
+                    .filter(|pos| self.level.is_chunk_loaded(pos))
+                    .collect();
+                directory.routes_for_chunks(loaded)?
             }
-            let route = self.regions().region_at(chunk)?;
-            routes.insert(route.id, route);
-            let area = BoundingBox::new(
-                pumpkin_util::math::vector3::Vector3::new(
-                    f64::from(chunk.x) * 16.0,
-                    f64::from(self.get_bottom_y()),
-                    f64::from(chunk.y) * 16.0,
-                ),
-                pumpkin_util::math::vector3::Vector3::new(
-                    (f64::from(chunk.x) + 1.0) * 16.0,
-                    f64::from(self.get_top_y()),
-                    (f64::from(chunk.y) + 1.0) * 16.0,
-                ),
-            );
-            for entity in self.get_all_at_box(&area) {
-                if let Some(route) = self
-                    .regions()
-                    .published_region_for_member(entity.get_entity().region_member())
-                {
-                    routes.insert(route.id, route);
-                }
-            }
+        };
+        if !routes.contains(&player_route) {
+            routes.push(player_route);
         }
-        Some(routes.into_values().collect())
+        Some(routes)
     }
 
     /// Applies a chunk operation to a player who may have moved since it started.
@@ -648,7 +635,7 @@ impl World {
     ) -> Result<Option<T>, RegionAccessError>
     where
         T: Send + 'static,
-        F: FnOnce(Arc<Self>, Arc<Player>) -> T + Send + 'static,
+        F: FnOnce(Arc<Self>, Arc<Player>, ChunkPairings) -> T + Send + 'static,
     {
         let executor = CpuExecutor::shared(CpuWorkClass::Simulation)?;
         let mut work = work;
@@ -662,13 +649,22 @@ impl World {
                 {
                     return Ok(Ok(None));
                 }
+                // A second scan could include a transfer from an unreserved region.
+                let pairings =
+                    world
+                        .entity_tracker
+                        .chunk_pairings(&selected, world, checking.positions());
                 let required = world.player_chunk_routes(&selected, &checking);
                 if required
                     .is_none_or(|routes| routes.iter().any(|&route| !context.contains_route(route)))
                 {
                     return Ok(Err(callback));
                 }
-                Ok(Ok(Some(callback(world.clone(), selected.clone()))))
+                Ok(Ok(Some(callback(
+                    world.clone(),
+                    selected.clone(),
+                    pairings,
+                ))))
             },
         );
         loop {

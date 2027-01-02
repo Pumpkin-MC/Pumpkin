@@ -9,7 +9,7 @@ mod view;
 
 use pumpkin_data::dimension::Dimension;
 
-const fn bedrock_dimension_id(dimension: &Dimension) -> i32 {
+pub const fn bedrock_dimension_id(dimension: &Dimension) -> i32 {
     match dimension.minecraft_name.as_bytes() {
         b"minecraft:the_nether" => 1,
         b"minecraft:the_end" => 2,

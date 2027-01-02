@@ -191,7 +191,7 @@ pub struct Server {
     pub recipe_manager: Arc<recipe::RecipeManager>,
     pub datapack_manager: Arc<crate::data::datapack::DatapackManager>,
     /// Held while the enabled packs are loaded and sent out, or read for a joining client.
-    datapack_reload: std::sync::Mutex<()>,
+    datapack_reload: std::sync::Mutex<Option<crate::net::java::login::known_packs::RegistryFrames>>,
     game_test_state: server_test_manager::GameTestServerState,
     game_test_driver: server_test_manager::GameTestDriver,
     pub enchantment_manager: Arc<enchantment::EnchantmentManager>,
@@ -466,7 +466,7 @@ impl Server {
             container_id: 0.into(),
             recipe_manager: Arc::new(recipe::RecipeManager::new()),
             datapack_manager: Arc::new(crate::data::datapack::DatapackManager::new()),
-            datapack_reload: std::sync::Mutex::new(()),
+            datapack_reload: std::sync::Mutex::new(None),
             game_test_state: server_test_manager::GameTestServerState::default(),
             game_test_driver: server_test_manager::GameTestDriver::default(),
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
@@ -1175,18 +1175,28 @@ impl Server {
             .load_all(&world_path, &enabled_packs, &self.recipe_manager);
         self.broadcast_tags();
 
-        let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
         for player in self.player_list() {
-            if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
-                let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
-                    true,
-                    &dynamic_recipes,
-                );
-                if let Ok(data) = java_client.serialize_packet(&add_packet) {
-                    java_client.try_enqueue_packet(data);
-                }
+            if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
+                && let Ok(data) = self.recipe_manager.replacement_book()
+            {
+                java_client.try_enqueue_packet(data);
             }
         }
+    }
+
+    pub(crate) fn registry_frames(
+        &self,
+        compression: Option<(
+            pumpkin_protocol::CompressionThreshold,
+            pumpkin_protocol::CompressionLevel,
+        )>,
+    ) -> Option<bytes::Bytes> {
+        let mut cache = lock_off_worker(&self.datapack_reload);
+        crate::net::java::login::known_packs::RegistryFrames::get(
+            &mut cache,
+            &self.datapack_manager,
+            compression,
+        )
     }
 
     /// The registries and tags a client is configured with, both of the same load: the tags
@@ -2251,6 +2261,7 @@ impl Server {
             }
             let result: Result<(), crate::world::region::RegionAccessError> = async {
                 world.finish_regional_ticks().await?;
+                world.encoded_chunk_cache.clear();
                 world.maintain_regions().await?;
                 world.flush_tick_blocks().await?;
                 world.process_player_packets(self).await?;

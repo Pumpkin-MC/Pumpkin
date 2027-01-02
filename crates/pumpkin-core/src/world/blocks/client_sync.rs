@@ -170,6 +170,9 @@ impl World {
                 let Some(block_entity) = self.get_block_entity(block_pos) else {
                     continue;
                 };
+                if !self.publish_dirty_block_entity(&block_entity) {
+                    continue;
+                }
                 self.broadcast_block_entity_update(chunk_pos, *block_pos, block_entity.as_ref());
                 if has_bedrock
                     && let Some(data) = block_entity.bedrock_block_actor_data(*block_state_id)

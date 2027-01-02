@@ -9,13 +9,14 @@ use pumpkin_world::region::{RegionDirectory, RegionMember};
 use rustc_hash::{FxHashMap, FxHashSet};
 use uuid::Uuid;
 
+use super::registry::{COMPACT_MIN_SLOTS, EntityIndexData, LiveEntities};
 use crate::entity::EntityBase;
-use crate::entity::mob::has_game_event_listener;
 use crate::entity::player::Player;
 use crossbeam::atomic::AtomicCell;
 
 use super::EntityRegistry;
-use crate::world::PlayerRegistry;
+
+pub(in crate::world) type PlayerRegistry = Vec<Arc<Player>>;
 
 type Cell = [i32; 3];
 type Column = [i32; 2];
@@ -28,7 +29,6 @@ const PLAYER_COARSE_CELL_SIZE: f64 = 32.0;
 const MAX_ENTITY_CELLS: u64 = 64;
 const MAX_ENTITY_COLUMNS: u64 = 64;
 const SMALL_QUERY_CELL_LIMIT: u64 = 32;
-const COMPACT_MIN_SLOTS: usize = 256;
 const SPATIAL_SHARDS: usize = 64;
 const SLOT_LOCKS: usize = 256;
 const MOVE_LOG_SIZE: usize = 1024;
@@ -258,37 +258,15 @@ impl Index {
         self.parts.clear();
     }
 
-    fn rebuild_from_iter<'a>(
-        &mut self,
-        generation: u64,
-        entities: impl Iterator<Item = &'a Arc<dyn EntityBase>>,
-    ) {
+    fn rebuild(&mut self, generation: u64, live: &LiveEntities) {
         self.clear_contents();
-        for registered in entities {
-            self.push_entity(registered);
+        for (entity, data) in live.indexed() {
+            self.push_entity(entity, data);
         }
         self.synced_gen = generation;
     }
 
-    fn compact_in_place(&mut self) {
-        let live: Vec<Arc<dyn EntityBase>> = self
-            .entities
-            .iter()
-            .flatten()
-            .filter_map(Weak::upgrade)
-            .collect();
-        self.clear_contents();
-        for registered in &live {
-            self.push_entity(registered);
-        }
-    }
-
-    fn push_entity_with_meta(
-        &mut self,
-        registered: &Arc<dyn EntityBase>,
-        is_listener: bool,
-        sub_parts: Vec<Weak<dyn EntityBase>>,
-    ) {
+    fn push_entity(&mut self, registered: &Arc<dyn EntityBase>, data: Option<&EntityIndexData>) {
         let slot = self.entities.len();
         let entity = registered.get_entity();
         self.entities.push(Some(Arc::downgrade(registered)));
@@ -301,11 +279,15 @@ impl Index {
                 .insert(slot);
         }
         self.types.push(entity.entity_type);
-        if is_listener {
-            self.listeners.push(slot);
-        }
-        for part in sub_parts {
-            self.parts.push((entity.entity_id, part));
+        if let Some(data) = data {
+            if data.listens {
+                self.listeners.push(slot);
+            }
+            self.parts.extend(
+                data.parts
+                    .iter()
+                    .map(|part| (entity.entity_id, part.clone())),
+            );
         }
         let bounds = entity.bounding_box.load();
         self.bounds.push(AtomicCell::new(bounds));
@@ -315,21 +297,6 @@ impl Index {
         let col_range = Self::entity_column_range(&bounds);
         self.column_ranges.push(AtomicCell::new(col_range));
         self.insert_column_mut(slot, col_range);
-    }
-
-    fn push_entity(&mut self, registered: &Arc<dyn EntityBase>) {
-        let (is_listener, sub_parts) = Self::extract_entity_meta(registered.as_ref());
-        self.push_entity_with_meta(registered, is_listener, sub_parts);
-    }
-
-    fn extract_entity_meta(registered: &dyn EntityBase) -> (bool, Vec<Weak<dyn EntityBase>>) {
-        let mut is_listener = false;
-        let mut sub_parts = Vec::new();
-        if let Some(mob) = registered.get_mob() {
-            is_listener = has_game_event_listener(mob);
-            mob.collect_sub_entities(&mut sub_parts);
-        }
-        (is_listener, sub_parts)
     }
 
     fn remove_entity(&mut self, entity: &crate::entity::Entity) {
@@ -1172,35 +1139,30 @@ impl EntityIndex {
         })
     }
 
-    /// Incrementally tracks a newly appended entity (called under `EntityRegistry::live`).
-    pub(super) fn extract_push_meta(entity: &dyn EntityBase) -> (bool, Vec<Weak<dyn EntityBase>>) {
-        Index::extract_entity_meta(entity)
-    }
-
     pub(super) fn on_registry_push(
         &self,
         expected_gen: u64,
         next_gen: u64,
         entity: &Arc<dyn EntityBase>,
-        is_listener: bool,
-        sub_parts: Vec<Weak<dyn EntityBase>>,
+        data: Option<&EntityIndexData>,
     ) {
         let mut index = self
             .inner
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if index.synced_gen == expected_gen {
-            index.push_entity_with_meta(entity, is_listener, sub_parts);
+            index.push_entity(entity, data);
             index.synced_gen = next_gen;
         }
     }
 
     /// Incrementally removes a batch of entities under one write lock.
-    pub(super) fn on_registry_remove_batch(
+    pub(super) fn on_registry_remove_batch<'a>(
         &self,
         expected_gen: u64,
         next_gen: u64,
-        removed: &[Arc<dyn EntityBase>],
+        removed: impl Iterator<Item = &'a crate::entity::Entity>,
+        live: &LiveEntities,
     ) {
         let mut index = self
             .inner
@@ -1208,29 +1170,26 @@ impl EntityIndex {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if index.synced_gen == expected_gen {
             for entity in removed {
-                index.remove_entity(entity.get_entity());
+                index.remove_entity(entity);
             }
             if index.entities.len() >= COMPACT_MIN_SLOTS
                 && index.tombstones * 2 >= index.entities.len()
             {
-                index.compact_in_place();
+                index.rebuild(next_gen, live);
+            } else {
+                index.synced_gen = next_gen;
             }
-            index.synced_gen = next_gen;
         }
     }
 
     /// Rebuilds the index from live entities (called under `EntityRegistry::live`).
-    pub(super) fn rebuild_from_iter<'a>(
-        &self,
-        generation: u64,
-        entities: impl Iterator<Item = &'a Arc<dyn EntityBase>>,
-    ) {
+    pub(super) fn rebuild(&self, generation: u64, live: &LiveEntities) {
         let mut index = self
             .inner
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if index.synced_gen != generation {
-            index.rebuild_from_iter(generation, entities);
+            index.rebuild(generation, live);
         }
     }
 
@@ -1468,6 +1427,35 @@ impl EntityIndex {
         slots.into_iter().map(move |slot| registry[slot].clone())
     }
 
+    fn player_slots_in_xz(
+        &self,
+        registry: &Arc<PlayerRegistry>,
+        min_x: f64,
+        max_x: f64,
+        min_z: f64,
+        max_z: f64,
+    ) -> Vec<usize> {
+        if registry.is_empty() {
+            return Vec::new();
+        }
+        self.with_players(registry, |index| {
+            index.candidates_xz(min_x, max_x, min_z, max_z)
+        })
+    }
+
+    pub(in crate::world) fn players_in_xz<'a>(
+        &self,
+        registry: &'a Arc<PlayerRegistry>,
+        min_x: f64,
+        max_x: f64,
+        min_z: f64,
+        max_z: f64,
+    ) -> impl Iterator<Item = &'a Arc<Player>> + use<'a> {
+        self.player_slots_in_xz(registry, min_x, max_x, min_z, max_z)
+            .into_iter()
+            .map(move |slot| &registry[slot])
+    }
+
     /// Calls `visit` for every player whose coarse XZ cell overlaps `[min_x..=max_x, min_z..=max_z]`.
     pub fn for_each_player_in_xz(
         &self,
@@ -1493,13 +1481,7 @@ impl EntityIndex {
         max_z: f64,
         mut visit: impl FnMut(usize, &Arc<Player>),
     ) {
-        if registry.is_empty() {
-            return;
-        }
-        let slots = self.with_players(registry, |index| {
-            index.candidates_xz(min_x, max_x, min_z, max_z)
-        });
-        for slot in slots {
+        for slot in self.player_slots_in_xz(registry, min_x, max_x, min_z, max_z) {
             visit(slot, &registry[slot]);
         }
     }
@@ -1765,14 +1747,15 @@ mod tests {
             )) as Arc<dyn EntityBase>
         });
         for cow in &cows {
-            world.entities.push(cow, &world.entity_index);
+            world
+                .entities
+                .push(cow, EntityIndexData::of(cow.as_ref()), &world.entity_index);
         }
         for (removed, remaining) in [(1, 0), (0, 2)] {
-            assert!(
-                world
-                    .entities
-                    .remove_by_id(cows[removed].get_entity().entity_id, &world.entity_index)
-            );
+            assert!(world.entities.remove(
+                std::iter::once(cows[removed].get_entity()),
+                &world.entity_index
+            ));
             let found = world.get_entity_by_uuid(uuid).ok_or("missing duplicate")?;
             assert!(Arc::ptr_eq(&found, &cows[remaining]));
         }

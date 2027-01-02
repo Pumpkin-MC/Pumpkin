@@ -7,12 +7,8 @@ use crate::plugin::player::player_join::PlayerJoinEvent;
 use crate::server::Server;
 use crate::world::World;
 use crate::world::chunks::chunker;
-use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::translation;
-use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
-use pumpkin_protocol::java::client::play::{
-    CGameEvent, CSetEquipment, CSystemChatMessage, GameEvent,
-};
+use pumpkin_protocol::java::client::play::{CGameEvent, CSystemChatMessage, GameEvent};
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::color::NamedColor;
@@ -73,26 +69,15 @@ impl World {
         server.notify_update_if_op(player);
     }
 
-    pub(in crate::world) fn send_player_equipment(&self, from: &Player) {
-        let held_item = from.inventory.held_item();
-        let mut equipment_list = vec![(EquipmentSlot::MAIN_HAND.discriminant(), held_item.clone())];
-
-        let equipment_guard = from
-            .inventory
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (slot, item_stack) in &equipment_guard.equipment {
-            equipment_list.push((slot.discriminant(), item_stack.clone()));
+    pub(in crate::world) fn send_bedrock_player_equipment(&self, from: &Player) {
+        if !self
+            .entity_tracker
+            .get_tracked_entity(from.entity_id())
+            .is_some_and(|tracked| tracked.has_bedrock_watchers())
+        {
+            return;
         }
-        drop(equipment_guard);
-
-        let equipment: Vec<(i8, ItemStackSerializer)> = equipment_list
-            .iter()
-            .map(|(slot, stack)| (*slot, ItemStackSerializer::from(stack.clone())))
-            .collect();
-        let je_packet = CSetEquipment::new(from.entity_id().into(), equipment);
-
+        let held_item = from.inventory.held_item();
         let be_mob_equipment = pumpkin_protocol::bedrock::client::CMobEquipment {
             target_runtime_id: (from.entity_id() as u64).into(),
             item: (&held_item).into(),
@@ -112,7 +97,7 @@ impl World {
         };
         let be_armor_equipment = from.living_entity.bedrock_armor_packet(&[]);
 
-        self.send_to_tracking_players_editioned(from.get_entity(), &je_packet, &be_mob_equipment);
+        self.send_to_tracking_players_bedrock(from.get_entity(), &be_mob_equipment);
         self.send_to_tracking_players_bedrock(from.get_entity(), &be_offhand_equipment);
         self.send_to_tracking_players_bedrock(from.get_entity(), &be_armor_equipment);
     }

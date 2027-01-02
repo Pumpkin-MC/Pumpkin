@@ -595,6 +595,7 @@ impl RegionalTicks {
             routes.into_iter(),
             time.now + time.interval,
             move |turns| async move {
+                let terrain_deadline = Some(time.now + time.interval / 4);
                 let mut local = Vec::new();
                 let mut shared = Vec::new();
                 for (index, players) in jobs.into_iter().enumerate() {
@@ -605,6 +606,7 @@ impl RegionalTicks {
                         local.push((
                             index,
                             LocalPlayerTick {
+                                terrain_deadline,
                                 players,
                                 ..LocalPlayerTick::default()
                             },
@@ -631,7 +633,9 @@ impl RegionalTicks {
                             if matches!(phase, NextPhase::Chunks) {
                                 world.process_packet_batch(server, players).await?;
                             } else {
-                                world.tick_players(server, &players).await?;
+                                world
+                                    .tick_players(server, &players, terrain_deadline)
+                                    .await?;
                             }
                             turn.complete();
                             Ok::<_, RegionAccessError>(())
@@ -804,6 +808,7 @@ impl RegionalTicks {
 /// which regions the next step needs.
 #[derive(Default)]
 struct LocalPlayerTick {
+    terrain_deadline: Option<Instant>,
     players: Vec<Arc<Player>>,
     ticked: bool,
     push: bool,
@@ -827,7 +832,7 @@ impl LocalPlayerTick {
             .scheduler(route)?
             .owner()
             .try_run(|context| {
-                self.ticked = world.try_tick_player(server, player, route);
+                self.ticked = world.try_tick_player(server, player, route, self.terrain_deadline);
                 if !self.ticked {
                     return Ok(false);
                 }
@@ -850,7 +855,9 @@ impl LocalPlayerTick {
     // ASYNC: Wait for the new regions and resume at the first unfinished step.
     async fn finish(self, world: &Arc<World>, server: &Arc<Server>) -> TickResult {
         if !self.ticked {
-            return world.tick_players(server, &self.players).await;
+            return world
+                .tick_players(server, &self.players, self.terrain_deadline)
+                .await;
         }
         world.maintain_regions().await?;
         world
@@ -1338,12 +1345,18 @@ impl EntityTickBatch {
         if routes.iter().any(|&route| !context.contains_route(route)) {
             return false;
         }
-        TrackingBatch::apply_in_region(world, &self.players, tracked);
+        TrackingBatch::apply_in_region(
+            world,
+            &self.players,
+            tracked,
+            plan.entities.active_chunks.deferred.is_some(),
+        );
         true
     }
 
     fn tracking_batch(&self, plan: &TickPlan) -> TrackingBatch {
         TrackingBatch {
+            partial: plan.entities.active_chunks.deferred.is_some(),
             players: self.players.clone(),
             entities: self
                 .tracking
@@ -1805,7 +1818,7 @@ impl World {
                 .await?;
             self.tick_block_events(&deferred).await?;
             let players = self.ticking_players(&deferred);
-            self.tick_players(server, &players).await?;
+            self.tick_players(server, &players, None).await?;
         }
         self.drain_pending_portal_teleports().await?;
         let players = self.ticking_players(&deferred);
@@ -1836,7 +1849,7 @@ impl World {
         self.tick_chunk_groups(ticks, deferred, time, snapshot)
             .await?;
         self.tick_block_events(deferred).await?;
-        self.encoded_chunk_cache.begin_tick(time);
+        self.encoded_chunk_cache.clear();
         let _ = self
             .tick_player_groups(server, ticks, deferred, time, false)
             .await?;
@@ -1853,7 +1866,7 @@ impl World {
         let planning = server.clone();
         let plan = self
             .run_simulation(move |world| {
-                let tracking = world.entity_tracker.tracking_groups(&world)?;
+                let tracking = world.entity_tracker.tracking_groups(&world, &active)?;
                 let mut entities = world.prepare_entity_ticks(&planning, &selected, active);
                 entities.deferred = None;
                 let mut plan = TickPlan {
@@ -2021,7 +2034,7 @@ mod tests {
             entities: Arc::new(entities),
             tracking: world
                 .entity_tracker
-                .tracking_groups(world)
+                .tracking_groups(world, &crate::world::TickingChunks::default())
                 .ok_or("Missing tracking groups")?,
             server: server.clone(),
             ring: FxHashMap::default(),
@@ -2169,7 +2182,7 @@ mod tests {
         turn.push = true;
         let done = owner
             .try_run(|context| {
-                turn.ticked = world.try_tick_player(&server, &player, route);
+                turn.ticked = world.try_tick_player(&server, &player, route, None);
                 assert!(turn.ticked);
                 world.try_player_interactions(context, &player, &mut turn.push, &|_, _| {
                     panic!("pickup ran before the new region was acquired")
@@ -2747,7 +2760,7 @@ mod tests {
         let send = hold_chunk_batch(&world, slow, fast).await?;
         let before = spectator.tick_counter.load(Ordering::Relaxed);
         world
-            .tick_players(&server, std::slice::from_ref(&spectator))
+            .tick_players(&server, std::slice::from_ref(&spectator), None)
             .await?;
         assert_eq!(spectator.get_entity().chunk_pos.load(), chunks[1]);
         send.send(()).unwrap();
@@ -3100,5 +3113,66 @@ mod tests {
         assert!(world.regional_ticks.lock().await.is_idle());
         assert!(world.regions().is_closed());
         server.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_late_player_keeps_the_original_chunk_budget_across_cache_rotation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_util::math::vector3::Vector3;
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Delayed")?;
+        player.get_entity().set_pos(Vector3::new(8., 64., 8.));
+        player.set_client_loaded(true);
+        let chunks = [Vector2::new(0, 0), Vector2::new(1, 0), Vector2::new(2, 0)];
+        for pos in chunks {
+            world
+                .level
+                .insert_loaded_chunk(pos, ChunkData::empty_sync(pos.x, pos.y));
+        }
+        {
+            let mut sender = player.chunk_sender.lock().unwrap();
+            sender.desired_rate = 3.;
+            for pos in chunks {
+                sender.enqueue_chunk(pos);
+            }
+        }
+        world.level.maintain_regions_for(chunks).await?;
+        let route = world
+            .regions()
+            .region_at(chunks[0])
+            .ok_or("Missing region")?;
+        let held = world.regions().owner(route)?.begin(route).await?;
+        let mut ticks = world.regional_ticks.lock().await;
+        let mut deferred = DeferredRegions::default();
+        let now = Instant::now();
+        let time = RegionTickTime {
+            scheduled: now,
+            now,
+            interval: Duration::from_millis(5),
+        };
+        world.encoded_chunk_cache.clear();
+        let _ = world
+            .tick_player_groups(&server, &mut ticks, &mut deferred, time, false)
+            .await?;
+        assert!(!deferred.is_empty());
+        // Another region can clear the cache before the late player resumes.
+        world.encoded_chunk_cache.clear();
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), ticks.reap(true)).await??;
+        drop(ticks);
+        let (sent, pending, quota) = {
+            let sender = player.chunk_sender.lock().unwrap();
+            (
+                sender.is_chunk_sent(&chunks[0]),
+                sender.pending_chunks.len(),
+                sender.send_quota,
+            )
+        };
+        assert!(sent);
+        assert_eq!((pending, quota), (2, 2.));
+        server.shutdown().await;
+        Ok(())
     }
 }

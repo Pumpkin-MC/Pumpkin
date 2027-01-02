@@ -95,7 +95,7 @@ use crate::{
     net::{
         ClientPlatform, DisconnectReason, MAX_PENDING_BYTES, PacketHandlerResult,
         PacketRateLimiter,
-        chunk_sender::{ChunkSendOutcome, DeliveryFailure},
+        chunk_sender::{ChunkSendOutcome, DeliveryFailure, TerrainRevision},
         decrement_pending_bytes,
     },
     plugin::{
@@ -174,6 +174,23 @@ pub struct BedrockStreamingPack {
 }
 
 type TranslatedPacket = (Option<Bytes>, Vec<Bytes>);
+
+// The client can request these blobs as soon as it receives the chunk.
+struct ChunkSnapshot {
+    chunk: SyncChunk,
+    revision: TerrainRevision,
+    blobs: Vec<level_chunk::ChunkBlob>,
+}
+
+impl ChunkSnapshot {
+    fn position(&self) -> Vector2<i32> {
+        Vector2::new(self.chunk.x, self.chunk.z)
+    }
+
+    fn current(&self) -> bool {
+        self.revision == TerrainRevision::of(&self.chunk)
+    }
+}
 
 /// Frames a raw Bedrock packet as `VarUInt(packet_id) + payload` for the outgoing queue.
 #[must_use]
@@ -704,6 +721,15 @@ impl BedrockClient {
     /// With an `epoch`, chunks are dropped if the player's chunk epoch moved on (world change)
     /// while they were being encoded.
     pub async fn send_chunks(&self, chunks: &[SyncChunk], epoch: Option<u32>) -> ChunkSendOutcome {
+        self.send_chunk_dispatches(chunks, epoch, &[]).await
+    }
+
+    pub(crate) async fn send_chunk_dispatches(
+        &self,
+        chunks: &[SyncChunk],
+        epoch: Option<u32>,
+        deliveries: &[(Vector2<i32>, u64)],
+    ) -> ChunkSendOutcome {
         let mut outcome = ChunkSendOutcome::default();
         let player = self.player.load_full();
         let Some(player) = player.as_ref() else {
@@ -713,13 +739,24 @@ impl BedrockClient {
             );
             return outcome;
         };
-        let Some(server) = player.world().server.upgrade() else {
+        let world = player.world();
+        // A transfer can happen before the first poll or during a plugin callback.
+        // The sender defers any chunks missing from the outcome.
+        let stale = || {
+            !Arc::ptr_eq(&world, &player.world())
+                || epoch
+                    .is_some_and(|epoch| player.chunk_send_epoch.load(Ordering::Relaxed) != epoch)
+        };
+        if stale() {
+            return outcome;
+        }
+        let Some(server) = world.server.upgrade() else {
             return outcome;
         };
 
-        let valid_chunks = ChunkSend::filter(&server, &player.world(), chunks).await;
+        let valid_chunks = ChunkSend::filter(&server, &world, chunks).await;
         outcome.record_cancelled(chunks, &valid_chunks);
-        if valid_chunks.is_empty() {
+        if valid_chunks.is_empty() || stale() {
             return outcome;
         }
         let valid_positions: Vec<_> = valid_chunks
@@ -727,45 +764,42 @@ impl BedrockClient {
             .map(|chunk| Vector2::new(chunk.x, chunk.z))
             .collect();
 
-        let bedrock_dimension =
-            if player.world().dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
-                1
-            } else if player.world().dimension == pumpkin_data::dimension::Dimension::THE_END {
-                2
-            } else {
-                0
-            };
-
+        let bedrock_dimension = crate::world::bedrock_dimension_id(&world.dimension);
         let cache_enabled = server.advanced_config.networking.bedrock.chunk_caching
             && self.client_cache_supported.load(Ordering::Relaxed);
 
-        let world = player.world();
+        let source = world.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         server.compute_executor.spawn(move || {
             let mut encoded_payloads = Vec::with_capacity(valid_chunks.len());
-            let mut new_blobs = Vec::new();
             for chunk in valid_chunks {
-                let block_actors = world.bedrock_chunk_block_actors(&chunk);
-                match CLevelChunk::encode_chunk(
+                let revision = TerrainRevision::of(&chunk);
+                let block_actors = source.bedrock_chunk_block_actors(&chunk);
+                let (payload, blobs) = match CLevelChunk::encode_chunk(
                     &chunk,
                     bedrock_dimension,
                     cache_enabled,
                     &block_actors,
                 ) {
-                    Ok((payload, blobs)) => {
-                        encoded_payloads.push((Vector2::new(chunk.x, chunk.z), Some(payload)));
-                        new_blobs.extend(blobs);
-                    }
+                    Ok((payload, blobs)) => (Some(payload), blobs),
                     Err(e) => {
                         error!("Failed to serialize Bedrock chunk: {:?}", e);
-                        encoded_payloads.push((Vector2::new(chunk.x, chunk.z), None));
+                        (None, Vec::new())
                     }
-                }
+                };
+                encoded_payloads.push((
+                    ChunkSnapshot {
+                        chunk,
+                        revision,
+                        blobs,
+                    },
+                    payload,
+                ));
             }
-            let _ = tx.send((encoded_payloads, new_blobs));
+            let _ = tx.send(encoded_payloads);
         });
 
-        let Ok((encoded_payloads, new_blobs)) = rx.await else {
+        let Ok(encoded_payloads) = rx.await else {
             // Encoding task died -> counts as an encode failure for every chunk
             outcome.failed.extend(
                 valid_positions
@@ -775,33 +809,32 @@ impl BedrockClient {
             return outcome;
         };
 
-        let translated_chunks = self.translate_chunk_payloads(encoded_payloads).await;
+        if stale() {
+            return outcome;
+        }
+        let mut translated_chunks = self.translate_chunk_payloads(encoded_payloads).await;
 
         // Checked and queued under the sender lock: a world change resets the sender under it
         // before queueing `CChangeDimension`, so no old-world chunk can land behind that packet
-        let _sender = epoch.map(|_| {
+        let sender = epoch.map(|_| {
             player
                 .chunk_sender
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         });
-        if epoch.is_some_and(|epoch| player.chunk_send_epoch.load(Ordering::Relaxed) != epoch) {
-            outcome.failed.extend(
-                valid_positions
-                    .into_iter()
-                    .map(|pos| (pos, DeliveryFailure::Deferred)),
-            );
+        if stale() {
             return outcome;
         }
 
-        if !new_blobs.is_empty() {
-            let mut cache = self
-                .blob_cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (hash, blob) in new_blobs {
-                cache.insert(hash, blob);
-            }
+        if let Some(sender) = &sender
+            && !deliveries.is_empty()
+        {
+            translated_chunks.retain(|(snapshot, _)| {
+                deliveries.iter().any(|&(position, token)| {
+                    position == snapshot.position()
+                        && sender.current_dispatch(&world.level, position, token)
+                })
+            });
         }
 
         self.queue_translated_chunks(translated_chunks, &mut outcome);
@@ -810,27 +843,44 @@ impl BedrockClient {
 
     async fn translate_chunk_payloads(
         &self,
-        encoded_payloads: Vec<(Vector2<i32>, Option<Vec<u8>>)>,
-    ) -> Vec<(Vector2<i32>, Option<TranslatedPacket>)> {
+        encoded_payloads: Vec<(ChunkSnapshot, Option<Vec<u8>>)>,
+    ) -> Vec<(ChunkSnapshot, Option<TranslatedPacket>)> {
         let mut translated_chunks = Vec::with_capacity(encoded_payloads.len());
-        for (pos, payload) in encoded_payloads {
+        for (snapshot, payload) in encoded_payloads {
+            if !snapshot.current() {
+                continue;
+            }
             let Some(framed) = payload.and_then(|p| frame_raw_packet(CLevelChunk::PACKET_ID, &p))
             else {
-                translated_chunks.push((pos, None));
+                translated_chunks.push((snapshot, None));
                 continue;
             };
             let translated = self.translate_outgoing_async(framed, true).await;
-            translated_chunks.push((pos, Some(translated)));
+            translated_chunks.push((snapshot, Some(translated)));
         }
         translated_chunks
     }
 
     fn queue_translated_chunks(
         &self,
-        translated_chunks: Vec<(Vector2<i32>, Option<TranslatedPacket>)>,
+        translated_chunks: Vec<(ChunkSnapshot, Option<TranslatedPacket>)>,
         outcome: &mut ChunkSendOutcome,
     ) {
-        for (pos, translated) in translated_chunks {
+        for (mut snapshot, translated) in translated_chunks {
+            // A stale chunk could undo a block update queued during translation.
+            if !snapshot.current() {
+                continue;
+            }
+            if !snapshot.blobs.is_empty() {
+                let mut cache = self
+                    .blob_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for (hash, blob) in std::mem::take(&mut snapshot.blobs) {
+                    cache.insert(hash, blob);
+                }
+            }
+            let pos = snapshot.position();
             let queued = match translated {
                 Some((Some(packet), extras)) => Some(self.queue_translated_packet(packet, extras)),
                 // Cancelled by a PacketSentEvent handler: queue any replacement packets and mark
@@ -839,8 +889,9 @@ impl BedrockClient {
                 None => None,
             };
             match queued {
-                Some(true) => outcome.sent.push(pos),
-                Some(false) => outcome.failed.push((pos, DeliveryFailure::Deferred)),
+                // An edit during enqueue still requires a resend.
+                Some(true) if snapshot.current() => outcome.sent.push(pos),
+                Some(_) => outcome.failed.push((pos, DeliveryFailure::Deferred)),
                 None => outcome.failed.push((pos, DeliveryFailure::Unencodable)),
             }
         }
@@ -1221,32 +1272,46 @@ impl BedrockClient {
         }
     }
 
+    // Chat and time callbacks can trigger another broadcast of the same kind.
+    pub(crate) const fn defer_broadcast<P: BClientPacket>() -> bool {
+        matches!(P::PACKET_ID, CSetTime::PACKET_ID | SText::PACKET_ID)
+    }
+
+    pub(crate) fn serialize_broadcast<P: BClientPacket>(&self, packet: &P) -> Option<Bytes> {
+        self.serialize_packet(packet)
+            .inspect_err(|err| {
+                error!(
+                    "Failed to serialize Bedrock packet {}: {err}",
+                    std::any::type_name::<P>()
+                );
+            })
+            .ok()
+    }
+
     pub(crate) fn try_enqueue_broadcast_packet<P: BClientPacket>(&self, packet: &P) {
-        match self.serialize_packet(packet) {
-            // A synchronous plugin call can broadcast a message or change the clock.
-            // Calling the same plugin back here would wait for its own call to return.
-            Ok(data) => match P::PACKET_ID {
-                CSetTime::PACKET_ID | SText::PACKET_ID => self.try_enqueue_packet_on_writer(data),
-                _ => self.try_enqueue_packet(data),
-            },
-            Err(err) => error!(
-                "Failed to serialize Bedrock packet {}: {err}",
-                std::any::type_name::<P>()
-            ),
+        let Some(data) = self.serialize_broadcast(packet) else {
+            return;
+        };
+        if Self::defer_broadcast::<P>() {
+            self.try_enqueue_packet_on_writer(data);
+        } else {
+            self.try_enqueue_packet(data);
         }
     }
 
     /// Scoreboard transitions queue their packets under a lock. Run plugin callbacks on the writer.
     pub(crate) fn try_enqueue_scoreboard_packet<P: BClientPacket>(&self, packet: &P) {
         match self.serialize_packet(packet) {
-            Ok(data) => self.try_enqueue_packet_on_writer(data),
+            Ok(data) => {
+                self.try_enqueue_packet_on_writer(data);
+            }
             Err(err) => error!("Failed to serialize Bedrock packet: {err}"),
         }
     }
 
-    fn try_enqueue_packet_on_writer(&self, data: Bytes) {
+    pub(crate) fn try_enqueue_packet_on_writer(&self, data: Bytes) -> bool {
         let Some(packet_len) = self.reserve_bytes(data.len()) else {
-            return;
+            return false;
         };
         let mut packet = OutgoingPacket::normal(data, self.sub_client_id, self.id);
         packet.event_recipient = self
@@ -1256,7 +1321,7 @@ impl BedrockClient {
             .as_ref()
             .and_then(|player| player.client.bedrock())
             .map(Arc::downgrade);
-        self.queue_outgoing(packet, packet_len);
+        self.queue_outgoing(packet, packet_len)
     }
 
     async fn send_and_wait_translated(&self, (packet_data, extras): (Option<Bytes>, Vec<Bytes>)) {

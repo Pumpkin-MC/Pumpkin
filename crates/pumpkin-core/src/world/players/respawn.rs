@@ -3,11 +3,12 @@
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
 use crate::net::ClientPlatform;
+use crate::net::chunk_sender::CenterChunkReservation;
 use crate::plugin::player::player_change_world::PlayerChangeWorldEvent;
 use crate::plugin::player::player_respawn::PlayerRespawnEvent;
-use crate::world::World;
 use crate::world::entities::entity_tracker;
 use crate::world::players::bedrock_dimension_id;
+use crate::world::{World, chunker};
 use pumpkin_inventory::Clearable;
 use pumpkin_protocol::bedrock::client::player_list::CPlayerList;
 use pumpkin_protocol::bedrock::client::remove_actor::CRemoveActor;
@@ -197,6 +198,7 @@ impl World {
 
         // Fire PlayerChangeWorldEvent (cancellable) before the transfer; it runs before
         // the non-cancellable PlayerRespawnEvent, which observes the resolved world.
+        let mut terrain = None;
         let (resolved_world, position, yaw, pitch) = if let Some(new_world) = candidate_world {
             if let Some(ref s) = server {
                 let mut event = PlayerChangeWorldEvent {
@@ -233,6 +235,11 @@ impl World {
                         if self.remove_player(player, false).await.is_none() {
                             return;
                         }
+                        // Hold terrain until the client knows which dimension it belongs to.
+                        terrain = player
+                            .client
+                            .java()
+                            .map(|client| client.world_transfers.token());
                         player.unload_watched_chunks(self).await;
                         player.change_world_chunks(&self.level, &destination);
                         destination.insert_transferred_player(player, position, yaw, pitch);
@@ -265,6 +272,10 @@ impl World {
             return;
         }
 
+        let visit = player.world_visit();
+        let current =
+            || player.world_visit() == visit && Arc::ptr_eq(&player.world(), &target_world);
+
         // Notify plugins that the player has respawned (non-cancellable).
         if let Some(server) = self.server.upgrade() {
             server
@@ -284,62 +295,66 @@ impl World {
                 .await;
         }
 
-        // Send respawn packet with target dimension (using send_packet_now to ensure proper order)
-        player
-            .send_client_packet(&CRespawn::new(
-                PlayerSpawnData::new(
-                    target_world.dimension.clone(),
-                    biome::hash_seed(target_world.level.seed.0),
-                    player.gamemode.load() as u8,
-                    player.gamemode.load() as i8,
-                    false,
-                    target_world.is_flat(),
-                    last_death_location,
-                    VarInt(player.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
-                    target_world.sea_level.into(),
-                ),
-                data_kept,
-            ))
-            .await;
+        if current() {
+            player
+                .send_client_packet(&CRespawn::new(
+                    PlayerSpawnData::new(
+                        target_world.dimension.clone(),
+                        biome::hash_seed(target_world.level.seed.0),
+                        player.gamemode.load() as u8,
+                        player.gamemode.load() as i8,
+                        false,
+                        target_world.is_flat(),
+                        last_death_location,
+                        VarInt(player.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
+                        target_world.sea_level.into(),
+                    ),
+                    data_kept,
+                ))
+                .await;
+        }
+        if current() {
+            // Inform the client of the default spawn position so the client doesn't
+            // fall back to (0, 2, 0) while the world reloads (fixes rubberbanding).
+            // This must be sent after the CRespawn packet for proper client positioning.
+            let spawn_block_pos = BlockPos(Vector3::new(
+                position.x.round() as i32,
+                position.y.round() as i32,
+                position.z.round() as i32,
+            ));
+            let bedrock_dimension = bedrock_dimension_id(&target_world.dimension);
+            player
+                .send_packet_now_editioned(
+                    &CPlayerSpawnPosition::new(
+                        spawn_block_pos,
+                        yaw,
+                        pitch,
+                        target_world.dimension.minecraft_name.to_string(),
+                    ),
+                    &pumpkin_protocol::bedrock::client::CSetSpawnPosition {
+                        spawn_position_type:
+                            pumpkin_protocol::bedrock::client::SpawnPositionType::WorldRespawn,
+                        block_position: spawn_block_pos,
+                        dimension_type: bedrock_dimension.into(),
+                        spawn_block_pos,
+                    },
+                )
+                .await;
 
-        // Inform the client of the default spawn position so the client doesn't
-        // fall back to (0, 2, 0) while the world reloads (fixes rubberbanding).
-        // This must be sent after the CRespawn packet for proper client positioning.
-        let spawn_block_pos = BlockPos(Vector3::new(
-            position.x.round() as i32,
-            position.y.round() as i32,
-            position.z.round() as i32,
-        ));
-        let bedrock_dimension = bedrock_dimension_id(&target_world.dimension);
-        player
-            .send_packet_now_editioned(
-                &CPlayerSpawnPosition::new(
-                    spawn_block_pos,
-                    yaw,
-                    pitch,
-                    target_world.dimension.minecraft_name.to_string(),
-                ),
-                &pumpkin_protocol::bedrock::client::CSetSpawnPosition {
-                    spawn_position_type:
-                        pumpkin_protocol::bedrock::client::SpawnPositionType::WorldRespawn,
-                    block_position: spawn_block_pos,
-                    dimension_type: bedrock_dimension.into(),
-                    spawn_block_pos,
-                },
-            )
-            .await;
-
-        // Vanilla `restartClientLoadTimerAfterRespawn`: invulnerable and still until loaded
-        player.set_client_loaded(false);
+            // Vanilla `restartClientLoadTimerAfterRespawn`: invulnerable and still until loaded
+            player.set_client_loaded(false);
+        }
         player.reset_scoreboard_values_on_respawn(keep_inventory);
         if !keep_inventory {
             player.set_experience(0, 0.0, 0);
             player.inventory.clear();
         }
 
-        player.get_entity().set_pos(position);
-        player.get_entity().set_rotation(yaw, pitch);
-        player.get_entity().last_pos.store(position);
+        if current() {
+            player.get_entity().set_pos(position);
+            player.get_entity().set_rotation(yaw, pitch);
+            player.get_entity().last_pos.store(position);
+        }
         // Restore health last so pickups only resume at the respawn position.
         player.living_entity.reset_state();
 
@@ -348,6 +363,14 @@ impl World {
         player.hunger_manager.restart();
 
         // TODO: difficulty, exp bar, status effect
+
+        if !current() {
+            // A later transfer may have sent world info while terrain was on hold.
+            if terrain.take().is_some() {
+                chunker::update_position(player);
+            }
+            return;
+        }
 
         // Registered after positioning; a same-dimension respawn keeps its client entities.
         if target_world.uuid == self.uuid {
@@ -372,15 +395,21 @@ impl World {
                 player.inventory.held_item(),
             )]);
 
-        // Load chunks and send world info FIRST (before teleport packet)
+        let center = player
+            .client
+            .java()
+            .map(|_| CenterChunkReservation::reserve(player));
+        drop(terrain);
         target_world.send_world_info(player);
-        if !target_world.send_center_chunk(player).await {
+        if let Some(center) = center
+            && !center.send(&target_world).await
+        {
             return;
         }
 
-        // Send teleport packet after at least the center chunk was delivered
-        player.request_teleport(position, yaw, pitch);
-
-        target_world.refresh_java_player_for_bedrock(player).await;
+        if current() {
+            player.request_teleport(position, yaw, pitch);
+            target_world.refresh_java_player_for_bedrock(player).await;
+        }
     }
 }

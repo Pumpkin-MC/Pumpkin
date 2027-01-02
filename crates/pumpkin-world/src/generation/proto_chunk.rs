@@ -724,7 +724,11 @@ impl ProtoChunk {
         if saved_stage >= StagedChunkEnum::Carvers {
             proto_chunk.recompute_heightmaps_from_blocks();
         } else {
-            proto_chunk.copy_heightmaps_from(&chunk_data.heightmap, chunk_data.section.min_y);
+            let heightmaps = chunk_data
+                .heightmap
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            proto_chunk.copy_heightmaps_from(&heightmaps, chunk_data.section.min_y);
         }
         proto_chunk.stage = saved_stage;
         if (StagedChunkEnum::StructureStart..StagedChunkEnum::Features).contains(&saved_stage) {
@@ -812,11 +816,7 @@ impl ProtoChunk {
     }
 
     /// Copies the stored heightmaps into the flat maps.
-    fn copy_heightmaps_from(&mut self, heightmaps: &std::sync::Mutex<ChunkHeightmaps>, min_y: i32) {
-        let heightmap_data = heightmaps
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
+    fn copy_heightmaps_from(&mut self, heightmap_data: &ChunkHeightmaps, min_y: i32) {
         let populated_height = (self.flat_block_map.len() / CHUNK_AREA) as i32;
         let bottom_y = i32::from(self.bottom_y());
         for z in 0..16 {

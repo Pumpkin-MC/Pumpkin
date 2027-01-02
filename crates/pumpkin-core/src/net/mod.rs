@@ -128,6 +128,31 @@ pub enum PacketHandlerResult {
 /// Maximum payload bytes that may be queued for a client before it is considered stalled/overflowing and disconnected.
 pub const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024; // 64 MB
 
+fn try_reserve(pending_bytes: &AtomicUsize, len: usize) -> Result<(), usize> {
+    let new_bytes = pending_bytes
+        .fetch_add(len, Ordering::AcqRel)
+        .saturating_add(len);
+    if new_bytes <= MAX_PENDING_BYTES {
+        return Ok(());
+    }
+    decrement_pending_bytes(pending_bytes, len);
+    Err(new_bytes)
+}
+
+// Cancel on a separate task because a disconnect handler can reenter the tracker or chunk sender.
+fn defer_disconnect(
+    closing: &AtomicBool,
+    token: &tokio_util::sync::CancellationToken,
+    runtime: &tokio::runtime::Handle,
+) -> bool {
+    if closing.swap(true, Ordering::AcqRel) || token.is_cancelled() {
+        return false;
+    }
+    let token = token.clone();
+    runtime.spawn(async move { token.cancel() });
+    true
+}
+
 /// Defensively decrement an atomic pending byte counter without underflowing.
 #[inline]
 pub fn decrement_pending_bytes(pending_bytes: &AtomicUsize, bytes: usize) {
@@ -394,7 +419,7 @@ impl ClientPlatform {
             Self::Java(java) => java
                 .serialize_packet(java_packet)
                 .map_or(Enqueued::Dropped, |data| {
-                    java.try_enqueue_packet_data_tracked(data, None)
+                    java.try_enqueue_packet_data_tracked(data)
                 }),
             Self::Bedrock(bedrock) => {
                 if bedrock
@@ -899,6 +924,25 @@ mod tests {
             !is_valid_player_name(&name),
             "Name containing DEL (127) should be invalid"
         );
+    }
+
+    #[tokio::test]
+    async fn overflow_closes_admission_before_waking_disconnect_handlers() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let bytes = AtomicUsize::new(super::MAX_PENDING_BYTES - 1);
+        assert_eq!(
+            super::try_reserve(&bytes, 2),
+            Err(super::MAX_PENDING_BYTES + 1)
+        );
+        assert_eq!(bytes.load(Ordering::Relaxed), super::MAX_PENDING_BYTES - 1);
+        let closing = AtomicBool::new(false);
+        let token = tokio_util::sync::CancellationToken::new();
+        let runtime = tokio::runtime::Handle::current();
+        assert!(super::defer_disconnect(&closing, &token, &runtime));
+        assert!(closing.load(Ordering::Acquire));
+        assert!(!super::defer_disconnect(&closing, &token, &runtime));
+        assert!(!token.is_cancelled());
+        token.cancelled().await;
     }
 
     #[test]

@@ -4,7 +4,6 @@ use std::sync::atomic::Ordering;
 use crate::block::entities::piston::PistonBlockEntity;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::translation;
-use pumpkin_protocol::bedrock::client::CMovePlayer;
 use pumpkin_protocol::java::client::play::{
     CEntityPositionSync, CHeadRot, CPlayerPosition, CSetCamera,
 };
@@ -498,38 +497,30 @@ impl Player {
         let entity = self.get_entity();
         let world = entity.world.load_full();
         let entity_id = entity.entity_id;
-        let delta = pos - last_pos;
-
-        if pos_changed && delta.length_squared() >= 64.0 {
+        let Some(tracked) = world.entity_tracker.get_tracked_entity(entity_id) else {
+            return;
+        };
+        if pos_changed && (pos - last_pos).length_squared() >= 64.0 {
             let head = Self::packed_rot(entity.head_yaw.load());
-            if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity_id) {
-                tracked.sync_sent_player_transform(entity);
-            }
-            world.send_to_tracking_players_editioned(
-                entity,
+            let rotation = (rot_changed
+                || head != entity.last_sent_head_yaw.load(Ordering::Relaxed))
+            .then(|| CHeadRot::new(entity_id.into(), head));
+            tracked.sync_sent_player_transform(entity);
+            tracked.send_player_move(
+                &world,
                 &CEntityPositionSync::new(
                     entity_id.into(),
                     pos,
-                    Vector3::new(0.0, 0.0, 0.0),
+                    Vector3::default(),
                     entity.yaw.load(),
                     entity.pitch.load(),
                     entity.head_yaw.load(),
                     on_ground,
                 ),
-                &self.bedrock_move_packet(CMovePlayer::MODE_TELEPORT, on_ground, 0),
+                rotation.as_ref(),
             );
-            // Bedrock ignores head yaw on teleport -> a normal move re-asserts it
-            world.send_to_tracking_players_bedrock(
-                entity,
-                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
-            );
-            if rot_changed || head != entity.last_sent_head_yaw.load(Ordering::Relaxed) {
-                world.send_to_tracking_players(entity, &CHeadRot::new(entity_id.into(), head));
-            }
-            return;
-        }
-
-        if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity_id) {
+            tracked.send_bedrock_position_sync(self, &world, on_ground);
+        } else {
             tracked.mark_player_move_dirty();
         }
     }
@@ -538,5 +529,129 @@ impl Player {
 fn dismount_if_riding(entity: &crate::entity::Entity) {
     if let Some(vehicle) = entity.get_vehicle() {
         vehicle.get_entity().remove_passenger(entity.entity_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+    use pumpkin_data::{dimension::Dimension, packet::CURRENT_MC_VERSION};
+    use pumpkin_protocol::java::client::play::CUpdateEntityPos;
+    use pumpkin_protocol::{MultiVersionJavaPacket, java::packet_decoder::TCPNetworkDecoder};
+    use tokio::io::BufReader;
+
+    #[tokio::test]
+    async fn relative_steps_accumulate_and_an_unrepresentable_positive_delta_resets_the_base()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_protocol::{ServerPacket, java::client::play::CKeepAlive};
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (actor, _peer) = test_support::java_sound_recipient(&server, &world, "Stepper")?;
+        let (remote, peer) = test_support::java_sound_recipient(&server, &world, "Observer")?;
+        let mut reader = TCPNetworkDecoder::new(BufReader::new(peer));
+        let mut start = Vector3::new(-1., 64., 0.);
+        actor.get_entity().set_pos(start);
+        world
+            .entity_tracker
+            .add_entity(&(actor.clone() as Arc<dyn EntityBase>), &world);
+        let tracked = world
+            .entity_tracker
+            .get_tracked_entity(actor.entity_id())
+            .ok_or("Missing tracker")?;
+        tracked.add_pairing(&remote);
+        let viewer = remote.client.java().ok_or("Expected Java viewer")?;
+        assert!(viewer.try_send_packet(&CKeepAlive::new(1)));
+        test_support::read_java_packets_through_marker(&mut reader, CURRENT_MC_VERSION, 1).await?;
+        for dx in [1. / 8192., 1. / 8192., 8. - 1. / 16384.] {
+            let end = start + Vector3::new(dx, 0., 0.);
+            actor.get_entity().set_pos(end);
+            actor.broadcast_client_move(start, end, true, true, false);
+            tracked.send_pending_player_move(&world);
+            start = end;
+        }
+        assert!(viewer.try_send_packet(&CKeepAlive::new(2)));
+        let sent =
+            test_support::read_java_packets_through_marker(&mut reader, CURRENT_MC_VERSION, 2)
+                .await?;
+        // The second half-step is already included in the first rounded delta.
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].id, CUpdateEntityPos::to_id(CURRENT_MC_VERSION));
+        let packet = CUpdateEntityPos::read(&mut sent[0].payload.as_ref(), &CURRENT_MC_VERSION)?;
+        assert_eq!(packet.delta.x, 1);
+        assert_eq!(sent[1].id, CEntityPositionSync::to_id(CURRENT_MC_VERSION));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_large_move_during_backpressure_needs_only_one_absolute_correction()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (actor, _peer) = test_support::java_sound_recipient(&server, &world, "Moving")?;
+        let (slow, slow_peer) = test_support::java_sound_recipient(&server, &world, "Slow")?;
+        let (fast, fast_peer) = test_support::java_sound_recipient(&server, &world, "Fast")?;
+        let mut slow_reader = TCPNetworkDecoder::new(BufReader::new(slow_peer));
+        let mut fast_reader = TCPNetworkDecoder::new(BufReader::new(fast_peer));
+        world
+            .entity_tracker
+            .add_entity(&(actor.clone() as Arc<dyn EntityBase>), &world);
+        let tracked = world
+            .entity_tracker
+            .get_tracked_entity(actor.entity_id())
+            .ok_or("Missing tracking")?;
+        tracked.add_pairing(&slow);
+        tracked.add_pairing(&fast);
+        let slow = slow.client.java().ok_or("Expected Java viewer")?;
+        let fast = fast.client.java().ok_or("Expected Java viewer")?;
+        let marker = |key| {
+            let packet = pumpkin_protocol::java::client::play::CKeepAlive::new(key);
+            assert!(slow.try_send_packet(&packet));
+            assert!(fast.try_send_packet(&packet));
+        };
+        marker(1);
+        test_support::read_java_packets_through_marker(&mut slow_reader, CURRENT_MC_VERSION, 1)
+            .await?;
+        test_support::read_java_packets_through_marker(&mut fast_reader, CURRENT_MC_VERSION, 1)
+            .await?;
+        actor.get_entity().on_ground.store(true, Ordering::Relaxed);
+        slow.pending_bytes.fetch_add(64 * 1024, Ordering::Relaxed);
+        let step = |dx| {
+            let start = actor.position();
+            let end = start + Vector3::new(dx, 0., 0.);
+            actor.get_entity().set_pos(end);
+            actor.broadcast_client_move(start, end, true, true, false);
+            tracked.send_pending_player_move(&world);
+        };
+        step(1.);
+        step(8.);
+        step(12.);
+        slow.pending_bytes.fetch_sub(64 * 1024, Ordering::Relaxed);
+        tracked.flush_player_moves(&world);
+        tracked.flush_player_moves(&world);
+        step(1.);
+        marker(2);
+        let slow =
+            test_support::read_java_packets_through_marker(&mut slow_reader, CURRENT_MC_VERSION, 2)
+                .await?;
+        let fast =
+            test_support::read_java_packets_through_marker(&mut fast_reader, CURRENT_MC_VERSION, 2)
+                .await?;
+        let absolute = CEntityPositionSync::to_id(CURRENT_MC_VERSION);
+        let relative = CUpdateEntityPos::to_id(CURRENT_MC_VERSION);
+        assert_eq!(
+            fast.iter().map(|p| p.id).collect::<Vec<_>>(),
+            [relative, absolute, absolute, relative]
+        );
+        assert_eq!(
+            slow.iter().map(|p| p.id).collect::<Vec<_>>(),
+            [absolute, relative]
+        );
+        assert_eq!(slow[0].payload, fast[2].payload);
+        server.shutdown().await;
+        Ok(())
     }
 }

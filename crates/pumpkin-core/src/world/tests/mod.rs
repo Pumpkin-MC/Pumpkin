@@ -1,4 +1,5 @@
 mod late_peaceful_tests;
+mod login_center;
 mod tnt_bench;
 
 #[tokio::test]
@@ -3811,7 +3812,7 @@ async fn slow_terrain_does_not_hold_up_ready_entity_chunks()
         .level
         .loaded_chunks
         .insert(ready, ChunkData::empty_sync(ready.x, ready.y));
-    world.spawn_world_entity_chunks(player.clone(), vec![delayed, ready]);
+    world.spawn_world_entity_chunks(&player, vec![delayed, ready]);
     tokio::time::timeout(Duration::from_secs(5), async {
         while second.live_revision().is_none() {
             tokio::task::yield_now().await;
@@ -3827,7 +3828,7 @@ async fn slow_terrain_does_not_hold_up_ready_entity_chunks()
         .insert(delayed, ChunkData::empty_sync(delayed.x, delayed.y));
     world.activate_generated_entities(delayed);
     assert!(first.live_revision().is_none());
-    assert!(!world.waiting_for_terrain.contains_key(&delayed));
+    assert!(!world.watched_entities.contains_key(&delayed));
 
     // Another viewer retains this chunk after the original player moves away.
     world.level.mark_chunks_as_newly_watched(&[delayed]);
@@ -3840,6 +3841,75 @@ async fn slow_terrain_does_not_hold_up_ready_entity_chunks()
     world.level.mark_chunk_as_not_watched(delayed);
     world.level.mark_chunk_as_not_watched(ready);
     player.client.java().ok_or("missing Java client")?.close();
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn terrain_waiters_share_empty_chunk_activation_and_pair_live_entities()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{EntityBase, ai::test_support};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_world::{chunk::ChunkData, cylindrical_chunk_iterator::Cylindrical};
+    use std::num::NonZeroU8;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (first, _first_peer) = test_support::java_sound_recipient(&server, &world, "First")?;
+    let (second, _second_peer) = test_support::java_sound_recipient(&server, &world, "Second")?;
+    let players = [&first, &second];
+    let position = Vector2::new(1, 0);
+    for player in players {
+        player.get_entity().set_pos(Vector3::new(8.0, 64.0, 0.5));
+        player.watched_section.store(Cylindrical::new(
+            Vector2::new(0, 0),
+            NonZeroU8::new(3).unwrap(),
+        ));
+        world.level.mark_chunks_as_newly_watched(&[position]);
+    }
+    let waiting = || {
+        players
+            .into_iter()
+            .map(|player| (player.gameprofile.id, Arc::downgrade(player)))
+            .collect()
+    };
+    world
+        .level
+        .insert_loaded_chunk(position, ChunkData::empty_sync(1, 0));
+    let chunk = world.level.get_entity_chunk(position).await;
+    world.maintain_regions().await?;
+    let route = world
+        .regions()
+        .region_at(position)
+        .ok_or("missing region")?;
+    let owner = world.regions().owner(route)?;
+    let before = owner.completed_operations();
+    world.activate_waiting_players(&chunk, waiting()).await;
+    assert!(chunk.live_revision().is_some());
+    assert_eq!(owner.completed_operations(), before + 1);
+
+    let cow = cow_for_save_test(&world, 18.0);
+    assert!(world.add_entity_silent(cow.clone()));
+    let tracked = world
+        .entity_tracker
+        .get_tracked_entity(cow.get_entity().entity_id)
+        .ok_or("missing cow tracker")?;
+    for player in players {
+        assert!(!tracked.is_seen_by(&player.gameprofile.id));
+        player
+            .chunk_sender
+            .lock()
+            .unwrap()
+            .mark_sent_out_of_band(position);
+    }
+    world.activate_waiting_players(&chunk, waiting()).await;
+    for player in players {
+        assert!(tracked.is_seen_by(&player.gameprofile.id));
+        world.level.mark_chunk_as_not_watched(position);
+        player.client.java().ok_or("missing Java client")?.close();
+    }
     server.shutdown().await;
     Ok(())
 }
@@ -4611,6 +4681,12 @@ struct PausedSnapshot {
 }
 
 impl crate::block::entities::BlockEntity for PausedSnapshot {
+    fn chunk_data_nbt(&self) -> Option<NbtCompound> {
+        let mut nbt = NbtCompound::new();
+        self.write_nbt(&mut nbt);
+        Some(nbt)
+    }
+
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         let value = self.value.load(std::sync::atomic::Ordering::Relaxed);
         let resume = self.resume.lock().unwrap().take();
@@ -4789,6 +4865,197 @@ async fn a_late_snapshot_is_replaced_by_the_next_flush() -> Result<(), Box<dyn s
 }
 
 #[tokio::test]
+async fn a_queued_shelf_swap_invalidates_an_empty_chunk_before_the_player_tick()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        block::entities::{BlockEntity, shelf::ShelfBlockEntity},
+        entity::ai::test_support,
+        net::{ChunkSender, ClientPlatform},
+    };
+    use pumpkin_data::{
+        dimension::Dimension, item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION,
+    };
+    use pumpkin_protocol::{
+        MultiVersionJavaPacket,
+        java::{
+            client::play::{CBlockEntityData, CKeepAlive},
+            packet_decoder::TCPNetworkDecoder,
+        },
+    };
+    use pumpkin_world::{chunk::ChunkData, cylindrical_chunk_iterator::Cylindrical};
+    use std::num::NonZeroU8;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let pos = BlockPos::new(1, 64, 1);
+    let center = pos.chunk_position();
+    let chunk = ChunkData::empty_sync(0, 0);
+    chunk.set_block_absolute_y(1, 64, 1, Block::OAK_SHELF.default_state.id);
+    world.level.insert_loaded_chunk(center, chunk.clone());
+    let shelf = Arc::new(ShelfBlockEntity::new(pos));
+    world.add_block_entity(shelf.clone());
+    let (viewer, peer) = test_support::java_sound_recipient(&server, &world, "Shelf")?;
+    let distance = NonZeroU8::new(3).unwrap();
+    viewer
+        .watched_section
+        .store(Cylindrical::new(center, distance));
+    let mut sender = ChunkSender::new();
+    sender.enqueue_chunk(center);
+    let batch = sender
+        .prepare_batch(&world.level, center, distance, 0, CURRENT_MC_VERSION)
+        .ok_or("missing shelf chunk")?;
+    let chunk_packets = world.encoded_chunk_cache.packets();
+    let empty = chunk_packets.encode(&batch);
+    assert_eq!(empty.len(), 1);
+
+    shelf.swap_item_no_update(0, ItemStack::new(6, &Item::EMERALD));
+    shelf.mark_dirty_with_event(None);
+    world.flush_block_updates();
+    let client = viewer.client.java().ok_or("missing Java client")?;
+    assert!(client.try_send_packet(&CKeepAlive::new(81)));
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    let packets =
+        test_support::read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 81)
+            .await?;
+    assert_eq!(
+        packets
+            .iter()
+            .filter(|p| p.id == CBlockEntityData::to_id(CURRENT_MC_VERSION))
+            .count(),
+        1
+    );
+    assert!(shelf.is_dirty());
+    let simulated = ClientPlatform::simulated_player(false);
+    assert!(
+        sender
+            .commit_batch(&batch, &empty, &simulated, 0)
+            .sent
+            .is_empty()
+    );
+    assert!(sender.pending_chunks.contains(&center));
+    let current = chunk_packets.encode(&batch);
+    assert_ne!(current[0].payload, empty[0].payload);
+    let expected = shelf.chunk_data_nbt().ok_or("missing shelf data")?;
+    assert_eq!(
+        chunk.pending_block_entities.lock().unwrap()[&pos].get_list("Items"),
+        expected.get_list("Items")
+    );
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_break_correction_publishes_dirty_chest_data_without_consuming_comparator_work()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        block::entities::{BlockEntity, chest::ChestBlockEntity},
+        entity::ai::test_support,
+    };
+    use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+    use pumpkin_world::chunk::ChunkData;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let pos = BlockPos::new(1, 64, 1);
+    let chunk = ChunkData::empty_sync(0, 0);
+    chunk.set_block_absolute_y(1, 64, 1, Block::CHEST.default_state.id);
+    world
+        .level
+        .insert_loaded_chunk(pos.chunk_position(), chunk.clone());
+    let chest = Arc::new(ChestBlockEntity::new(pos));
+    world.add_block_entity(chest.clone());
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Chest")?;
+    chest.set_stack(0, ItemStack::new(4, &Item::DIAMOND));
+    let revision = chunk.pending_block_entities.revision();
+    player.sync_block_state(&world, pos);
+    player.acknowledge_block_changes(&rustc_hash::FxHashSet::default());
+    assert!(chunk.pending_block_entities.revision() > revision);
+    assert!(chest.is_dirty());
+    assert!(chest.is_comparator_dirty());
+    let expected = chest.chunk_data_nbt().ok_or("missing chest data")?;
+    assert_eq!(
+        chunk.pending_block_entities.lock().unwrap()[&pos].get_list("Items"),
+        expected.get_list("Items")
+    );
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_block_entity_publishes_its_chunk_snapshot_before_the_delta()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
+    use pumpkin_world::{chunk::ChunkData, level::SyncChunk};
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicI32, Ordering::Relaxed},
+    };
+
+    struct Probe {
+        chunk: SyncChunk,
+        value: AtomicI32,
+        observed: Mutex<Vec<Option<i32>>>,
+    }
+    impl BlockEntity for Probe {
+        fn write_nbt(&self, nbt: &mut NbtCompound) {
+            nbt.put_int("size", self.value.load(Relaxed));
+        }
+        fn from_nbt(_: &NbtCompound, _: BlockPos) -> Self {
+            panic!("fixture has no disk format")
+        }
+        fn resource_location(&self) -> &'static str {
+            ChestBlockEntity::ID
+        }
+        fn get_position(&self) -> BlockPos {
+            BlockPos::new(1, 64, 1)
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn chunk_data_nbt(&self) -> Option<NbtCompound> {
+            let mut nbt = NbtCompound::new();
+            self.write_nbt(&mut nbt);
+            Some(nbt)
+        }
+        fn update_packet_nbt(&self) -> Option<NbtCompound> {
+            let current = self
+                .chunk
+                .pending_block_entities
+                .lock()
+                .unwrap()
+                .get(&self.get_position())
+                .and_then(|tag| tag.get_int("size"));
+            self.observed.lock().unwrap().push(current);
+            self.chunk_data_nbt()
+        }
+    }
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let chunk = ChunkData::empty_sync(0, 0);
+    world
+        .level
+        .loaded_chunks
+        .insert(Vector2::new(0, 0), chunk.clone());
+    let probe = Arc::new(Probe {
+        chunk,
+        value: AtomicI32::new(2),
+        observed: Mutex::default(),
+    });
+    let entity: Arc<dyn BlockEntity> = probe.clone();
+    world.add_block_entity(entity.clone());
+    probe.value.store(3, Relaxed);
+    world.update_block_entity(&entity);
+    world.remove_block_entity(&entity.get_position());
+    world.update_block_entity(&entity);
+    assert_eq!(*probe.observed.lock().unwrap(), [Some(2), Some(3)]);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn stale_block_entity_snapshot_cannot_undo_a_save_or_removal()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::block::entities::{BlockEntity, BlockEntityChanges};
@@ -4811,10 +5078,11 @@ async fn stale_block_entity_snapshot_cannot_undo_a_save_or_removal()
         value: AtomicI32::new(1),
         changes: BlockEntityChanges::new(),
         captured: captured_tx,
-        resume: Mutex::new(Some(resume_rx)),
+        resume: Mutex::new(None),
     });
     let entities: [Arc<dyn BlockEntity>; 1] = [entity.clone()];
     world.add_block_entity(entity.clone());
+    *entity.resume.lock().unwrap() = Some(resume_rx);
     std::thread::scope(|scope| {
         scope.spawn(|| world.write_block_entities_to_chunk(&chunk, &entities));
         captured_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -4822,32 +5090,43 @@ async fn stale_block_entity_snapshot_cannot_undo_a_save_or_removal()
         world.write_block_entities_to_chunk(&chunk, &entities);
         resume_tx.send(()).unwrap();
     });
-    assert_eq!(
-        chunk
-            .pending_block_entities
-            .lock()
-            .unwrap()
-            .get(&entity.get_position())
-            .and_then(|nbt| nbt.get_int("value")),
-        Some(2)
-    );
+    let pos = entity.get_position();
+    let pending = || chunk.pending_block_entities.lock().unwrap();
+    assert_eq!(pending()[&pos].get_int("value"), Some(2));
 
     let (resume_tx, resume_rx) = mpsc::channel();
     *entity.resume.lock().unwrap() = Some(resume_rx);
-    let pos = entity.get_position();
+    std::thread::scope(|scope| {
+        scope.spawn(|| world.update_block_entity(&entities[0]));
+        captured_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        entity.value.store(3, Relaxed);
+        world.write_block_entities_to_chunk(&chunk, &entities);
+        resume_tx.send(()).unwrap();
+    });
+    assert_eq!(pending()[&pos].get_int("value"), Some(3));
+
+    let (resume_tx, resume_rx) = mpsc::channel();
+    *entity.resume.lock().unwrap() = Some(resume_rx);
+    entity.value.store(4, Relaxed);
+    entity.changes.mark_unsaved();
+    std::thread::scope(|scope| {
+        scope.spawn(|| world.flush_block_entities());
+        captured_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!entity.is_dirty());
+        assert!(world.publish_dirty_block_entity(&entities[0]));
+        assert_eq!(pending()[&pos].get_int("value"), Some(4));
+        resume_tx.send(()).unwrap();
+    });
+
+    let (resume_tx, resume_rx) = mpsc::channel();
+    *entity.resume.lock().unwrap() = Some(resume_rx);
     std::thread::scope(|scope| {
         scope.spawn(|| world.write_block_entities_to_chunk(&chunk, &entities));
         captured_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         world.remove_block_entity(&pos);
         resume_tx.send(()).unwrap();
     });
-    assert!(
-        !chunk
-            .pending_block_entities
-            .lock()
-            .unwrap()
-            .contains_key(&pos)
-    );
+    assert!(!pending().contains_key(&pos));
     assert!(world.get_block_entity(&pos).is_none());
 
     world.level.shutdown().await;

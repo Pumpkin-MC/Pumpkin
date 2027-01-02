@@ -160,22 +160,22 @@ impl GenerationSchedule {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(pos);
         }
-        if previous.is_none() {
-            self.regions.chunk_changed(pos);
+        match &previous {
+            Some(old) if Arc::ptr_eq(old, chunk) => return previous,
+            Some(_) => self.loaded_chunk_changes.invalidate_source(),
+            None => self.regions.chunk_changed(pos),
         }
-        if previous
-            .as_ref()
-            .is_none_or(|previous| !Arc::ptr_eq(previous, chunk))
-        {
-            self.loaded_chunk_changes
-                .push(LoadedChunkChange::Loaded(pos));
-        }
+        self.loaded_chunk_changes
+            .push(LoadedChunkChange::Loaded(pos));
         previous
     }
 
-    fn unpublish_chunk(&self, pos: ChunkPos) -> Option<SyncChunk> {
+    fn unpublish_chunk(&self, pos: ChunkPos, watched: impl FnOnce() -> bool) -> Option<SyncChunk> {
         let removed = self.public_chunk_map.remove(&pos).map(|(_, chunk)| chunk);
         if removed.is_some() {
+            if watched() {
+                self.loaded_chunk_changes.invalidate_source();
+            }
             self.regions.chunk_changed(pos);
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Unloaded(pos));
@@ -1238,7 +1238,7 @@ impl GenerationSchedule {
                 *pending.entry(pos).or_default() += 1;
             }
             if holder.public {
-                self.unpublish_chunk(pos);
+                self.unpublish_chunk(pos, || level.is_chunk_watched(&pos));
                 holder.public = false;
             }
             drop(finishing);
@@ -1525,7 +1525,7 @@ impl GenerationSchedule {
                                 "Chunk {:?} downgraded to Proto for relighting, marking as non-public",
                                 pos
                             );
-                            self.unpublish_chunk(pos);
+                            self.unpublish_chunk(pos, || true);
                             holder.public = false;
                         }
                     }

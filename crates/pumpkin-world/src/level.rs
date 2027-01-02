@@ -73,6 +73,11 @@ use tokio_util::task::TaskTracker;
 
 const ENTITY_CHUNK_CHANNEL_CAPACITY: usize = 64;
 
+struct ChunkWatchers {
+    count: usize,
+    generation: u64,
+}
+
 pub type SyncChunk = Arc<ChunkData>;
 pub(crate) type ScheduledChunks = Arc<Mutex<FxHashSet<Vector2<i32>>>>;
 pub type SyncEntityChunk = Arc<ChunkEntityData>;
@@ -104,9 +109,14 @@ pub enum LoadedChunkChange {
 pub(crate) struct LoadedChunkChanges {
     pending: SegQueue<LoadedChunkChange>,
     revision: AtomicU64,
+    invalidations: AtomicU64,
 }
 
 impl LoadedChunkChanges {
+    pub(crate) fn invalidate_source(&self) {
+        self.invalidations.fetch_add(1, Ordering::Release);
+    }
+
     pub(crate) fn push(&self, change: LoadedChunkChange) {
         self.revision.fetch_add(1, Ordering::Release);
         self.pending.push(change);
@@ -169,7 +179,8 @@ pub struct Level {
     entity_ready_chunks: Mutex<Arc<FxHashSet<Vector2<i32>>>>,
     pub chunk_loading: Mutex<ChunkLoading>,
 
-    chunk_watchers: Arc<DashMap<Vector2<i32>, usize, FxBuildHasher>>,
+    chunk_watchers: Arc<DashMap<Vector2<i32>, ChunkWatchers, FxBuildHasher>>,
+    next_watch_generation: AtomicU64,
 
     pub chunk_saver: Arc<ChunkSaver>,
     entity_saver: Arc<EntitySaver>,
@@ -732,6 +743,7 @@ impl Level {
             entity_ready_chunks: Mutex::default(),
             chunk_loading: Mutex::new(ChunkLoading::new(level_channel.clone())),
             chunk_watchers: Arc::default(),
+            next_watch_generation: AtomicU64::new(0),
             tasks: TaskTracker::new(),
             rt_handle,
             chunk_system_tasks: TaskTracker::new(),
@@ -1018,20 +1030,28 @@ impl Level {
         }
     }
 
-    /// Marks chunks as "watched" by a unique player. When no players are watching a chunk,
-    /// it is removed from memory. Should only be called on chunks the player was not watching
-    /// before
+    /// Increments the viewer count once per entry. Pass only chunks newly in view.
     pub fn mark_chunks_as_newly_watched(&self, chunks: &[Vector2<i32>]) {
+        let generation = self.next_watch_generation.fetch_add(1, Ordering::Relaxed);
         for chunk in chunks {
             self.chunk_watchers
                 .entry(*chunk)
-                .and_modify(|count| *count = count.saturating_add(1))
-                .or_insert(1);
+                .and_modify(|watch| watch.count = watch.count.saturating_add(1))
+                .or_insert(ChunkWatchers {
+                    count: 1,
+                    generation,
+                });
         }
     }
 
-    /// Marks chunks no longer "watched" by a unique player. When no players are watching a chunk,
-    /// it is removed from memory. Should only be called on chunks the player was watching before
+    /// Returns the current watch generation, or `None` if unwatched.
+    /// A gap between viewers starts a new generation because the level may
+    /// have evicted the entity chunk in the meantime.
+    pub fn chunk_watch_generation(&self, pos: &Vector2<i32>) -> Option<u64> {
+        self.chunk_watchers.get(pos).map(|watch| watch.generation)
+    }
+
+    /// Returns the chunks that lost their last viewer.
     pub fn mark_chunks_as_not_watched(
         &self,
         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
@@ -1041,10 +1061,11 @@ impl Level {
         for chunk in chunks {
             let chunk = chunk.borrow();
             if let Entry::Occupied(mut entry) = self.chunk_watchers.entry(*chunk) {
-                *entry.get_mut() = entry.get().saturating_sub(1);
-                if *entry.get() == 0 {
+                if entry.get().count == 1 {
                     entry.remove();
                     chunks_to_clean.push(*chunk);
+                } else {
+                    entry.get_mut().count -= 1;
                 }
             }
         }
@@ -1060,10 +1081,7 @@ impl Level {
 
     /// A player watcher or direct loading ticket keeps this chunk's entities in memory.
     pub fn is_chunk_retained(&self, chunk: &Vector2<i32>) -> bool {
-        self.chunk_watchers
-            .get(chunk)
-            .is_some_and(|count| *count != 0)
-            || self.has_loading_ticket(*chunk)
+        self.is_chunk_watched(chunk) || self.has_loading_ticket(*chunk)
     }
 
     fn has_loading_ticket(&self, chunk: Vector2<i32>) -> bool {
@@ -1082,10 +1100,9 @@ impl Level {
             .into_iter()
             .filter_map(|pos_borrow| {
                 let pos = pos_borrow.borrow();
-                let watchers = self.chunk_watchers.entry(*pos);
-                if matches!(&watchers, Entry::Occupied(entry) if *entry.get() != 0) {
+                let Entry::Vacant(_unwatched) = self.chunk_watchers.entry(*pos) else {
                     return None;
-                }
+                };
 
                 let loading = self
                     .chunk_loading
@@ -1111,10 +1128,9 @@ impl Level {
             level.write_entity_chunks(chunks_to_process.clone()).await;
 
             for (pos, saved_chunk) in chunks_to_process {
-                let watchers = level.chunk_watchers.entry(pos);
-                if matches!(&watchers, Entry::Occupied(entry) if *entry.get() != 0) {
+                let Entry::Vacant(_unwatched) = level.chunk_watchers.entry(pos) else {
                     continue;
-                }
+                };
 
                 let loading = level
                     .chunk_loading
@@ -1647,7 +1663,6 @@ impl Level {
     }
 
     pub fn clean_memory(self: &Arc<Self>) -> Vec<Vector2<i32>> {
-        self.chunk_watchers.retain(|_, watcher| *watcher != 0);
         let ticketed: FxHashSet<_> = self
             .chunk_loading
             .lock()
@@ -1718,14 +1733,25 @@ impl Level {
         Some(f(&chunk))
     }
 
-    /// Adds a loaded chunk and, if it wasn't loaded yet, announces it through
-    /// `loaded_chunk_changes`, which also registers its saved ticks.
+    /// Changes when clients may need to reload visible terrain.
+    /// Initial loads are already pending in each player's view.
+    #[must_use]
+    pub fn chunk_source_revision(&self) -> u64 {
+        self.loaded_chunk_changes
+            .invalidations
+            .load(Ordering::Acquire)
+    }
+
+    /// Publishes a chunk and registers its saved ticks on the next activation pass.
     pub fn insert_loaded_chunk(&self, pos: Vector2<i32>, chunk: SyncChunk) {
-        if self.loaded_chunks.insert(pos, chunk).is_none() {
-            self.regions.chunk_changed(pos);
-            self.loaded_chunk_changes
-                .push(LoadedChunkChange::Loaded(pos));
+        let source = Arc::as_ptr(&chunk);
+        match self.loaded_chunks.insert(pos, chunk) {
+            Some(previous) if std::ptr::eq(Arc::as_ptr(&previous), source) => return,
+            Some(_) => self.loaded_chunk_changes.invalidate_source(),
+            None => self.regions.chunk_changed(pos),
         }
+        self.loaded_chunk_changes
+            .push(LoadedChunkChange::Loaded(pos));
     }
 
     /// Returns whether the chunk at `pos` is currently loaded in memory or exists on disk.
@@ -1818,19 +1844,28 @@ impl Level {
             error!("Could not recover entity moves before deleting {pos:?}: {err}");
             return false;
         }
-        if self.is_chunk_loaded(&pos) || self.is_chunk_retained(&pos) {
+        if self.is_chunk_loaded(&pos) {
             return false;
         }
-        if let Entry::Occupied(entry) = self.loaded_entity_chunks.entry(pos) {
-            let chunk = entry.get();
-            // A read can leave a clean copy in the cache without activating it.
-            if chunk.live.load(Ordering::Acquire)
-                || chunk.is_dirty()
-                || Arc::strong_count(chunk) != 1
-            {
+        {
+            // Cached reads bypass `entity_reads`. Block new watchers until eviction
+            // so they can't take a weak reference to the outgoing chunk.
+            let Entry::Vacant(_unwatched) = self.chunk_watchers.entry(pos) else {
+                return false;
+            };
+            if self.has_loading_ticket(pos) {
                 return false;
             }
-            entry.remove();
+            if let Entry::Occupied(entry) = self.loaded_entity_chunks.entry(pos) {
+                let chunk = entry.get();
+                if chunk.live.load(Ordering::Acquire)
+                    || chunk.is_dirty()
+                    || Arc::strong_count(chunk) != 1
+                {
+                    return false;
+                }
+                entry.remove();
+            }
         }
         self.reset_chunk_files(pos).await.unwrap_or_else(|err| {
             error!("Failed to reset chunk {pos:?}: {err}");
@@ -4286,6 +4321,10 @@ mod tests {
         let cached = level.get_entity_chunk(pos).await;
         assert!(!level.delete_chunk(pos).await);
         drop(cached);
+        level.mark_chunks_as_newly_watched(&[pos]);
+        assert!(!level.delete_stored_chunk(pos).await);
+        assert!(level.get_entity_chunk_sync(&pos).is_some());
+        assert!(level.mark_chunk_as_not_watched(pos));
         assert!(level.regions().region_at(pos).is_none());
         assert!(tokio::time::timeout(Duration::from_secs(5), level.delete_chunk(pos)).await?);
         assert!(!level.is_chunk_generated(pos).await);
