@@ -37,11 +37,21 @@ impl DoubleInventory {
     pub fn new(first: Arc<dyn Inventory>, second: Arc<dyn Inventory>) -> Arc<Self> {
         Arc::new(Self { first, second })
     }
+
+    #[must_use]
+    pub const fn parts(&self) -> (&Arc<dyn Inventory>, &Arc<dyn Inventory>) {
+        (&self.first, &self.second)
+    }
 }
 
 impl Inventory for DoubleInventory {
     fn size(&self) -> usize {
         self.first.size() + self.second.size()
+    }
+
+    fn transaction_gates<'a>(&'a self, gates: &mut Vec<&'a crate::transaction::TransactionGate>) {
+        self.first.transaction_gates(gates);
+        self.second.transaction_gates(gates);
     }
 
     fn is_empty(&self) -> bool {
@@ -89,14 +99,9 @@ impl Inventory for DoubleInventory {
         }
     }
 
-    fn on_open(&self) {
-        self.first.on_open();
-        self.second.on_open();
-    }
-
-    fn on_close(&self) {
-        self.first.on_close();
-        self.second.on_close();
+    fn change_viewers(&self, opening: bool, notify: &mut dyn FnMut(&crate::ViewerCountTracker)) {
+        self.first.change_viewers(opening, notify);
+        self.second.change_viewers(opening, notify);
     }
 
     fn get_max_count_per_stack(&self) -> u8 {

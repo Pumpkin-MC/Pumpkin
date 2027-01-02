@@ -30,7 +30,7 @@ impl CommandExecutor for OpCommandExecutor {
         let profiles = GameProfileArgumentType::get(context, ARG_TARGETS)?;
 
         let mut config = server.data.operator_config.write().unwrap();
-        let mut successes: i32 = 0;
+        let mut changed = Vec::new();
         let new_level = server.basic_config.op_permission_level;
 
         for profile in profiles {
@@ -48,32 +48,36 @@ impl CommandExecutor for OpCommandExecutor {
                 config.ops.push(op_entry);
             }
 
-            if let Some(player) = server.get_player_by_uuid(profile.id) {
-                let command_dispatcher = server.command_dispatcher.load();
-                player.set_permission_lvl(server, new_level, &command_dispatcher);
+            let player = server.get_player_by_uuid(profile.id);
+            if let Some(player) = &player {
+                player.permission_lvl.store(new_level);
+            }
+            changed.push((profile.name, player));
+        }
+
+        if changed.is_empty() {
+            return Err(ALREADY_OP_ERROR_TYPE.create_without_context());
+        }
+        config.save();
+        // Sending command trees can run plugin requirements that read the operator list.
+        drop(config);
+
+        let successes = changed.len() as i32;
+        for (name, player) in changed {
+            if let Some(player) = player {
+                player.sync_permissions(server, &server.command_dispatcher.load());
             }
 
             context.source.send_feedback(
                 TextComponent::translate_cross(
                     translation::java::COMMANDS_OP_SUCCESS,
                     translation::bedrock::COMMANDS_OP_SUCCESS,
-                    [TextComponent::text(profile.name.clone())],
+                    [TextComponent::text(name)],
                 ),
                 true,
             );
-
-            successes += 1;
         }
-
-        if successes > 0 {
-            config.save();
-        }
-
-        if successes == 0 {
-            Err(ALREADY_OP_ERROR_TYPE.create_without_context())
-        } else {
-            Ok(successes)
-        }
+        Ok(successes)
     }
 }
 

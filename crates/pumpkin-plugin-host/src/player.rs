@@ -13,6 +13,7 @@ use crate::{
 };
 use bytes::Bytes;
 use pumpkin_core::{
+    command::errors::{command_syntax_error::CommandSyntaxError, error_types::TemplateText},
     entity::{
         EntityBase,
         player::{
@@ -22,12 +23,9 @@ use pumpkin_core::{
     },
     net::ClientPlatform,
     plugin::{
-        api::{
-            events::{
-                dialog::{dialog_clear::DialogClearEvent, dialog_show::DialogShowEvent},
-                player::player_kick::PlayerKickEvent,
-            },
-            gui::{PluginGui, PluginScreenHandler},
+        api::events::{
+            dialog::{dialog_clear::DialogClearEvent, dialog_show::DialogShowEvent},
+            player::player_kick::PlayerKickEvent,
         },
         player::player_teleport::TeleportCause,
     },
@@ -105,7 +103,9 @@ pub type Entity = Arc<dyn EntityBase>;
 #[api(import = "text")]
 pub type TextComponent = pumpkin_util::text::TextComponent;
 #[api(import = "gui")]
-pub type Gui = Arc<tokio::sync::Mutex<PluginGui>>;
+pub type Gui = Arc<crate::gui::PluginGuiHandle>;
+#[api(import = "gui")]
+pub type InventoryView = crate::gui::InventoryViewState;
 #[api(import = "scoreboard")]
 pub type Scoreboard = crate::scoreboard::ScoreboardProvider;
 #[api(import = "scoreboard")]
@@ -827,6 +827,33 @@ pub struct JavaPlayerSettings {
     pub server_listing: bool,
 }
 
+/// Command failure with the original localized component and, when available,
+/// the command input and UTF-8 byte offset where parsing failed.
+#[api(since = "0.3.0")]
+pub struct CommandFailure {
+    pub kind: String,
+    pub message_json: String,
+    pub input: Option<String>,
+    pub cursor: Option<u32>,
+}
+
+impl From<CommandSyntaxError> for CommandFailure {
+    fn from(error: CommandSyntaxError) -> Self {
+        let kind = match error.error_type.text() {
+            TemplateText::TranslationKey(key, _) | TemplateText::Literal(key) => key.to_owned(),
+        };
+        Self {
+            kind,
+            message_json: <&crate::text::Text>::from(&error.message).to_json(),
+            cursor: error
+                .context
+                .as_ref()
+                .and_then(|ctx| ctx.cursor.try_into().ok()),
+            input: error.context.map(|ctx| ctx.input),
+        }
+    }
+}
+
 /// Why the server rejected a player message or slash command.
 #[api(mirror = pumpkin_core::net::chat::PlayerChatError)]
 #[derive(Clone, Copy, Debug)]
@@ -1482,12 +1509,36 @@ impl Player {
     /// Executes a command as this player, checking permissions and returning true if parsed successfully.
     #[api(blocking)]
     pub fn perform_command(&self, ctx: &HostContext<'_>, command: &str) -> HostResult<bool> {
+        Ok(self.try_perform_command(ctx, command)?.is_ok())
+    }
+
+    /// Executes with normal sender feedback. A successful result may be zero.
+    /// Forked commands return the number of successful branches. Zero can mean
+    /// no targets or all branches failed. The result does not identify failed targets.
+    #[api(since = "0.3.0", blocking)]
+    pub fn try_perform_command(
+        &self,
+        ctx: &HostContext<'_>,
+        command: &str,
+    ) -> HostResult<Result<i32, CommandFailure>> {
         let server = ctx.require_server()?;
-        let command_str = command.strip_prefix('/').unwrap_or(command);
-        let dispatcher = server.command_dispatcher.load();
+        // Player input includes the chat slash, so /foo runs foo and //foo runs /foo.
+        let command = command.strip_prefix('/').unwrap_or(command);
         let source = self.0.get_command_source(server);
-        dispatcher.handle_command(&source, command_str);
-        Ok(true)
+        Ok(server
+            .command_dispatcher
+            .load()
+            .try_handle_command(&source, command)
+            .map_err(Into::into))
+    }
+
+    /// Resends the visible command tree after changing this player's permissions.
+    #[api(since = "0.3.0", blocking)]
+    pub fn refresh_commands(&self, ctx: &HostContext<'_>) -> HostResult<()> {
+        let server = ctx.require_server()?;
+        self.0
+            .refresh_commands(server, &server.command_dispatcher.load());
+        Ok(())
     }
 
     /// Makes the player send a chat message, or executes a command if it begins with '/'.
@@ -1990,28 +2041,32 @@ impl Player {
         reason = "The v0.2 WIT signature takes an owned gui handle"
     )]
     pub fn open_gui(&self, gui_ref: Gui) {
-        let (window_type, inventory, allow_grab_items, allow_put_items, title) = {
-            let gui = gui_ref.blocking_lock();
+        self.try_open_gui(&gui_ref);
+    }
+
+    /// Opens a shared GUI and returns this player's view unless opening was cancelled.
+    #[api(blocking, since = "0.3.0")]
+    pub fn try_open_gui(&self, gui_ref: &Gui) -> Option<InventoryView> {
+        if self.0.client.closed() {
+            return None;
+        }
+        self.0.increment_screen_handler_sync_id();
+        let sync_id = self.0.screen_handler_sync_id.load(Ordering::Relaxed);
+        let (handler, title) = {
+            let mut gui = gui_ref.inner.blocking_lock();
             (
-                gui.window_type,
-                gui.inventory.clone(),
-                gui.allow_grab_items,
-                gui.allow_put_items,
+                gui.create_view(sync_id, Arc::downgrade(&self.0), self.0.inventory())?,
                 gui.title.clone(),
             )
         };
-        self.0.increment_screen_handler_sync_id();
-        let sync_id = self.0.screen_handler_sync_id.load(Ordering::Relaxed);
-        let screen_handler: Arc<Mutex<dyn ScreenHandler>> =
-            Arc::new(Mutex::new(PluginScreenHandler::new(
-                sync_id,
-                window_type,
-                self.0.inventory(),
-                &inventory,
-                allow_grab_items,
-                allow_put_items,
-            )));
-        self.0.open_handled_screen_direct(screen_handler, &title);
+        InventoryView::open(&self.0, &handler, &title).ok()
+    }
+
+    /// Returns the current container or personal inventory view.
+    #[api(since = "0.3.0")]
+    #[must_use]
+    pub fn inventory_view(&self) -> Option<InventoryView> {
+        InventoryView::current(&self.0)
     }
 
     /// Closes the player's currently open container or GUI screen.
@@ -3359,7 +3414,8 @@ impl JavaPlayer {
     /// Shows a dialog to the player.
     pub async fn show_dialog(&self, dialog: Dialog) {
         let protocol_dialog = ProtocolDialog::from(dialog);
-        if let Some(server) = self.0.world().server.upgrade() {
+        let server = self.0.world().server.upgrade();
+        if let Some(server) = server {
             let mut event = DialogShowEvent::new(self.0.clone(), protocol_dialog.clone());
             event = server.plugin_manager.fire(&server, event).await;
             if event.cancelled {
@@ -3386,7 +3442,8 @@ impl JavaPlayer {
 
     /// Clears any currently shown dialog for the player.
     pub async fn clear_dialog(&self) {
-        if let Some(server) = self.0.world().server.upgrade() {
+        let server = self.0.world().server.upgrade();
+        if let Some(server) = server {
             let mut event = DialogClearEvent::new(self.0.clone());
             event = server.plugin_manager.fire(&server, event).await;
             if event.cancelled {

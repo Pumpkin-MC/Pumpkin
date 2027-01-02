@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+pub mod migrations;
+
 use std::{any::Any, fs, net::SocketAddr, path::Path, sync::Arc};
 use wasmtime::{Cache, CacheConfig, Engine, component::Component, component::Linker};
 use wasmtime_wasi::{FsPerms, WasiCtxBuilder, sockets::SocketAddrUse};
@@ -171,6 +173,7 @@ impl PluginRuntime {
         .await
         .map_err(PluginInitError::InstantiationFailed)?;
         let wasm_plugin = Arc::new(WasmPlugin {
+            released_handlers: pumpkin_plugin_host::command::ReleasedHandlers::new(),
             plugin_instance,
             api_version,
             binding_language,
@@ -258,6 +261,7 @@ pub async fn init_native_plugin<P: AsRef<Path>>(
         plugin.attach_concurrent_store(Arc::new(StoreHandleConcurrentRunner(store.handle())));
 
         let wasm_plugin = Arc::new(WasmPlugin {
+            released_handlers: pumpkin_plugin_host::command::ReleasedHandlers::new(),
             plugin_instance: Arc::clone(&plugin) as Arc<dyn Any + Send + Sync>,
             api_version,
             binding_language: Some("native-wit".to_string()),

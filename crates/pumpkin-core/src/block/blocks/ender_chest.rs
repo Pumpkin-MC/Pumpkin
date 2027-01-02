@@ -34,15 +34,16 @@ impl ScreenHandlerFactory for EnderChestScreenFactory {
         player_inventory: &Arc<PlayerInventory>,
         player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler> {
-        if !player.is_spectator()
-            && let Some(tracker) = &self.tracker
-        {
-            self.inventory.set_tracker(tracker.clone());
-        }
         let handler = create_generic_9x3(sync_id, player_inventory, self.inventory.clone(), player);
         let concrete_arc = Arc::new(Mutex::new(handler));
 
         Some(concrete_arc as SharedScreenHandler)
+    }
+
+    fn on_opened(&self) {
+        if let Some(tracker) = &self.tracker {
+            self.inventory.set_tracker(tracker.clone());
+        }
     }
 
     fn get_display_name(&self) -> TextComponent {

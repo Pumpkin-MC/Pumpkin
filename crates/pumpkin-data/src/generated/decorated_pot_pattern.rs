@@ -120,7 +120,7 @@ impl DecoratedPotPattern {
             Self::Snort => "minecraft:snort_pottery_pattern",
         }
     }
-    #[doc = "Returns all vanilla decorated pot patterns."]
+    #[doc = "Returns every vanilla decorated pot pattern."]
     #[must_use]
     pub const fn all() -> &'static [Self] {
         &[

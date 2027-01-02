@@ -91,10 +91,14 @@ pub trait LightProvider {
         dir: BlockDirection,
         state: impl FnOnce() -> BlockStateId,
     ) -> Option<u8> {
-        if stored >= Self::max_possible(incoming, dir) {
+        let max_new = Self::max_possible(incoming, dir);
+        if stored >= max_new {
             return None;
         }
         let state_id = state();
+        if from == BlockStateId::AIR && state_id == BlockStateId::AIR {
+            return Some(max_new);
+        }
         if occlusion::shape_occludes(from, state_id, dir) {
             return None;
         }
@@ -167,9 +171,9 @@ impl LightProvider for SkyLightProvider {
     }
     #[inline]
     fn max_possible(current_level: u8, dir: BlockDirection) -> u8 {
-        // Straight down, a full 15 passes through transparent blocks undimmed.
-        if dir == BlockDirection::Down {
-            current_level
+        // Straight down, only a full 15 passes through transparent blocks undimmed.
+        if dir == BlockDirection::Down && current_level == 15 {
+            15
         } else {
             current_level.saturating_sub(1)
         }

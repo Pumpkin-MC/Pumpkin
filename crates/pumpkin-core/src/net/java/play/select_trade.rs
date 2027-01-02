@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use pumpkin_inventory::transaction::begin_interaction;
 
 impl JavaClient {
     pub fn handle_select_trade(&self, player: &Arc<Player>, packet: &SSelectTrade) {
@@ -25,6 +26,8 @@ impl JavaClient {
         if !screen_handler.can_use(player.as_ref()) {
             return;
         }
+        let slot_inventories = screen_handler.get_behaviour().inventories();
+        let _gates = begin_interaction(&slot_inventories);
         if let Some(merchant) = screen_handler
             .as_any_mut()
             .downcast_mut::<MerchantScreenHandler>()

@@ -38,6 +38,38 @@ pub enum ResourceOrTag {
 }
 
 impl ResourceOrTag {
+    /// Returns None when this registry has no generated lookup.
+    #[must_use]
+    pub fn static_status(&self, registry: &Identifier) -> Option<bool> {
+        let id = match self {
+            Self::Resource(id) => id,
+            Self::Tag(id) => {
+                if *registry == MOB_EFFECT_REGISTRY {
+                    return Some(false);
+                }
+                let key = RegistryKey::from_string(registry.is_vanilla_then()?)?;
+                return Some(tag::get_tag_values(key, &id.to_string()).is_some());
+            }
+        };
+        if let Some(argument) = super::resource::ResourceArgument::for_registry(registry) {
+            return Some((argument.1)(id.clone()).is_some());
+        }
+        let path = id.path();
+        let known = match registry.is_vanilla_then() {
+            Some("item") => pumpkin_data::item::Item::from_registry_key(path).is_some(),
+            Some("block") => pumpkin_data::Block::from_registry_key(path).is_some(),
+            Some("fluid") => pumpkin_data::fluid::Fluid::from_registry_key(path).is_some(),
+            Some("particle_type") => pumpkin_data::particle::Particle::from_name(path).is_some(),
+            Some("potion") => pumpkin_data::potion::Potion::from_name(path).is_some(),
+            Some("sound_event") => pumpkin_data::sound::Sound::from_name(path).is_some(),
+            Some("worldgen/biome") => pumpkin_data::biome::Biome::from_name(path).is_some(),
+            Some("worldgen/structure") => pumpkin_data::structures::StructureKeys::all_names()
+                .contains(&id.to_string().as_str()),
+            _ => return None,
+        };
+        Some(id.is_vanilla() && known)
+    }
+
     /// The user-facing form of this reference (vanilla's `asPrintable`):
     /// `namespace:path` for entries, `#namespace:path` for tags.
     #[must_use]
@@ -58,9 +90,9 @@ impl ResourceOrTag {
                 .into_iter()
                 .collect(),
             Self::Tag(id) => tag::get_tag_values(RegistryKey::WorldgenBiome, &id.to_string())
-                .into_iter()
-                .flatten()
-                .filter_map(|name| Biome::from_name(name))
+                .unwrap_or_default()
+                .iter()
+                .filter_map(Biome::from_name)
                 .map(|b| b.id)
                 .collect(),
         }
@@ -190,9 +222,8 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceOrTagKeyArgume
 /// registry.
 ///
 /// Validation happens at parse time where registry data is available, like
-/// vanilla's `ResourceOrTagArgument`: it currently covers biome ids and the
-/// tags of every registry with generated tag data; ids of registries without
-/// generated entry data (such as POI types) are accepted as-is.
+/// vanilla's `ResourceOrTagArgument`: ids of registries without generated
+/// entry data (such as POI types) are accepted as-is.
 pub struct ResourceOrTagArgument(pub Identifier);
 
 impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceOrTagArgument {
@@ -201,47 +232,15 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceOrTagArgument 
     fn parse(&self, reader: &mut StringReader) -> Result<Self::Item, CommandSyntaxError> {
         let value = ResourceOrTag::from_string_reader(reader)?;
 
-        match &value {
-            ResourceOrTag::Resource(id) => {
-                let known = if self.0 == BIOME_REGISTRY {
-                    id.is_vanilla() && pumpkin_data::biome::Biome::from_name(id.path()).is_some()
-                } else if self.0 == MOB_EFFECT_REGISTRY {
-                    find_mob_effect(id).is_some()
-                } else {
-                    true
-                };
-                if !known {
-                    return Err(ERROR_UNKNOWN_RESOURCE.create_without_context(
-                        TextComponent::text(id.to_string()),
-                        TextComponent::text(self.0.to_string()),
-                    ));
-                }
-            }
-            ResourceOrTag::Tag(id) => {
-                if self.0 == MOB_EFFECT_REGISTRY {
-                    return Err(ERROR_UNKNOWN_TAG.create_without_context(
-                        TextComponent::text(id.to_string()),
-                        TextComponent::text(self.0.to_string()),
-                    ));
-                }
-
-                let registry_key = if self.0 == BIOME_REGISTRY {
-                    Some(RegistryKey::WorldgenBiome)
-                } else if self.0 == POI_REGISTRY {
-                    Some(RegistryKey::PointOfInterestType)
-                } else {
-                    None
-                };
-
-                if let Some(key) = registry_key
-                    && tag::get_tag_values(key, &id.to_string()).is_none()
-                {
-                    return Err(ERROR_UNKNOWN_TAG.create_without_context(
-                        TextComponent::text(id.to_string()),
-                        TextComponent::text(self.0.to_string()),
-                    ));
-                }
-            }
+        if value.static_status(&self.0) == Some(false) {
+            let (error, id) = match &value {
+                ResourceOrTag::Resource(id) => (&ERROR_UNKNOWN_RESOURCE, id),
+                ResourceOrTag::Tag(id) => (&ERROR_UNKNOWN_TAG, id),
+            };
+            return Err(error.create_without_context(
+                TextComponent::text(id.to_string()),
+                TextComponent::text(self.0.to_string()),
+            ));
         }
 
         Ok(value)

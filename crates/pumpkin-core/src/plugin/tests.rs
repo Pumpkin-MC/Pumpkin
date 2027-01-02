@@ -252,6 +252,17 @@ async fn permission_decisions_use_the_loaded_artifact() {
 }
 
 impl PluginManager {
+    pub(crate) async fn load_test_plugin(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+    ) -> Result<(), ManagerError> {
+        let loader = Arc::new(TestLoader::default());
+        let path = loader.add("regional", ok(), ok());
+        self.add_loader(server, loader).await;
+        self.try_load_plugin(server, &path).await?;
+        Ok(())
+    }
+
     pub(crate) fn release_test_plugins(&self) {
         // Test plugins may block in unload or deliberately stay resident.
         self.plugins
@@ -290,6 +301,62 @@ fn test_server(loader: Arc<TestLoader>) -> TestServer {
         ),
     )
     .expect("a fresh world sets up")
+}
+
+#[test]
+fn inventory_slot_change_starts_at_listener_registration() {
+    use crate::{entity::ai::test_support, plugin::player::PlayerInventorySlotChangeEvent};
+    use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+
+    #[derive(Default)]
+    struct Observer(std::sync::OnceLock<(u32, u8, u8)>);
+    impl EventRwHandler<PlayerInventorySlotChangeEvent> for Observer {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerInventorySlotChangeEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let old = event.old_item.as_ref().map_or(0, |s| s.item_count);
+                let new = event.new_item.as_ref().map_or(0, |s| s.item_count);
+                assert!(self.0.set((event.slot, old, new)).is_ok());
+            })
+        }
+    }
+
+    let loader = Arc::new(TestLoader::default());
+    let observer = Arc::new(Observer::default());
+    let listener = observer.clone();
+    let path = loader.add(
+        "inventory",
+        hook(move |context| {
+            context.register_event_blocking(listener.clone(), EventPriority::Normal);
+            async { Ok(()) }
+        }),
+        ok(),
+    );
+    let server = test_server(loader);
+    server.runtime.block_on(async {
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) =
+            test_support::java_sound_recipient(&server, &world, "Viewer").unwrap();
+        player
+            .inventory()
+            .set_slot(4, ItemStack::new(3, &Item::EMERALD));
+        assert!(
+            server
+                .plugin_manager
+                .try_load_plugin(&server, &path)
+                .await
+                .is_ok()
+        );
+        player
+            .inventory()
+            .set_slot(4, ItemStack::new(2, &Item::EMERALD));
+        player.flush_inventory_slot_changes(&server);
+        assert_eq!(observer.0.get(), Some(&(4, 3, 2)));
+        player.client.clear_player();
+    });
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use std::sync::{Arc, Weak};
 
-use super::{Controls, Goal};
+use super::{Controls, Goal, GoalReach};
 use crate::entity::EntityBase;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 
@@ -136,6 +136,53 @@ impl RevengeGoal {
 }
 
 impl Goal for RevengeGoal {
+    fn tick_reach(&self, mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        let mob_entity = mob.get_mob_entity();
+        let follow_range = self.track_target_goal.follow_range(mob_entity);
+        let mut links = Vec::new();
+        if let Some(target) = self.target.as_ref().and_then(Weak::upgrade) {
+            links.push(target.get_entity().entity_id);
+        }
+        if let Some(attacker) = mob_entity.living_entity.get_last_hurt_by_mob() {
+            links.push(attacker.get_entity().entity_id);
+        }
+        // Another entity in the same island may hurt this mob earlier in the tick and trigger alert_others.
+        let entities = if self.alert_others || self.alarm_when.is_some() {
+            follow_range.max(crate::entity::ai::util::goal_utils::ALERT_RANGE_Y) + 1.0
+        } else {
+            0.0
+        };
+        let mut block_reads = if self.track_target_goal.check_visibility
+            || self.alert_in_sight
+            || self.target_predicate.respects_visibility
+        {
+            follow_range.max(0.0)
+        } else {
+            0.0
+        };
+        if let Some(attacker) = mob_entity.living_entity.get_last_hurt_by_mob() {
+            let dist = mob_entity
+                .living_entity
+                .entity
+                .pos
+                .load()
+                .squared_distance_to_vec(&attacker.get_entity().pos.load())
+                .sqrt();
+            if !dist.is_finite() {
+                return None;
+            }
+            // RevengeGoal can select a distant attacker for MeleeAttackGoal's 128-block sight check
+            // or raycast directly in `alert_others` when `alert_in_sight` is enabled.
+            block_reads = block_reads.max(dist.min(128.0));
+        }
+        Some(GoalReach {
+            entities,
+            block_reads,
+            links,
+            ..GoalReach::default()
+        })
+    }
+
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         let mob_entity = mob.get_mob_entity();
         let living = &mob_entity.living_entity;

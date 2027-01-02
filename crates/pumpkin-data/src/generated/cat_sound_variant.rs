@@ -3,8 +3,8 @@
 #[repr(u8)]
 pub enum CatSoundVariant {
     #[default]
-    Classic = 0u8,
-    Royal = 1u8,
+    Classic,
+    Royal,
 }
 impl CatSoundVariant {
     pub const ALL: &'static [Self] = &[Self::Classic, Self::Royal];
@@ -25,8 +25,8 @@ impl CatSoundVariant {
     #[must_use]
     pub const fn from_id(id: u8) -> Option<Self> {
         match id {
-            0u8 => Some(Self::Classic),
-            1u8 => Some(Self::Royal),
+            0 => Some(Self::Classic),
+            1 => Some(Self::Royal),
             _ => None,
         }
     }
@@ -209,6 +209,7 @@ impl CatSoundVariant {
             }
         }
     }
+    #[doc = "Returns every vanilla sound variant."]
     #[must_use]
     pub const fn all() -> &'static [Self] {
         Self::ALL

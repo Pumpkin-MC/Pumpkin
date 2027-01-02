@@ -1,13 +1,13 @@
+use crate::block::entities::BlockEntityChanges;
 use pumpkin_data::block_state::PistonBehavior;
 use pumpkin_data::data_component_impl::ContainerImpl;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
-use pumpkin_data::tag::Taggable;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::{array::from_fn, sync::Arc};
 
 use crate::block::entities::BlockEntity;
@@ -16,6 +16,7 @@ use crate::entity::mob::shulker::ShulkerEntity;
 use crate::world::{BlockFlags, World};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::{FacingExt, block_properties::ShulkerBoxProperties};
+use pumpkin_inventory::transaction::TransactionGate;
 use pumpkin_inventory::{Clearable, Inventory, sync_write_items_to_nbt};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,8 +32,10 @@ pub struct ShulkerBoxBlockEntity {
     progress: AtomicCell<f32>,
     pub position: BlockPos,
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
-    pub dirty: AtomicBool,
-    pub comparator_dirty: AtomicBool,
+    pub changes: BlockEntityChanges,
+    pub gate: TransactionGate,
+    // A drop listener must not reload the captured contents into another live box.
+    pub(crate) loot_lock: std::sync::Mutex<()>,
 
     // Viewer
     pub viewers: ViewerCountTracker,
@@ -55,11 +58,12 @@ impl BlockEntity for ShulkerBoxBlockEntity {
         let mut shulker_box = Self {
             position,
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
+            gate: TransactionGate::default(),
+            loot_lock: std::sync::Mutex::new(()),
             animation: AtomicCell::new(AnimationStatus::Closed),
             progress: AtomicCell::new(0.0),
-            viewers: ViewerCountTracker::new(),
+            viewers: ViewerCountTracker::at(position),
             metadata: super::ContainerMetadata::from_nbt(nbt),
         };
 
@@ -79,6 +83,9 @@ impl BlockEntity for ShulkerBoxBlockEntity {
         self.metadata.write_nbt(nbt);
     }
 
+    fn viewer_tracker(&self) -> Option<&ViewerCountTracker> {
+        Some(&self.viewers)
+    }
     fn is_ticking(&self) -> bool {
         true
     }
@@ -144,20 +151,8 @@ impl BlockEntity for ShulkerBoxBlockEntity {
         !self.is_empty()
     }
 
-    fn is_comparator_dirty(&self) -> bool {
-        self.comparator_dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_comparator_dirty(&self) {
-        self.comparator_dirty.store(false, Ordering::Relaxed);
-    }
-
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
@@ -223,11 +218,12 @@ impl ShulkerBoxBlockEntity {
         Self {
             position,
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
+            gate: TransactionGate::default(),
+            loot_lock: std::sync::Mutex::new(()),
             animation: AtomicCell::new(AnimationStatus::Closed),
             progress: AtomicCell::new(0.0),
-            viewers: ViewerCountTracker::new(),
+            viewers: ViewerCountTracker::at(position),
             metadata: super::ContainerMetadata::default(),
         }
     }
@@ -272,7 +268,10 @@ impl ShulkerBoxBlockEntity {
             });
         }
         let (block, state) = world.get_block_and_state(&self.position);
-        if !block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES) {
+        if !pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES
+            .built_in_ids()
+            .contains(&block.id.as_u16())
+        {
             return;
         }
         if finished || (opening && old == 0.0) || (!opening && old == 1.0) {
@@ -387,9 +386,10 @@ impl Inventory for ShulkerBoxBlockEntity {
     }
 
     fn is_valid_slot_for(&self, _slot: usize, stack: &ItemStack) -> bool {
-        !stack
-            .item
-            .has_tag(&pumpkin_data::tag::Item::MINECRAFT_SHULKER_BOXES)
+        // Vanilla `Item.canFitInsideContainerItems` goes by the block's class, not by the tag.
+        !pumpkin_data::tag::Item::MINECRAFT_SHULKER_BOXES
+            .built_in_ids()
+            .contains(&stack.item.id)
     }
 
     fn is_sided(&self) -> bool {
@@ -400,17 +400,16 @@ impl Inventory for ShulkerBoxBlockEntity {
         &SHULKER_SLOTS
     }
 
-    fn on_open(&self) {
-        self.viewers.open_container();
-    }
-
-    fn on_close(&self) {
-        self.viewers.close_container();
+    fn change_viewers(&self, opening: bool, notify: &mut dyn FnMut(&ViewerCountTracker)) {
+        self.viewers.change(opening, notify);
     }
 
     fn mark_dirty(&self) {
-        self.dirty.store(true, Ordering::Relaxed);
-        self.comparator_dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_changed();
+    }
+
+    fn transaction_gates<'a>(&'a self, gates: &mut Vec<&'a TransactionGate>) {
+        gates.push(&self.gate);
     }
 
     fn as_any(&self) -> &dyn Any {

@@ -625,70 +625,64 @@ where
     }
 
     async fn delete_chunk(&self, folder: &LevelFolder, coord: Vector2<i32>) -> bool {
+        self.try_delete_chunk(folder, coord)
+            .await
+            .unwrap_or_else(|err| {
+                error!("Failed to delete chunk {coord:?}: {err}");
+                false
+            })
+    }
+}
+
+impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
+    async fn try_delete_chunk(
+        &self,
+        folder: &LevelFolder,
+        coord: Vector2<i32>,
+    ) -> std::io::Result<bool>
+    where
+        D: PathFromLevelFolder,
+    {
         let region = region_of(coord);
         let index = region_chunk_index(coord);
         let path = D::file_path(folder, &R::file_name(region));
-
-        let cached = self
-            .regions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&region)
-            .cloned();
-
-        let entry = if let Some(entry) = cached {
-            entry
-        } else {
-            if !path.exists() {
-                return false;
-            }
-            self.entry(region, path.clone())
-        };
-
+        let entry = self.entry(region, path.clone());
         let _save = entry.save_lock.lock().await;
+
+        // Deletion can change the slot even if flushing the file fails.
+        entry.hashes[index].store(0, Ordering::Relaxed);
+        // Pending saves remain recoverable if the backing file cannot be opened or changed.
+        let deleted = if entry.state().is_some() || tokio::fs::try_exists(&path).await? {
+            entry.open().await.map_err(std::io::Error::other)?;
+            let delete_entry = entry.clone();
+            run_io(move || {
+                let state = delete_entry
+                    .state()
+                    .ok_or_else(|| std::io::Error::other("Region file is not open"))?;
+                let mut state = state
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let deleted = state.file.delete_chunk(index)?;
+                if deleted || state.needs_sync {
+                    state.needs_sync = true;
+                    state.file.flush(true)?;
+                    state.staged_since = None;
+                    state.needs_sync = false;
+                }
+                Ok::<_, std::io::Error>(deleted)
+            })
+            .await
+            .map_err(std::io::Error::other)??
+        } else {
+            false
+        };
         let removed_pending = entry
             .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&index)
             .is_some();
-        entry.hashes[index].store(0, Ordering::Relaxed);
-
-        if entry.state().is_none() && !path.exists() {
-            return removed_pending;
-        }
-        if let Err(err) = entry.open().await {
-            error!("Failed to open region file {}: {err}", path.display());
-            return removed_pending;
-        }
-
-        let delete_entry = entry.clone();
-        let deleted_from_file = run_io(move || {
-            let Some(state) = delete_entry.state() else {
-                return false;
-            };
-            let mut state = state
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let result = state.file.delete_chunk(index);
-            state.needs_sync |= !matches!(result, Ok(false));
-            match result {
-                Ok(deleted) => {
-                    if deleted && state.file.has_staged() {
-                        state.staged_since.get_or_insert_with(Instant::now);
-                    }
-                    deleted
-                }
-                Err(err) => {
-                    error!("Failed deleting chunk at index {index}: {err}");
-                    false
-                }
-            }
-        })
-        .await
-        .unwrap_or(false);
-
-        removed_pending || deleted_from_file
+        Ok(removed_pending || deleted)
     }
 }
 
@@ -699,6 +693,21 @@ pub enum LevelFileIO<D> {
 }
 
 impl<D: SingleChunkDataSerializer> LevelFileIO<D> {
+    pub(crate) async fn try_delete_chunk(
+        &self,
+        folder: &LevelFolder,
+        coord: Vector2<i32>,
+    ) -> std::io::Result<bool>
+    where
+        D: PathFromLevelFolder,
+    {
+        match self {
+            Self::Linear(io) => io.try_delete_chunk(folder, coord).await,
+            Self::Anvil(io) => io.try_delete_chunk(folder, coord).await,
+            Self::Pump(io) => io.try_delete_chunk(folder, coord).await,
+        }
+    }
+
     pub(crate) async fn sync_regions(
         &self,
         positions: &[Vector2<i32>],
@@ -799,6 +808,10 @@ mod tests {
             z: 0,
             data: Mutex::new(Vec::new()),
             live: AtomicBool::new(false),
+            activation_lock: std::sync::Arc::default(),
+            activation_revision: std::sync::atomic::AtomicU64::new(0),
+            generation_pending_sync: AtomicBool::new(false),
+            applied_generation: std::sync::atomic::AtomicU64::new(0),
             dirty: AtomicBool::new(true),
         }
     }
@@ -861,7 +874,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn writes_after_sync_keep_region_open_until_next_sync() {
+    async fn a_region_stays_open_until_its_writes_are_synced() {
         let dir = tempfile::TempDir::new().unwrap();
         let folder = folder(dir.path());
         let manager =
@@ -881,11 +894,53 @@ mod tests {
 
         let flushed = manager.flush_entries(manager.entries(), true).await;
         assert!(manager.delete_chunk(&folder, Vector2::new(1, 0)).await);
+        // Deletion syncs the file before returning, so the entry can close.
         manager.close_flushed(flushed);
-        assert_eq!(manager.entries().len(), 1);
-
-        manager.flush_all().await;
         assert!(manager.entries().is_empty());
+        assert!(
+            manager
+                .is_chunk_generated(&folder, Vector2::new(0, 0))
+                .await
+        );
+        assert!(
+            !manager
+                .is_chunk_generated(&folder, Vector2::new(1, 0))
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_delete_flush_retries_an_identical_pending_save() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let folder = folder(dir.path());
+        let manager = ChunkFileManager::<LinearV2File, FallibleChunk>::new(());
+        let pos = Vector2::new(0, 0);
+        let chunk = Arc::new(FallibleChunk::new(0, false));
+        let save = || manager.save_chunks(&folder, vec![(pos, chunk.clone())]);
+        save().await.unwrap();
+        manager.sync_regions(&[pos]).await.unwrap();
+
+        chunk.mark_dirty(true);
+        chunk.fail.store(true, Ordering::Relaxed);
+        assert!(save().await.is_err());
+        chunk.fail.store(false, Ordering::Relaxed);
+
+        // Linear removes the in-memory slot before replacing the file.
+        let path = folder.entities_folder.join(LinearV2File::file_name(pos));
+        let temp = path.with_extension("tmp");
+        std::fs::create_dir(&temp).unwrap();
+        assert!(manager.try_delete_chunk(&folder, pos).await.is_err());
+        std::fs::remove_dir(temp).unwrap();
+
+        manager.sync_regions(&[pos]).await.unwrap();
+        let reopened = LinearV2File::open(&path, pos).unwrap();
+        assert_eq!(
+            reopened
+                .read_chunk(region_chunk_index(pos))
+                .unwrap()
+                .as_ref(),
+            Some(&chunk.bytes)
+        );
     }
 
     #[tokio::test]
@@ -1030,6 +1085,10 @@ mod tests {
             z: pos.y,
             data: Mutex::new(Vec::new()),
             live: AtomicBool::new(false),
+            activation_lock: std::sync::Arc::default(),
+            activation_revision: std::sync::atomic::AtomicU64::new(0),
+            generation_pending_sync: AtomicBool::new(false),
+            applied_generation: std::sync::atomic::AtomicU64::new(0),
             dirty: AtomicBool::new(true),
         });
         manager

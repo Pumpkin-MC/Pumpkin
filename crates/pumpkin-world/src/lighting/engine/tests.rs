@@ -436,3 +436,58 @@ fn the_cache_light_lookup_reads_no_sky_without_skylight() {
         0
     );
 }
+
+/// Loaded `Chunk::Level` chunks with `light_populated == false` (preserved by
+/// `needs_relighting`) will not run another worldgen lighting pass, so horizontal
+/// skylight from a newly lit proto neighbour must still propagate under their roofs.
+#[test]
+fn horizontal_skylight_reaches_unlit_level_neighbour_under_roof() {
+    const ROOF_Y: i32 = SURFACE + 4;
+    const CAVITY_Y: i32 = SURFACE + 2;
+
+    let mut cache = Cache::new(-1, -1, 3);
+    for dx in 0..3 {
+        for dz in 0..3 {
+            let (x, z) = (-1 + dx, -1 + dz);
+            cache.chunks.push(if (x, z) == (0, 0) {
+                let mut proto = proto_chunk(x, z);
+                for lx in 0..16 {
+                    for lz in 0..16 {
+                        for y in i32::from(proto.bottom_y())..=SURFACE {
+                            proto.set_block_state(lx, y, lz, Block::STONE.default_state);
+                        }
+                    }
+                }
+                Chunk::Proto(Box::new(proto))
+            } else if (x, z) == (1, 0) {
+                // Roof blocks vertical sky light into `(0, CAVITY_Y, 5)`, leaving only
+                // horizontal propagation from the open-sky proto chunk at `(15, CAVITY_Y, 5)`.
+                let lvl = level_chunk(x, z, |updates| {
+                    for lx in 0..4 {
+                        for lz in 3..8 {
+                            updates.push((lx, ROOF_Y, lz, Block::STONE.default_state.id));
+                        }
+                    }
+                });
+                assert!(
+                    !lvl.light_populated
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                );
+                Chunk::Level(lvl)
+            } else {
+                Chunk::Level(level_chunk(x, z, |_| {}))
+            });
+        }
+    }
+
+    LightEngine::new().initialize_light(&mut cache, &LightingEngineConfig::Default, true);
+
+    let Chunk::Level(neighbour) = &cache.chunks[(2 * 3 + 1) as usize] else {
+        panic!("the neighbour at (1, 0) is not a level chunk");
+    };
+    assert_eq!(
+        sky_light(neighbour, 0, CAVITY_Y, 5),
+        14,
+        "horizontal sky light failed to reach under the roof of an unlit loaded neighbour"
+    );
+}

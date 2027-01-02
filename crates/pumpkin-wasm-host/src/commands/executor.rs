@@ -6,61 +6,83 @@ use pumpkin_util::text::{
 };
 
 use crate::pumpkin::plugin::command::{CommandError as CommandErrorWit, SuggestionRequest};
-use crate::{args::build_consumed_args_from_context, plugin::WasmPlugin, state::PluginHostState};
+use crate::{plugin::WasmPlugin, state::PluginHostState};
 use pumpkin_core::{
     command::{
-        context::command_context::CommandContext,
-        errors::error_types::DISPATCHER_PARSE_EXCEPTION,
+        context::{command_context::CommandContext, string_range::StringRange},
+        errors::{
+            command_syntax_error::CommandSyntaxError,
+            error_types::{DISPATCHER_PARSE_EXCEPTION, LiteralCommandErrorType},
+        },
         node::CommandExecutorResult,
+        suggestion::Suggestion,
         suggestion::suggestions::{Suggestions, SuggestionsBuilder},
     },
     server::Server,
 };
 use pumpkin_plugin_host::command::{CommandCallbacks, ConsumedArgs};
 
+const INVALID_CONSUMPTION: LiteralCommandErrorType =
+    LiteralCommandErrorType::new("plugin.invalid-consumption");
+
+const INVALID_REQUIREMENT: LiteralCommandErrorType =
+    LiteralCommandErrorType::new("plugin.invalid-requirement");
+
+const PERMISSION_DENIED: LiteralCommandErrorType =
+    LiteralCommandErrorType::new("plugin.permission-denied");
+
+const COMMAND_FAILED: LiteralCommandErrorType =
+    LiteralCommandErrorType::new("plugin.command-failed");
+
 fn map_command_result(
     state: &mut PluginHostState,
     result: Result<i32, CommandErrorWit>,
 ) -> CommandExecutorResult {
-    match result {
-        Ok(value) => Ok(value),
-        Err(CommandErrorWit::InvalidConsumption(value)) => Err(DISPATCHER_PARSE_EXCEPTION
-            .create_without_context(TextComponent::text(format!(
-                "Invalid consumption: {value:?}"
-            )))),
-        Err(CommandErrorWit::InvalidRequirement) => Err(DISPATCHER_PARSE_EXCEPTION
-            .create_without_context(TextComponent::text("Invalid requirement"))),
-        Err(CommandErrorWit::PermissionDenied) => Err(DISPATCHER_PARSE_EXCEPTION
-            .create_without_context(TextComponent::text("Permission denied"))),
-        Err(CommandErrorWit::CommandFailed(resource)) => Err(DISPATCHER_PARSE_EXCEPTION
-            .create_without_context(
-                state
-                    .take(resource)
-                    .expect("todo: make this method return a result"),
+    let (kind, message) = match result {
+        Ok(value) => return Ok(value),
+        Err(CommandErrorWit::InvalidConsumption(name)) => (
+            &INVALID_CONSUMPTION,
+            TextComponent::text(name.map_or_else(
+                || "Invalid command argument".to_owned(),
+                |name| format!("Invalid argument: {name}"),
             )),
-    }
+        ),
+        Err(CommandErrorWit::InvalidRequirement) => (
+            &INVALID_REQUIREMENT,
+            TextComponent::text("Invalid requirement"),
+        ),
+        Err(CommandErrorWit::PermissionDenied) => {
+            (&PERMISSION_DENIED, TextComponent::text("Permission denied"))
+        }
+        Err(CommandErrorWit::CommandFailed(resource)) => (
+            &COMMAND_FAILED,
+            state.take(resource).map_err(|_| {
+                DISPATCHER_PARSE_EXCEPTION
+                    .create_without_context(TextComponent::text("Invalid command error component"))
+            })?,
+        ),
+    };
+    Err(CommandSyntaxError::create_without_context(kind, message))
 }
 
 impl CommandCallbacks for WasmPlugin {
+    fn released_handlers(&self) -> &pumpkin_plugin_host::command::ReleasedHandlers {
+        &self.released_handlers
+    }
+
     fn execute(
         self: Arc<Self>,
         handler_id: u32,
         server: Arc<Server>,
-        context: &CommandContext,
+        sender: pumpkin_core::command::CommandSender,
+        consumed_args: ConsumedArgs,
     ) -> CommandExecutorResult {
-        let sender = context.source.output.clone();
-        let consumed_args = ConsumedArgs(
-            build_consumed_args_from_context(context)
-                .into_iter()
-                .map(|(k, v)| (k, v.into()))
-                .collect(),
-        );
         let plugin = Arc::clone(&self);
         let runtime = server.runtime.clone();
         let in_chat = pumpkin_core::net::chat::in_chat_callback();
 
         tokio::task::block_in_place(|| {
-            runtime.block_on(async {
+            pumpkin_plugin_runtime::block_on_with_region(&runtime, async {
                 self.store
                     .call_guest_with_context(None, in_chat, move |mut guest| {
                         Box::pin(async move {
@@ -126,10 +148,9 @@ impl CommandCallbacks for WasmPlugin {
         builder: SuggestionsBuilder,
     ) -> Suggestions {
         let sender = context.source.output.clone();
-        let input = context.input.clone();
         let request = SuggestionRequest {
-            input: input.clone(),
-            cursor: input.len().try_into().unwrap_or(u32::MAX),
+            input: builder.input.clone(),
+            cursor: builder.input.len().try_into().unwrap_or(u32::MAX),
             start: builder.start.try_into().unwrap_or(u32::MAX),
             remaining: builder.remaining().to_string(),
         };
@@ -138,7 +159,7 @@ impl CommandCallbacks for WasmPlugin {
 
         // The console asks for suggestions from its own thread, outside Tokio
         tokio::task::block_in_place(|| {
-            runtime.block_on(async {
+            pumpkin_plugin_runtime::block_on_with_region(&runtime, async {
                 match self
                     .store
                     .call_guest(move |mut guest| {
@@ -167,16 +188,25 @@ impl CommandCallbacks for WasmPlugin {
                             guest.with(|mut store| {
                                 response.map(|response| {
                                     let mut builder = builder;
+                                    let start = response.start as usize;
+                                    let end = start.saturating_add(response.length as usize);
+                                    let replaced = builder
+                                        .input
+                                        .get(start..end)
+                                        .filter(|_| start >= builder.start);
                                     for suggestion in response.values {
-                                        if let Some(tooltip) = suggestion.tooltip {
-                                            let text = store
-                                                .data_mut()
-                                                .take(tooltip)
-                                                .expect("Invalid text component");
-                                            builder = builder
-                                                .suggest_with_tooltip(suggestion.value, text);
-                                        } else {
-                                            builder = builder.suggest(suggestion.value);
+                                        // Consume owned tooltips even when the guest returned an invalid range.
+                                        let tooltip = suggestion.tooltip.and_then(|resource| {
+                                            store.data_mut().take(resource).ok()
+                                        });
+                                        if let Some(previous) = replaced
+                                            && previous != suggestion.value
+                                        {
+                                            builder.result.push(Suggestion::new(
+                                                StringRange::between(start, end),
+                                                suggestion.value,
+                                                tooltip,
+                                            ));
                                         }
                                     }
                                     builder.build()

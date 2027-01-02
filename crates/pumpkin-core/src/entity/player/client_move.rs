@@ -6,8 +6,7 @@ use pumpkin_data::BlockDirection;
 use pumpkin_data::translation;
 use pumpkin_protocol::bedrock::client::CMovePlayer;
 use pumpkin_protocol::java::client::play::{
-    CEntityPositionSync, CHeadRot, CPlayerPosition, CSetCamera, CUpdateEntityPos,
-    CUpdateEntityPosRot, CUpdateEntityRot,
+    CEntityPositionSync, CHeadRot, CPlayerPosition, CSetCamera,
 };
 use pumpkin_protocol::java::server::play::SPlayerInput;
 use pumpkin_util::GameMode;
@@ -54,7 +53,15 @@ impl Player {
         pos.clamp(-2.0E7, 2.0E7)
     }
 
-    fn packed_rot(degrees: f32) -> u8 {
+    pub(crate) const fn clamp_client_position(pos: Vector3<f64>) -> Vector3<f64> {
+        Vector3::new(
+            Self::clamp_horizontal(pos.x),
+            Self::clamp_vertical(pos.y),
+            Self::clamp_horizontal(pos.z),
+        )
+    }
+
+    pub(super) fn packed_rot(degrees: f32) -> u8 {
         (degrees * 256.0 / 360.0).rem_euclid(256.0) as u8
     }
 
@@ -215,13 +222,7 @@ impl Player {
 
         let entity = self.get_entity();
         let last_pos = entity.pos.load();
-        let mut target = requested.position.map(|pos| {
-            Vector3::new(
-                Self::clamp_horizontal(pos.x),
-                Self::clamp_vertical(pos.y),
-                Self::clamp_horizontal(pos.z),
-            )
-        });
+        let mut target = requested.position.map(Self::clamp_client_position);
 
         if self.is_movement_locked.load(Ordering::Relaxed) {
             self.apply_and_broadcast_look(requested);
@@ -268,6 +269,14 @@ impl Player {
                     cancelled = true;
                 }
             }}
+            // A plugin can redirect a move after we locked the packet's destination.
+            // Replaying the packet would fire the move event twice.
+            if target != Some(pos)
+                && let Some(destination) = target
+                && !self.world().permits_plugin_teleport(destination)
+            {
+                cancelled = true;
+            }
             if cancelled {
                 self.reject_client_move();
                 return ClientMoveOutcome::Rejected;
@@ -489,12 +498,13 @@ impl Player {
         let entity = self.get_entity();
         let world = entity.world.load_full();
         let entity_id = entity.entity_id;
-        let yaw = Self::packed_rot(entity.yaw.load());
-        let pitch = Self::packed_rot(entity.pitch.load());
-        let head = Self::packed_rot(entity.head_yaw.load());
         let delta = pos - last_pos;
 
         if pos_changed && delta.length_squared() >= 64.0 {
+            let head = Self::packed_rot(entity.head_yaw.load());
+            if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity_id) {
+                tracked.sync_sent_player_transform(entity);
+            }
             world.send_to_tracking_players_editioned(
                 entity,
                 &CEntityPositionSync::new(
@@ -513,44 +523,16 @@ impl Player {
                 entity,
                 &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
             );
-        } else if pos_changed && rot_changed {
-            world.send_to_tracking_players_editioned(
-                entity,
-                &CUpdateEntityPosRot::new(
-                    entity_id.into(),
-                    packed_delta(last_pos, pos),
-                    yaw,
-                    pitch,
-                    on_ground,
-                ),
-                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
-            );
-        } else if pos_changed {
-            world.send_to_tracking_players_editioned(
-                entity,
-                &CUpdateEntityPos::new(entity_id.into(), packed_delta(last_pos, pos), on_ground),
-                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
-            );
-        } else if rot_changed {
-            world.send_to_tracking_players_editioned(
-                entity,
-                &CUpdateEntityRot::new(entity_id.into(), yaw, pitch, on_ground),
-                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
-            );
+            if rot_changed || head != entity.last_sent_head_yaw.load(Ordering::Relaxed) {
+                world.send_to_tracking_players(entity, &CHeadRot::new(entity_id.into(), head));
+            }
+            return;
         }
 
-        if rot_changed {
-            world.send_to_tracking_players(entity, &CHeadRot::new(entity_id.into(), head));
+        if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity_id) {
+            tracked.mark_player_move_dirty();
         }
     }
-}
-
-fn packed_delta(last_pos: Vector3<f64>, pos: Vector3<f64>) -> Vector3<i16> {
-    Vector3::new(
-        pos.x.mul_add(4096.0, -(last_pos.x * 4096.0)) as i16,
-        pos.y.mul_add(4096.0, -(last_pos.y * 4096.0)) as i16,
-        pos.z.mul_add(4096.0, -(last_pos.z * 4096.0)) as i16,
-    )
 }
 
 fn dismount_if_riding(entity: &crate::entity::Entity) {

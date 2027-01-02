@@ -118,7 +118,7 @@ pub fn build() -> TokenStream {
     let nbt_bytes = fs::read(nbt_path).expect("Failed to read bedrock/creative_items.nbt");
     let mut cursor = Cursor::new(nbt_bytes);
 
-    let mut reader = pumpkin_nbt::deserializer::NbtReadHelperBedrock::new(
+    let mut reader = pumpkin_nbt::deserializer::NbtReadHelperBedrockNetwork::new(
         pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
     );
     let nbt = pumpkin_nbt::Nbt::read(&mut reader).expect("Failed to read creative_items.nbt");

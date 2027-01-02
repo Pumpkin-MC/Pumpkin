@@ -660,6 +660,7 @@ impl EntityBase for ItemEntity {
             players: 0.0,
             block_reads: 1.0,
             route: None,
+            can_knock_back: false,
             changes_blocks: false,
             global: false,
             links,
@@ -802,7 +803,7 @@ impl EntityBase for ItemEntity {
             }
         };
 
-        world.emit_game_event(GameEvent::EntityDamage.name(), entity.pos.load());
+        world.game_event(cause, GameEvent::EntityDamage, entity.pos.load());
         if destroyed {
             self.on_destroyed(&world);
             entity.remove();

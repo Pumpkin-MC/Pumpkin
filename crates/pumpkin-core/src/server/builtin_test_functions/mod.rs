@@ -44,6 +44,7 @@ mod redstone_observer;
 mod redstone_parity;
 mod redstone_wire_and_power;
 mod scaffolding;
+mod sculk_catalyst;
 mod sculk_shrieker;
 mod sheep_shearing;
 mod sign_authorization;
@@ -53,6 +54,7 @@ mod slime;
 mod snow_golem_interaction;
 mod target_and_projectiles;
 mod tripwire;
+mod vault;
 mod vindicator;
 mod walls_stairs_and_shapes;
 mod wolf;
@@ -98,6 +100,7 @@ static REGISTER_BUILTIN_TEST_FUNCTIONS: Once = Once::new();
 )]
 pub fn ensure_builtin_test_functions_registered() {
     REGISTER_BUILTIN_TEST_FUNCTIONS.call_once(|| {
+        register_test_function("pumpkin:sculk_catalyst", sculk_catalyst::test_sculk_catalyst);
         register_test_function("pumpkin:shrieker_preserves_placed_state", sculk_shrieker::test_shrieker_preserves_placed_state);
         register_test_function("pumpkin:shrieker_vibration_and_duration", sculk_shrieker::test_shrieker_vibration_and_duration);
         register_test_function("pumpkin:allay_interaction", allay_interaction::test_allay_interaction);
@@ -119,6 +122,8 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:slime_scales_in_place", slime::test_slime_scales_in_place);
         register_test_function("pumpkin:slime_splits_into_named_halves", slime::test_slime_splits_into_named_halves);
         register_test_function("pumpkin:trial_spawner_loads_slime_data", slime::test_trial_spawner_loads_slime_data);
+        register_test_function("pumpkin:vault_player_detection", vault::test_vault_player_detection);
+        register_test_function("pumpkin:vault_unlock_and_eject", vault::test_vault_unlock_and_eject);
         register_test_function("pumpkin:mob_walks_through_open_door", vindicator::test_mob_walks_through_open_door);
         register_test_function("pumpkin:vindicator_johnny_attacks_non_player_mobs", vindicator::test_vindicator_johnny_attacks_non_player_mobs);
         register_test_function("pumpkin:vindicator_without_johnny_name_leaves_mobs_alone", vindicator::test_vindicator_without_johnny_name_leaves_mobs_alone);

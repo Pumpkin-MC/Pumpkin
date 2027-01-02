@@ -1,3 +1,4 @@
+use crate::block::entities::BlockEntityChanges;
 use pumpkin_data::block_properties::{BarrelLikeProperties, BlockProperties};
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::{Block, FacingExt, item_stack::ItemStack};
@@ -8,16 +9,11 @@ use pumpkin_util::random::xoroshiro128::Xoroshiro;
 use pumpkin_util::random::{RandomImpl, get_seed};
 use std::any::Any;
 use std::sync::RwLock;
-use std::{
-    array::from_fn,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::{array::from_fn, sync::Arc};
 
 use crate::block::viewer::{ViewerCountListener, ViewerCountTracker, ViewerCountTrackerExt};
 use crate::world::{BlockFlags, World};
+use pumpkin_inventory::transaction::TransactionGate;
 use pumpkin_inventory::{Clearable, Inventory, sync_write_items_to_nbt};
 
 use super::BlockEntity;
@@ -25,8 +21,8 @@ use super::BlockEntity;
 pub struct BarrelBlockEntity {
     pub position: BlockPos,
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
-    pub dirty: AtomicBool,
-    pub comparator_dirty: AtomicBool,
+    pub changes: BlockEntityChanges,
+    pub gate: TransactionGate,
 
     // Viewer
     viewers: ViewerCountTracker,
@@ -49,9 +45,9 @@ impl BlockEntity for BarrelBlockEntity {
         let mut barrel = Self {
             position,
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
-            viewers: ViewerCountTracker::new(),
+            changes: BlockEntityChanges::new(),
+            gate: TransactionGate::default(),
+            viewers: ViewerCountTracker::at(position),
             metadata: super::ContainerMetadata::from_nbt(nbt),
         };
 
@@ -101,6 +97,9 @@ impl BlockEntity for BarrelBlockEntity {
         self.metadata.get_custom_name()
     }
 
+    fn viewer_tracker(&self) -> Option<&ViewerCountTracker> {
+        Some(&self.viewers)
+    }
     fn is_ticking(&self) -> bool {
         true
     }
@@ -114,20 +113,8 @@ impl BlockEntity for BarrelBlockEntity {
         Some(self)
     }
 
-    fn is_comparator_dirty(&self) -> bool {
-        self.comparator_dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_comparator_dirty(&self) {
-        self.comparator_dirty.store(false, Ordering::Relaxed);
-    }
-
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
@@ -175,9 +162,9 @@ impl BarrelBlockEntity {
         Self {
             position,
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
-            viewers: ViewerCountTracker::new(),
+            changes: BlockEntityChanges::new(),
+            gate: TransactionGate::default(),
+            viewers: ViewerCountTracker::at(position),
             metadata: super::ContainerMetadata::default(),
         }
     }
@@ -280,17 +267,16 @@ impl Inventory for BarrelBlockEntity {
         pumpkin_inventory::update_locked_stack(&self.items, slot, update)
     }
 
-    fn on_open(&self) {
-        self.viewers.open_container();
-    }
-
-    fn on_close(&self) {
-        self.viewers.close_container();
+    fn change_viewers(&self, opening: bool, notify: &mut dyn FnMut(&ViewerCountTracker)) {
+        self.viewers.change(opening, notify);
     }
 
     fn mark_dirty(&self) {
-        self.dirty.store(true, Ordering::Relaxed);
-        self.comparator_dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_changed();
+    }
+
+    fn transaction_gates<'a>(&'a self, gates: &mut Vec<&'a TransactionGate>) {
+        gates.push(&self.gate);
     }
 
     fn as_any(&self) -> &dyn Any {

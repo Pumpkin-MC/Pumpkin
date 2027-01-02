@@ -1,7 +1,6 @@
 ArrowBodyCountChangeEvent
 BatToggleSleepEvent
 BlockDispenseArmorEvent
-BlockDispenseLootEvent
 BlockFadeEvent
 BlockMultiPlaceEvent
 BlockReceiveGameEvent
@@ -31,10 +30,8 @@ PlayerNameEntityEvent
 PlayerPortalEvent
 PlayerPreLoginEvent
 PlayerShowEntityEvent
-SculkBloomEvent
 SheepDyeWoolEvent
 SheepRegrowWoolEvent
-VaultDisplayItemEvent
 VillagerAcquireTradeEvent
 VillagerCareerChangeEvent
 VillagerReplenishTradeEvent

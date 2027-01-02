@@ -12,7 +12,6 @@ use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::{BlockDirection, BlockState, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
-use std::collections::VecDeque;
 
 pub use crate::lighting::provider::{BlockLightProvider, LightProvider, SkyLightProvider};
 
@@ -20,22 +19,6 @@ mod block;
 mod sky;
 #[cfg(test)]
 mod tests;
-
-/// `false` when the section is absent and the write cannot land.
-#[inline]
-fn set_light_in(
-    sections: &mut [LightContainer],
-    idx: usize,
-    lx: usize,
-    ly: usize,
-    lz: usize,
-    level: u8,
-) -> bool {
-    sections.get_mut(idx).is_some_and(|s| {
-        s.set(lx, ly, lz, level);
-        true
-    })
-}
 
 /// Stored sky light of one cell in the cache, for `GenerationCache::get_sky_light_level`.
 ///
@@ -244,14 +227,28 @@ struct CacheBounds {
 
 #[derive(Clone, Copy)]
 pub struct PropagationEntry {
-    pos: BlockPos,
-    /// Queued level. Do not re-read at pop: pusher already stored it.
-    level: u8,
+    x: i32,
+    z: i32,
+    y: i16,
     skip_direction: Option<BlockDirection>,
 }
 
+impl PropagationEntry {
+    #[inline]
+    const fn new(pos: BlockPos, skip_direction: Option<BlockDirection>) -> Self {
+        Self {
+            x: pos.0.x,
+            z: pos.0.z,
+            y: pos.0.y as i16,
+            skip_direction,
+        }
+    }
+}
+
 pub struct LightPropagator<P: LightProvider> {
-    pub(crate) queue: VecDeque<PropagationEntry>,
+    /// Level-bucketed queues for light levels 2..=15 (index `level - 2`).
+    buckets: [Vec<PropagationEntry>; 14],
+    non_empty_mask: u16,
     _marker: std::marker::PhantomData<P>,
 }
 
@@ -259,13 +256,48 @@ impl<P: LightProvider> LightPropagator<P> {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            queue: VecDeque::with_capacity(8192),
+            buckets: std::array::from_fn(|_| Vec::with_capacity(512)),
+            non_empty_mask: 0,
             _marker: std::marker::PhantomData,
         }
     }
 
     pub fn clear(&mut self) {
-        self.queue.clear();
+        if self.non_empty_mask != 0 {
+            for bucket in &mut self.buckets {
+                bucket.clear();
+            }
+            self.non_empty_mask = 0;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push(
+        &mut self,
+        pos: BlockPos,
+        level: u8,
+        skip_direction: Option<BlockDirection>,
+    ) {
+        if !(2..=15).contains(&level) {
+            return;
+        }
+        let idx = (level - 2) as usize;
+        self.buckets[idx].push(PropagationEntry::new(pos, skip_direction));
+        self.non_empty_mask |= 1u16 << idx;
+    }
+
+    #[inline]
+    fn pop_highest(&mut self) -> Option<(PropagationEntry, u8)> {
+        if self.non_empty_mask == 0 {
+            return None;
+        }
+        let idx = 15 - self.non_empty_mask.leading_zeros() as usize;
+        let bucket = &mut self.buckets[idx];
+        let entry = bucket.pop()?;
+        if bucket.is_empty() {
+            self.non_empty_mask &= !(1u16 << idx);
+        }
+        Some((entry, idx as u8 + 2))
     }
 
     fn neighbor_state(chunk: &Chunk, cell: LightCell) -> BlockStateId {
@@ -300,15 +332,11 @@ impl<P: LightProvider> LightPropagator<P> {
                 let new_level = P::raised_level(stored, current_light, from_id, dir, || {
                     c.get_block_state_raw(cell.local_x as i32, cell.rel_y(), cell.local_z as i32)
                 })?;
-                set_light_in(
-                    P::proto_sections_mut(c),
-                    cell.section_idx,
-                    cell.local_x,
-                    cell.local_y,
-                    cell.local_z,
-                    new_level,
-                )
-                .then_some(new_level)
+                let sections = P::proto_sections_mut(c);
+                sections.get_mut(cell.section_idx).map(|s| {
+                    s.set(cell.local_x, cell.local_y, cell.local_z, new_level);
+                    new_level
+                })
             }
             Chunk::Level(lvl) => ChunkCursor::raise_light::<P>(
                 lvl,
@@ -326,6 +354,12 @@ impl<P: LightProvider> LightPropagator<P> {
     }
 
     pub fn propagate(&mut self, cache: &mut Cache) {
+        self.propagate_inner(cache, None);
+    }
+
+    /// When `skip_unlit_except` is `Some(center_idx)`, propagation never writes into unlit
+    /// proto neighbour chunks. Those chunks will pull boundary light when their own pass runs.
+    pub(crate) fn propagate_inner(&mut self, cache: &mut Cache, skip_unlit_except: Option<usize>) {
         let cache_x = cache.x;
         let cache_z = cache.z;
         let cache_size = cache.size;
@@ -337,16 +371,10 @@ impl<P: LightProvider> LightPropagator<P> {
             size: cache_size,
         };
 
-        while let Some(entry) = self.queue.pop_front() {
-            let pos = entry.pos;
-            let current_light = entry.level;
-            if current_light <= 1 {
-                continue;
-            }
-
-            let px = pos.0.x;
-            let py = pos.0.y;
-            let pz = pos.0.z;
+        while let Some((entry, current_light)) = self.pop_highest() {
+            let px = entry.x;
+            let py = i32::from(entry.y);
+            let pz = entry.z;
             let rel_x = (px >> 4) - cache_x;
             let rel_z = (pz >> 4) - cache_z;
             if py < min_y
@@ -385,15 +413,20 @@ impl<P: LightProvider> LightPropagator<P> {
             };
 
             for dir in BlockDirection::all() {
-                if let Some(skip_dir) = entry.skip_direction
-                    && dir == skip_dir
-                {
+                if entry.skip_direction == Some(dir) {
                     continue;
                 }
 
                 let Some(neighbor) = source.step(dir, bounds) else {
                     continue;
                 };
+
+                if let Some(center_idx) = skip_unlit_except
+                    && neighbor.chunk_idx != center_idx
+                    && cache.chunks[neighbor.chunk_idx].is_unlit_proto()
+                {
+                    continue;
+                }
 
                 let cell = LightCell {
                     y: neighbor.y,
@@ -413,11 +446,11 @@ impl<P: LightProvider> LightPropagator<P> {
                     cell,
                 ) && new_level > 1
                 {
-                    self.queue.push_back(PropagationEntry {
-                        pos: BlockPos(Vector3::new(neighbor.x, neighbor.y, neighbor.z)),
-                        level: new_level,
-                        skip_direction: Some(dir.opposite()),
-                    });
+                    self.push(
+                        BlockPos(Vector3::new(neighbor.x, neighbor.y, neighbor.z)),
+                        new_level,
+                        Some(dir.opposite()),
+                    );
                 }
             }
         }

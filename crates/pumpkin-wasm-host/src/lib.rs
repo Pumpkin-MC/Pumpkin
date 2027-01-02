@@ -37,7 +37,6 @@ pub use crate::bindings::pumpkin;
 use wasmtime::component::{Accessor, HasSelf, InstancePre, Linker, Resource};
 use wasmtime::{Engine, Store};
 
-pub mod args;
 mod bindings;
 pub mod commands;
 pub mod common;
@@ -212,6 +211,12 @@ impl PluginLoader for NativeWitPluginLoader {
         !cfg!(target_os = "windows")
     }
 
+    // Command nodes retain a weak reference to the guest. An active call
+    // owns its runtime until it returns, even after the plugin is removed.
+    fn commands_require_library(&self) -> bool {
+        false
+    }
+
     fn is_signed(&self, _path: &Path) -> bool {
         // Native dynamic libraries have no Pumpkin signature format yet, so reject them when
         // `allow_unsigned = false` is configured.
@@ -277,6 +282,12 @@ impl PluginLoader for WasmPluginLoader {
 
     fn can_unload(&self) -> bool {
         true
+    }
+
+    // Command nodes retain a weak reference to the guest. An active call
+    // owns its runtime until it returns, even after the plugin is removed.
+    fn commands_require_library(&self) -> bool {
+        false
     }
 
     fn is_signed(&self, path: &Path) -> bool {
@@ -661,6 +672,8 @@ pub(crate) async fn in_active_context<R>(
     if accessor.with(|mut host| host.get().plugin.is_none()) {
         return Ok(future.await);
     }
+    // Keep a single copy of the host future across the nested plugin and region scopes.
+    let future = std::pin::pin!(future);
     active_plugin(accessor)?
         .store
         .in_active_context(async {

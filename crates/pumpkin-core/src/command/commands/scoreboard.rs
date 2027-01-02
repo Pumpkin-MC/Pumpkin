@@ -235,7 +235,7 @@ const DISPLAY_SLOT_ALREADY_SET: CommandErrorType<0> = CommandErrorType::new(
     translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYSET,
 );
 
-struct ScoreboardSlotArgument;
+pub struct ScoreboardSlotArgument;
 
 impl ArgumentType<CommandSource> for ScoreboardSlotArgument {
     type Item = (&'static str, ScoreboardDisplaySlot);

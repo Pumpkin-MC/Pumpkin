@@ -2,7 +2,7 @@ use crate::{
     HostContext, HostResult,
     common::GameMode,
     permission::{Permission, PermissionLevel},
-    player::parse_ban_expiry,
+    player::{CommandFailure, parse_ban_expiry},
     uuid::Uuid,
     world_chunks::GeneratorPhases,
 };
@@ -180,6 +180,25 @@ pub enum CommandSender {
     Player(Player),
 }
 
+impl From<CommandSender> for CoreCommandSender {
+    fn from(sender: CommandSender) -> Self {
+        match sender {
+            CommandSender::Console => Self::Console,
+            CommandSender::Player(player) => Self::Player(player),
+        }
+    }
+}
+
+/// A visible command and its usage for a specific sender.
+#[api(since = "0.3.0")]
+pub struct CommandInfo {
+    pub name: String,
+    pub description: String,
+    pub usage: String,
+    pub owner: Option<String>,
+    pub aliases: Vec<String>,
+}
+
 /// Interface for querying and managing server operators.
 #[repr(transparent)]
 #[derive(RefCast)]
@@ -240,12 +259,15 @@ impl OpManager {
                 .ops
                 .push(Op::new(uuid, name, internal_level, bypasses_player_limit));
         }
+        let player = self.0.get_player_by_uuid(uuid);
+        if let Some(player) = &player {
+            player.permission_lvl.store(internal_level);
+        }
         config.save();
         drop(config);
 
-        if let Some(player) = self.0.get_player_by_uuid(uuid) {
-            let command_dispatcher = self.0.command_dispatcher.load();
-            player.set_permission_lvl(&self.0, internal_level, &command_dispatcher);
+        if let Some(player) = player {
+            player.sync_permissions(&self.0, &self.0.command_dispatcher.load());
         }
     }
 
@@ -254,22 +276,22 @@ impl OpManager {
     #[must_use]
     pub fn deop_player(&self, id: Uuid) -> bool {
         let uuid = uuid::Uuid::from(id);
-        let removed = {
-            let mut config = write_ignore_poison(&self.0.data.operator_config);
-            let pos = config.ops.iter().position(|o| o.uuid == uuid);
-            pos.is_some_and(|op_index| {
-                config.ops.remove(op_index);
-                config.save();
-                true
-            })
+        let mut config = write_ignore_poison(&self.0.data.operator_config);
+        let Some(index) = config.ops.iter().position(|o| o.uuid == uuid) else {
+            return false;
         };
-
-        if removed && let Some(player) = self.0.get_player_by_uuid(uuid) {
-            let command_dispatcher = self.0.command_dispatcher.load();
-            player.set_permission_lvl(&self.0, PermissionLvl::Zero, &command_dispatcher);
+        config.ops.remove(index);
+        let player = self.0.get_player_by_uuid(uuid);
+        if let Some(player) = &player {
+            player.permission_lvl.store(PermissionLvl::Zero);
         }
+        config.save();
+        drop(config);
 
-        removed
+        if let Some(player) = player {
+            player.sync_permissions(&self.0, &self.0.command_dispatcher.load());
+        }
+        true
     }
 
     /// Returns a list of all operator entries on the server.
@@ -720,12 +742,58 @@ impl Server {
 
     #[api(blocking)]
     pub fn execute_command(&self, command: &str, sender: CommandSender) {
-        let native_sender = match sender {
-            CommandSender::Console => CoreCommandSender::Console,
-            CommandSender::Player(player) => CoreCommandSender::Player(player),
-        };
+        let _ = self.try_execute_command(command, sender);
+    }
+
+    /// Executes with normal sender feedback. A successful result may be zero.
+    /// Forked commands return the number of successful branches. Zero can mean
+    /// no targets or all branches failed. The result does not identify failed targets.
+    #[api(since = "0.3.0", blocking)]
+    pub fn try_execute_command(
+        &self,
+        command: &str,
+        sender: CommandSender,
+    ) -> Result<i32, CommandFailure> {
+        let source = CoreCommandSender::from(sender).into_source(&self.0);
+        self.0
+            .command_dispatcher
+            .load()
+            .try_handle_command(&source, command)
+            .map_err(Into::into)
+    }
+
+    /// Checks syntax and requirements without running the command or sending feedback.
+    /// Execution-time errors such as missing targets are not checked.
+    #[api(since = "0.3.0", blocking)]
+    pub fn validate_command(
+        &self,
+        command: &str,
+        sender: CommandSender,
+    ) -> Result<(), CommandFailure> {
+        let source = CoreCommandSender::from(sender).into_source(&self.0);
+        self.0
+            .command_dispatcher
+            .load()
+            .validate_command(&source, command)
+            .map_err(Into::into)
+    }
+
+    /// Lists only commands and aliases available to this sender.
+    #[api(since = "0.3.0", blocking)]
+    #[must_use]
+    pub fn commands(&self, sender: CommandSender) -> Vec<CommandInfo> {
+        let source = CoreCommandSender::from(sender).into_source(&self.0);
         let dispatcher = self.0.command_dispatcher.load();
-        dispatcher.handle_command(&native_sender.into_source(&self.0), command);
+        dispatcher
+            .get_permitted_command_summaries(&source)
+            .map(|(meta, usage, aliases)| CommandInfo {
+                name: meta.literal.to_string(),
+                description: meta.description.to_string(),
+                owner: meta.source.clone(),
+                usage,
+                aliases,
+            })
+            .collect()
     }
 
     /// Creates or loads a world by its name and dimension.

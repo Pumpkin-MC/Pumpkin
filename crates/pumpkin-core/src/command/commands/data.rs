@@ -206,6 +206,11 @@ pub fn snbt_colorful_display(tag: &NbtTag, _depth: usize) -> TextComponent {
 // ---------------- DATA ACCESSOR ABSTRACTION ----------------
 
 pub trait DataAccessor: Send + Sync {
+    /// Keep checked transfers out of a block inventory's read-modify-write cycle.
+    fn begin_edit(&self) -> Vec<std::sync::RwLockReadGuard<'_, ()>> {
+        Vec::new()
+    }
+
     fn set_data(&self, data: &NbtCompound) -> Result<(), CommandSyntaxError>;
     /// `data` is the full snapshot without the `removed` top-level keys.
     fn remove_data(
@@ -291,22 +296,37 @@ impl DataAccessor for EntityDataAccessor {
 }
 
 pub struct BlockDataAccessor {
+    entity: Arc<dyn crate::block::entities::BlockEntity>,
+    inventory: Option<Arc<dyn pumpkin_inventory::Inventory>>,
     pos: BlockPos,
     world: Arc<World>,
 }
 
 impl BlockDataAccessor {
     pub fn new(pos: BlockPos, world: Arc<World>) -> Result<Self, CommandSyntaxError> {
-        if world.get_block_entity(&pos).is_none() {
-            return Err(ERROR_BLOCK_INVALID.create_without_context());
-        }
-        Ok(Self { pos, world })
+        let entity = world
+            .get_block_entity(&pos)
+            .ok_or_else(|| ERROR_BLOCK_INVALID.create_without_context())?;
+        Ok(Self {
+            pos,
+            world,
+            inventory: entity.clone().get_inventory(),
+            entity,
+        })
     }
 }
 
 impl DataAccessor for BlockDataAccessor {
+    fn begin_edit(&self) -> Vec<std::sync::RwLockReadGuard<'_, ()>> {
+        pumpkin_inventory::transaction::begin_interaction(self.inventory.as_slice())
+    }
+
     fn set_data(&self, tag: &NbtCompound) -> Result<(), CommandSyntaxError> {
-        if self.world.load_block_entity_nbt(self.pos, tag).is_some() {
+        if self
+            .world
+            .reload_block_entity_nbt(&self.entity, tag)
+            .is_some()
+        {
             self.world.flush_block_updates();
             Ok(())
         } else {
@@ -315,13 +335,9 @@ impl DataAccessor for BlockDataAccessor {
     }
 
     fn get_data(&self) -> Result<NbtCompound, CommandSyntaxError> {
-        if let Some(block_entity) = self.world.get_block_entity(&self.pos) {
-            let mut nbt = NbtCompound::new();
-            block_entity.write_internal(&mut nbt);
-            Ok(nbt)
-        } else {
-            Err(ERROR_BLOCK_INVALID.create_without_context())
-        }
+        let mut nbt = NbtCompound::new();
+        self.entity.write_internal(&mut nbt);
+        Ok(nbt)
     }
 
     fn get_modified_success(&self) -> TextComponent {
@@ -593,6 +609,7 @@ fn execute_merge(context: &CommandContext, target_kind: TargetKind) -> CommandEx
     if is_too_deep(&NbtTag::Compound(nbt.clone()), 0) {
         return Err(ERROR_DATA_TOO_DEEP.create_without_context());
     }
+    let guards = accessor.begin_edit();
     let old = accessor.get_data()?;
     let mut updated = old.clone();
     for (k, v) in nbt.child_tags {
@@ -602,6 +619,7 @@ fn execute_merge(context: &CommandContext, target_kind: TargetKind) -> CommandEx
         return Err(ERROR_MERGE_UNCHANGED.create_without_context());
     }
     accessor.set_data(&updated)?;
+    drop(guards);
     context
         .source
         .send_feedback(accessor.get_modified_success(), true);
@@ -611,6 +629,7 @@ fn execute_merge(context: &CommandContext, target_kind: TargetKind) -> CommandEx
 fn execute_remove(context: &CommandContext, target_kind: TargetKind) -> CommandExecutorResult {
     let accessor = target_kind.access(context, "target")?;
     let path = context.get_argument::<NbtPath>("path")?;
+    let guards = accessor.begin_edit();
     let old = accessor.get_data()?;
     let mut root = NbtTag::Compound(old.clone());
     let count = path.remove(&mut root);
@@ -626,6 +645,7 @@ fn execute_remove(context: &CommandContext, target_kind: TargetKind) -> CommandE
         .filter(|key| !data.has(key))
         .collect();
     accessor.remove_data(&data, &removed)?;
+    drop(guards);
     context
         .source
         .send_feedback(accessor.get_modified_success(), true);
@@ -719,6 +739,7 @@ fn execute_modify(
 ) -> CommandExecutorResult {
     let target_accessor = target_kind.access(context, "target")?;
     let target_path = context.get_argument::<NbtPath>("targetPath")?;
+    let guards = target_accessor.begin_edit();
     let mut target_data = target_accessor.get_data()?;
     let mut root = NbtTag::Compound(target_data.clone());
     let source_tags = resolve_source_tags(context, source_kind, source_mode)?;
@@ -759,6 +780,7 @@ fn execute_modify(
         target_data = new_compound;
     }
     target_accessor.set_data(&target_data)?;
+    drop(guards);
     context
         .source
         .send_feedback(target_accessor.get_modified_success(), true);

@@ -47,6 +47,12 @@ interface context {
         /// * `command`: The command definition.
         /// * `permission`: The required permission node to execute this command.
         register-command: async func(command: command, permission: string);
+        /// Returns a conflict instead of replacing an existing command or alias.
+        @since(version = 0.3.0)
+        try-register-command: async func(command: command, permission: string) -> result<_, string>;
+        /// Removes a command belonging to this plugin. Its aliases are removed too.
+        @since(version = 0.3.0)
+        unregister-command: async func(name: string) -> bool;
         /// Resends the command tree to all currently connected players.
         reload-commands-for-everyone: async func();
         /// Registers a permission node with the server.

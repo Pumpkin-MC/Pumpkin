@@ -6,6 +6,14 @@ use pumpkin_macros::Event;
 
 use super::PlayerEvent;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InventoryCloseReason {
+    Player,
+    Server,
+    Replacement,
+    Disconnect,
+}
+
 /// Event that is triggered when a player closes an inventory.
 #[derive(Event, Clone)]
 pub struct InventoryCloseEvent {
@@ -14,6 +22,12 @@ pub struct InventoryCloseEvent {
 
     /// The window type of the inventory that was closed.
     pub window_type: Option<WindowType>,
+    #[event(read_only_extension = "inventory-close-details")]
+    pub view_id: u64,
+    #[event(read_only_extension = "inventory-close-details")]
+    pub gui_id: Option<u64>,
+    #[event(read_only_extension = "inventory-close-details")]
+    pub reason: InventoryCloseReason,
 }
 
 impl InventoryCloseEvent {
@@ -27,10 +41,19 @@ impl InventoryCloseEvent {
     /// # Returns
     ///
     /// A new `InventoryCloseEvent` instance with the specified data.
-    pub fn new(player: &Arc<Player>, window_type: Option<WindowType>) -> Self {
+    pub fn new(
+        player: &Arc<Player>,
+        window_type: Option<WindowType>,
+        view_id: u64,
+        gui_id: Option<u64>,
+        reason: InventoryCloseReason,
+    ) -> Self {
         Self {
             player: Arc::clone(player),
             window_type,
+            view_id,
+            gui_id,
+            reason,
         }
     }
 }

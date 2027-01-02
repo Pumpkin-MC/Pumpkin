@@ -49,7 +49,8 @@ macro_rules! sdk_exports {
         is_item_in_tag, get_items_in_tag, get_item_tags };
     };
     (types inventory) => {
-        pub use $crate::host::inventory:: { Inventory, PlayerInventory };
+        pub use $crate::host::inventory:: { SlotChange, InventoryTransfer,
+        TransactionError, Inventory, PlayerInventory };
     };
     (inventory) => {
         sdk_exports!(types inventory);
@@ -200,7 +201,8 @@ macro_rules! sdk_exports {
         sdk_exports!(types screens);
     };
     (types gui) => {
-        pub use $crate::host::gui:: { Gui };
+        pub use $crate::host::gui:: { SlotAccess, SlotPolicy, DisplayItem, DisplayPatch,
+        SlotDisplayPatch, ViewError, ViewSlot, Gui, InventoryView };
     };
     (gui) => {
         sdk_exports!(types gui);
@@ -362,7 +364,7 @@ macro_rules! sdk_exports {
         pub use $crate::host::player:: { PlayerWeather, ProjectileType, ClientGameEvent,
         KnownServerLink, ServerLinkLabel, ServerLink, PlayerAbilities, PlayerSkin,
         SkinParts, BedrockAbility, BedrockStatusFlag, JavaMinecraftVersion,
-        BedrockMinecraftVersion, ChatError, ChatMode, JavaPlayerSettings,
+        BedrockMinecraftVersion, CommandFailure, ChatError, ChatMode, JavaPlayerSettings,
         BedrockDeviceOs, BedrockInputMode, BedrockUiProfile, BedrockGraphicsMode,
         BedrockPlayerSettings, BedrockDisconnectReason, SocketTeardownPolicy,
         JavaKickOptions, BedrockKickOptions, BanPlayerOptions, BanIpOptions,
@@ -383,16 +385,18 @@ macro_rules! sdk_exports {
         pub use $crate::host::event:: { ServerboundPacket, ClientboundPacket,
         EventPriority, PlayerFishState, EntityInteractionAction, InteractAction,
         ServerListPingAddress, ServerLoadType, RawPacket, JavaConnectionState,
-        TargetReason, TeleportCause, EnchantmentOffer, EnchantmentValue, LoginQuery,
-        LoginQueryAnswer, LoginIdentity, LoginDecision, PlayerJoinEvent,
-        PlayerLeaveEvent, PlayerTransferEvent, PlayerLoginEvent, PlayerChatEvent,
-        PlayerCommandSendEvent, PlayerPermissionCheckEvent, PlayerMoveEvent,
-        PlayerTeleportEvent, TeleportDetails, PlayerChangeWorldEvent, PlayerRespawnEvent,
-        PlayerExpChangeEvent, PlayerItemHeldEvent, PlayerChangedMainHandEvent,
-        PlayerGamemodeChangeEvent, PlayerCustomPayloadEvent, PlayerFishEvent,
-        PlayerEggThrowEvent, PlayerInteractUnknownEntityEvent, PlayerInteractEntityEvent,
-        PlayerInteractEvent, PlayerToggleSneakEvent, PlayerToggleFlightEvent,
-        PlayerToggleSprintEvent, InventoryClickEvent, InventoryCloseEvent,
+        TargetReason, InventoryAction, InventoryTarget, InventoryCloseReason,
+        InventoryDragType, InventoryChangeCause, TeleportCause, EnchantmentOffer,
+        EnchantmentValue, LoginQuery, LoginQueryAnswer, LoginIdentity, LoginDecision,
+        PlayerJoinEvent, PlayerLeaveEvent, PlayerTransferEvent, PlayerLoginEvent,
+        PlayerChatEvent, PlayerCommandSendEvent, PlayerPermissionCheckEvent,
+        PlayerMoveEvent, PlayerTeleportEvent, TeleportDetails, PlayerChangeWorldEvent,
+        PlayerRespawnEvent, PlayerExpChangeEvent, PlayerItemHeldEvent,
+        PlayerChangedMainHandEvent, PlayerGamemodeChangeEvent, PlayerCustomPayloadEvent,
+        PlayerFishEvent, PlayerEggThrowEvent, PlayerInteractUnknownEntityEvent,
+        PlayerInteractEntityEvent, PlayerInteractEvent, PlayerToggleSneakEvent,
+        PlayerToggleFlightEvent, PlayerToggleSprintEvent, InventoryClickEvent,
+        InventoryClickDetails, InventoryCloseEvent, InventoryCloseDetails,
         BlockRedstoneEvent, BlockBreakEvent, BlockBurnEvent, BlockDestroyEvent,
         BlockCanBuildEvent, BlockGrowEvent, BlockPlaceEvent, BedrockFormResponseEvent,
         DialogClickActionEvent, DialogShowEvent, DialogClearEvent, ServerCommandEvent,
@@ -418,11 +422,12 @@ macro_rules! sdk_exports {
         AsyncStructureGenerateEvent, AsyncStructureSpawnEvent, ChunkPopulateEvent,
         ChunkUnloadEvent, EntitiesLoadEvent, EntitiesUnloadEvent, GenericGameEvent,
         LootGenerateEvent, PortalCreateEvent, StructureGrowEvent, TimeSkipEvent,
-        WorldInitEvent, WorldSaveEvent, InventoryOpenEvent, InventoryDragEvent,
-        CraftItemEvent, FurnaceSmeltEvent, BrewEvent, BrewingStandFuelEvent,
-        FurnaceBurnEvent, FurnaceExtractEvent, FurnaceStartSmeltEvent,
-        HopperInventorySearchEvent, InventoryCreativeEvent, InventoryInteractEvent,
-        InventoryMoveItemEvent, InventoryPickupItemEvent, PrepareAnvilEvent,
+        WorldInitEvent, WorldSaveEvent, InventoryOpenEvent, InventoryOpenDetails,
+        InventoryDragEvent, InventoryDragDetails, CraftItemEvent, FurnaceSmeltEvent,
+        BrewEvent, BrewingStandFuelEvent, FurnaceBurnEvent, FurnaceExtractEvent,
+        FurnaceStartSmeltEvent, HopperInventorySearchEvent, InventoryCreativeEvent,
+        InventoryInteractEvent, InventoryInteractDetails, InventoryMoveItemEvent,
+        InventoryMoveItemDetails, InventoryPickupItemEvent, PrepareAnvilEvent,
         PrepareGrindstoneEvent, PrepareInventoryResultEvent, PrepareItemCraftEvent,
         PrepareSmithingEvent, SmithItemEvent, TradeSelectEvent,
         VehicleBlockCollisionEvent, VehicleCollisionEvent, VehicleCreateEvent,
@@ -473,7 +478,9 @@ macro_rules! sdk_exports {
         PlayerResourcePackStatusEvent, PlayerSpawnLocationEvent,
         PlayerUnregisterChannelEvent, RaidFinishEvent, RaidSpawnWaveEvent, RaidStopEvent,
         RaidTriggerEvent, LightningStrikeEvent, PlayerChatRenderEvent,
-        PlayerChatViewerEvent, PlayerAuthenticationFailedEvent, EventType, Event };
+        PlayerChatViewerEvent, PlayerAuthenticationFailedEvent,
+        InventoryContentsChangeEvent, InventoryButtonClickEvent,
+        PlayerInventorySlotChangeEvent, EventType, Event };
     };
     (event) => {
         sdk_exports!(types event);
@@ -495,7 +502,8 @@ macro_rules! sdk_exports {
     (types server) => {
         pub use $crate::host::server:: { CustomBiomeConfig, OpEntry, BannedPlayerEntry,
         BannedIpEntry, WhitelistEntry, Difficulty, Dimension, SysInfo, ServerTickInfo,
-        SoundEntry, CommandSender, BanManager, OpManager, Server, WhitelistManager };
+        SoundEntry, CommandSender, CommandInfo, BanManager, OpManager, Server,
+        WhitelistManager };
     };
     (server) => {
         sdk_exports!(types server);
@@ -504,11 +512,12 @@ macro_rules! sdk_exports {
         pub use $crate::host::command:: { CommandError, SuggestionRequest,
         CommandSuggestion, CommandSuggestions, EntityArgument, CommandSenderType,
         PermissionLevel, StringType, ArgumentType, SuggestionType, BossbarColor,
-        BossbarStyle, SoundCategory, EntityAnchor, Number, NotInBounds, Arg, Command,
-        CommandNode, CommandSender, ConsumedArgs };
+        BossbarStyle, SoundCategory, EntityAnchor, Number, NotInBounds, Arg,
+        CommandContext, Command, CommandNode, CommandSender, ConsumedArgs };
     };
     (command) => {
-        sdk_exports!(types command);
+        sdk_exports!(types command); pub use $crate::host::command:: {
+        take_released_handlers };
     };
     (types context) => {
         pub use $crate::host::context:: { MarketplaceMetadata, Context };

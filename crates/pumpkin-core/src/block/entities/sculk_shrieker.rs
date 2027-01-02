@@ -1,5 +1,6 @@
 use super::BlockEntity;
 use crate::block::blocks::sculk::sculk_shrieker::SculkShriekerBlock;
+use crate::block::entities::BlockEntityChanges;
 use crate::world::{
     World,
     game_event::{GameEventContext, GameEventListener},
@@ -13,10 +14,7 @@ use pumpkin_data::{
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex};
 
 const LISTENER_RADIUS: i32 = 8;
 
@@ -24,7 +22,7 @@ pub struct SculkShriekerBlockEntity {
     pub position: BlockPos,
     pub warning_level: Mutex<i32>,
     vibration: Mutex<VibrationData>,
-    dirty: AtomicBool,
+    changes: BlockEntityChanges,
 }
 
 impl BlockEntity for SculkShriekerBlockEntity {
@@ -44,7 +42,7 @@ impl BlockEntity for SculkShriekerBlockEntity {
         Self {
             position,
             warning_level: Mutex::new(warning_level),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
             vibration: Mutex::new(
                 nbt.get_compound("listener")
                     .map(VibrationData::read_nbt)
@@ -87,11 +85,8 @@ impl BlockEntity for SculkShriekerBlockEntity {
         Some(self)
     }
 
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
     fn is_ticking(&self) -> bool {
         true
@@ -102,7 +97,7 @@ impl BlockEntity for SculkShriekerBlockEntity {
             world,
             self.position,
             &self.vibration,
-            &self.dirty,
+            &self.changes,
             |event| {
                 let source = event.source_entity(world);
                 let owner = source
@@ -142,7 +137,7 @@ impl SculkShriekerBlockEntity {
         Self {
             position,
             warning_level: Mutex::new(0),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
             vibration: Mutex::new(VibrationData {
                 current: None,
                 candidate: None,
@@ -211,7 +206,7 @@ impl GameEventListener for SculkShriekerBlockEntity {
             return false;
         }
         data.offer(info, time);
-        self.dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_unsaved();
         true
     }
 }
@@ -350,7 +345,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .world_age = time + elapsed;
-            f.world.tick(&f.server);
+            f.world.tick(&f.server).await?;
             observed.push(f.shrieking());
         }
         f.world.level.shutdown().await;
@@ -398,7 +393,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .world_age = time * 2 + 1;
-            f.world.tick(&server);
+            f.world.tick(&server).await?;
             let shrieks = positions
                 .iter()
                 .filter(|pos| {
@@ -903,7 +898,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shrieker_placement_waterlogs_in_flowing_water()
+    async fn shrieker_placement_only_waterlogs_in_source_water()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::block::{BlockIsReplacing, BlockPlaceContext, OnPlaceArgs};
         use pumpkin_data::BlockDirection;
@@ -925,9 +920,10 @@ mod tests {
                 replacing: BlockIsReplacing::Water(level),
                 place_context: &place_context,
             });
-            assert!(
+            assert_eq!(
                 SculkShriekerLikeProperties::from_state_id(state).waterlogged,
-                "Water level {level} must waterlog a placed shrieker"
+                level == 0,
+                "Unexpected waterlogging at water level {level}"
             );
         }
         f.world.level.shutdown().await;

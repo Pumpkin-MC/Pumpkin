@@ -60,6 +60,10 @@ pub trait GameEventListener {
 
     fn listener_radius(&self) -> i32;
 
+    fn delivery_by_distance(&self) -> bool {
+        false
+    }
+
     fn handle_game_event(
         &self,
         world: &World,
@@ -109,6 +113,32 @@ pub fn notified_area(position: Vector3<f64>, radius: i32) -> BoundingBox {
 }
 
 impl World {
+    pub(crate) fn game_event(
+        &self,
+        source: Option<&dyn EntityBase>,
+        event: GameEvent,
+        position: Vector3<f64>,
+    ) {
+        self.emit_game_event_with_context(
+            event.name(),
+            position,
+            &GameEventContext::new(source, None),
+        );
+    }
+
+    pub(crate) fn block_change_event(
+        &self,
+        source: Option<&dyn EntityBase>,
+        pos: &BlockPos,
+        state: &BlockState,
+    ) {
+        self.emit_game_event_with_context(
+            GameEvent::BlockChange.name(),
+            pos.to_centered_f64(),
+            &GameEventContext::new(source, Some(state)),
+        );
+    }
+
     // Saved entries remain in the chunk after promotion. Cache only the latest snapshots
     // in a small neighbourhood per thread. A collision simply repeats the lazy lookup.
     fn prepare_event_listeners(&self, pos: Vector2<i32>) -> bool {
@@ -146,6 +176,7 @@ impl World {
         let center = BlockPos::floored_v(position);
         let (section_min, section_max) = notified_sections(center, radius);
         let area = notified_area(position, radius);
+        let mut by_distance = Vec::new();
         for x in section_min.x..=section_max.x {
             for z in section_min.z..=section_max.z {
                 let chunk = Vector2::new(x, z);
@@ -172,12 +203,19 @@ impl World {
                         && section.y <= section_max.y
                         && block.squared_distance(&center) <= listener.listener_radius().pow(2)
                     {
-                        listener.handle_game_event(self, event, context, position);
+                        if listener.delivery_by_distance() {
+                            let distance = listener
+                                .listener_position()
+                                .squared_distance_to_vec(&position);
+                            by_distance.push((distance, entity));
+                        } else {
+                            listener.handle_game_event(self, event, context, position);
+                        }
                     }
                 }
             }
         }
-        for entity in self.entity_index.listeners(self.entities.load_full(), area) {
+        for entity in self.entity_index.listeners(&self.entities, area) {
             let Some(mob) = entity.get_mob() else {
                 continue;
             };
@@ -204,6 +242,37 @@ impl World {
                 entity_islands::check_reached(entity.get_entity().entity_id);
                 listener.handle_game_event(self, event, context, position);
             });
+        }
+        by_distance.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, entity) in by_distance {
+            if let Some(listener) = entity.game_event_listener() {
+                listener.handle_game_event(self, event, context, position);
+            }
+        }
+    }
+
+    pub fn emit_game_event(&self, event_key: impl Into<String>, position: Vector3<f64>) {
+        self.emit_game_event_with_context(event_key, position, &GameEventContext::new(None, None));
+    }
+
+    pub fn emit_game_event_with_context(
+        &self,
+        event_key: impl Into<String>,
+        position: Vector3<f64>,
+        context: &GameEventContext<'_>,
+    ) {
+        let mut event = crate::plugin::api::events::world::generic_game::GenericGameEvent::new(
+            event_key.into(),
+            position,
+        );
+        if let Some(server) = self.server.upgrade() {
+            event = server.plugin_manager.fire_blocking(&server, event);
+        }
+        if event.cancelled {
+            return;
+        }
+        if let Some(kind) = pumpkin_data::game_event::GameEvent::from_name(&event.event_key) {
+            self.post_game_event(kind, event.position, context);
         }
     }
 }

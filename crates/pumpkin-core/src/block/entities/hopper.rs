@@ -1,6 +1,7 @@
 use crate::block::blocks::chests::chest_container;
 use crate::block::blocks::composter::ComposterBlock;
 use crate::block::entities::BlockEntity;
+use crate::block::entities::BlockEntityChanges;
 use crate::entity::EntityBase;
 use crate::entity::item::ItemEntity;
 use crate::plugin::api::events::inventory::hopper_inventory_search::HopperInventorySearchEvent;
@@ -14,6 +15,7 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockStateId};
+use pumpkin_inventory::transaction::TransactionGate;
 use pumpkin_inventory::{Clearable, Inventory};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -25,7 +27,7 @@ use std::any::Any;
 use std::array::from_fn;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64};
+use std::sync::atomic::{AtomicI32, AtomicI64};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// Vanilla `Hopper.SUCK_AABB`: from the hopper's bowl up to the top of the block above.
@@ -35,8 +37,8 @@ const TRANSFER_COOLDOWN_TAG: &str = "TransferCooldown";
 pub struct HopperBlockEntity {
     pub position: BlockPos,
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
-    pub dirty: AtomicBool,
-    pub comparator_dirty: AtomicBool,
+    pub changes: BlockEntityChanges,
+    pub gate: TransactionGate,
     pub cooldown_time: AtomicI32,
     pub ticked_game_time: AtomicI64,
     pub metadata: super::ContainerMetadata,
@@ -81,8 +83,8 @@ impl BlockEntity for HopperBlockEntity {
         let mut hopper = Self {
             position,
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
+            gate: TransactionGate::default(),
             cooldown_time: AtomicI32::from(
                 nbt.get_numeric_int(TRANSFER_COOLDOWN_TAG)
                     .unwrap_or(Self::NO_COOLDOWN_TIME),
@@ -144,20 +146,8 @@ impl BlockEntity for HopperBlockEntity {
         Some(self)
     }
 
-    fn is_comparator_dirty(&self) -> bool {
-        self.comparator_dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_comparator_dirty(&self) {
-        self.comparator_dirty.store(false, Ordering::Relaxed);
-    }
-
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn bedrock_block_actor_data(
@@ -230,8 +220,8 @@ impl HopperBlockEntity {
         Self {
             position,
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
-            dirty: AtomicBool::new(false),
-            comparator_dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
+            gate: TransactionGate::default(),
             cooldown_time: AtomicI32::new(Self::NO_COOLDOWN_TIME),
             ticked_game_time: AtomicI64::new(0),
             metadata: super::ContainerMetadata::default(),
@@ -458,13 +448,15 @@ impl HopperBlockEntity {
                 {
                     continue;
                 }
+                let take_count = Self::take_count(container.as_ref(), &item);
                 if world.cancelled_by_plugin(|| {
                     InventoryMoveItemEvent::new(
                         world.clone(),
                         *pos_up,
                         self.position,
                         item.item.registry_key.to_string(),
-                        u32::from(Self::take_count(container.as_ref(), &item)),
+                        u32::from(take_count),
+                        Some(item.copy_with_count(take_count)),
                     )
                 }) {
                     continue;
@@ -617,6 +609,7 @@ impl HopperBlockEntity {
                     target_pos,
                     item.item.registry_key.to_string(),
                     1,
+                    Some(item.copy_with_count(1)),
                 )
             }) {
                 continue;
@@ -805,8 +798,11 @@ impl Inventory for HopperBlockEntity {
     }
 
     fn mark_dirty(&self) {
-        self.dirty.store(true, Ordering::Relaxed);
-        self.comparator_dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_changed();
+    }
+
+    fn transaction_gates<'a>(&'a self, gates: &mut Vec<&'a TransactionGate>) {
+        gates.push(&self.gate);
     }
 
     fn as_any(&self) -> &dyn Any {

@@ -79,18 +79,22 @@ impl<S: CommandSource> RedirectModifier<S> {
 /// Represents the result of a node requirement.
 pub type RequirementResult = bool;
 
-/// A predicate that returns if the provided source satisfies it.
+type RequirementPredicate<S> = dyn Fn(&S, &str) -> RequirementResult + Send + Sync;
+
 #[derive(Clone)]
-pub struct Requirement<S: CommandSource = DummySource>(
-    pub Arc<dyn Fn(&S) -> RequirementResult + Send + Sync>,
-);
+pub struct Requirement<S: CommandSource = DummySource>(Arc<RequirementPredicate<S>>);
 
 impl<S: CommandSource> Requirement<S> {
     /// Evaluates the given condition, returning whether the
     /// given [`CommandSource`] satisfies this requirement.
     #[must_use]
     pub fn evaluate(&self, command_source: &S) -> RequirementResult {
-        self.0(command_source)
+        self.0(command_source, "")
+    }
+
+    /// Tree publication and command listings have no input and pass an empty string.
+    pub fn with_input(predicate: impl Fn(&S, &str) -> bool + Send + Sync + 'static) -> Self {
+        Self(Arc::new(predicate))
     }
 }
 
@@ -99,24 +103,20 @@ where
     F: Fn(&S) -> RequirementResult + Send + Sync + 'static,
 {
     fn from(value: F) -> Self {
-        Self(Arc::new(value))
+        Self::with_input(move |source, _| value(source))
     }
 }
 
 // Permissions
 impl<S: CommandSource> From<String> for Requirement<S> {
     fn from(value: String) -> Self {
-        Self(Arc::new({
-            let permission = Arc::new(value);
-
-            move |source: &S| source.has_permission(&permission)
-        }))
+        Self::from(move |source: &S| source.has_permission(&value))
     }
 }
 
 impl<S: CommandSource> From<&'static str> for Requirement<S> {
     fn from(value: &'static str) -> Self {
-        Self(Arc::new(move |source: &S| source.has_permission(value)))
+        Self::from(move |source: &S| source.has_permission(value))
     }
 }
 
@@ -136,13 +136,11 @@ impl<S: CommandSource> Requirements<S> {
     /// given [`CommandSource`] satisfies all contained requirements.
     #[must_use]
     pub fn evaluate(&self, command_source: &S) -> RequirementResult {
-        for predicate in &self.0 {
-            if !predicate.evaluate(command_source) {
-                return false;
-            }
-        }
+        self.evaluate_with_input(command_source, "")
+    }
 
-        true
+    fn evaluate_with_input(&self, source: &S, input: &str) -> bool {
+        self.0.iter().all(|predicate| predicate.0(source, input))
     }
 }
 
@@ -164,15 +162,17 @@ pub struct OwnedNodeData<S: CommandSource = DummySource> {
 
 /// Represents the extra metadata of a node storing a literal.
 #[derive(Clone)]
-pub struct LiteralNodeMetadata {
+pub struct LiteralNodeMetadata<S: CommandSource = DummySource> {
+    pub suggestion_provider: Option<Arc<dyn SuggestionProvider<S>>>,
     pub literal: Cow<'static, str>,
     pub literal_lowercase: String,
 }
 
-impl LiteralNodeMetadata {
+impl<S: CommandSource> LiteralNodeMetadata<S> {
     pub fn new(literal: impl Into<Cow<'static, str>>) -> Self {
         let literal = literal.into();
         Self {
+            suggestion_provider: None,
             literal: literal.clone(),
             literal_lowercase: literal.to_lowercase(),
         }
@@ -232,7 +232,7 @@ pub enum NodeMetadata<S: CommandSource = DummySource> {
     Root,
 
     /// Metadata of a literal node that doesn't start a command.
-    Literal(LiteralNodeMetadata),
+    Literal(LiteralNodeMetadata<S>),
 
     /// Metadata of a literal node that starts a command.
     Command(CommandNodeMetadata),

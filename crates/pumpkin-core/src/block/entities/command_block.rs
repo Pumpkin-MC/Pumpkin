@@ -1,3 +1,4 @@
+use crate::block::entities::BlockEntityChanges;
 use std::sync::{
     Mutex as StdMutex,
     atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering},
@@ -15,7 +16,7 @@ pub struct CommandBlockEntity {
     pub powered: AtomicBool,
     pub condition_met: AtomicBool,
     pub auto: AtomicBool,
-    pub dirty: AtomicBool,
+    pub changes: BlockEntityChanges,
     pub command: StdMutex<String>,
     custom_name: StdMutex<Option<TextComponent>>,
     pub last_output: StdMutex<Option<TextComponent>>,
@@ -36,7 +37,7 @@ impl CommandBlockEntity {
             powered: AtomicBool::new(false),
             condition_met: AtomicBool::new(false),
             auto: AtomicBool::new(is_chain),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
             command: StdMutex::new(String::new()),
             custom_name: StdMutex::new(None),
             last_output: StdMutex::new(None),
@@ -77,7 +78,7 @@ impl CommandBlockEntity {
 
     pub fn reset_success(&self) {
         self.success_count.store(0, Ordering::Relaxed);
-        self.dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_unsaved();
     }
 
     pub fn set_last_output(&self, output: Option<TextComponent>) {
@@ -209,7 +210,7 @@ impl BlockEntity for CommandBlockEntity {
             .custom_name
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = name;
-        self.dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_unsaved();
     }
 
     fn collect_item_components(&self, stack: &mut ItemStack) {
@@ -251,12 +252,8 @@ impl BlockEntity for CommandBlockEntity {
         ))
     }
 
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

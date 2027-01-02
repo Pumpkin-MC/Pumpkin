@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
-    Arc,
+    Arc, Mutex, MutexGuard,
     atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering},
 };
 use std::time::Duration;
@@ -146,10 +146,203 @@ impl ChunkBatchPacket {
     }
 }
 
-#[derive(Clone, Copy)]
 pub(super) enum PacketGroup {
+    Batch(Vec<Bytes>),
     Single,
     Bundle { observed: bool },
+}
+
+const MAX_BATCH_PACKETS: usize = 128;
+const MAX_BATCH_PACKET_LEN: usize = 128;
+
+#[derive(Default)]
+pub(super) struct PacketBuffer {
+    pub(super) holds: usize,
+    writer_busy: bool,
+    packets: Vec<Bytes>,
+}
+
+impl PacketBuffer {
+    fn take(&mut self) -> Option<OutgoingPacket> {
+        if self.packets.is_empty() {
+            return None;
+        }
+        let packets = std::mem::take(&mut self.packets);
+        Some(OutgoingPacket::Data {
+            data: Bytes::new(),
+            reserved: packets.iter().map(Bytes::len).sum(),
+            group: PacketGroup::Batch(packets),
+            transform: None,
+            completion: None,
+            chunk_batch: None,
+        })
+    }
+
+    pub(super) fn submit(&mut self, client: &super::JavaClient) {
+        let Some(batch) = self.take() else {
+            return;
+        };
+        match client.outgoing_packet_queue_send.send(batch) {
+            Ok(()) => self.writer_busy = true,
+            Err(err) => {
+                if let OutgoingPacket::Data { reserved, .. } = err.0 {
+                    decrement_pending_bytes(&client.pending_bytes, reserved);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct TickPackets {
+    pub(super) flush_holds: AtomicUsize,
+    buffer: Mutex<PacketBuffer>,
+}
+
+impl TickPackets {
+    pub(super) fn lock(&self) -> MutexGuard<'_, PacketBuffer> {
+        self.buffer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl super::JavaClient {
+    /// Keep a single FIFO across region workers, the tick barrier and disconnects.
+    pub(super) fn send_ordered(&self, packet: OutgoingPacket, batch: bool) -> bool {
+        let mut buffer = self.tick_packets.lock();
+        match packet {
+            OutgoingPacket::Data {
+                data,
+                group: PacketGroup::Single,
+                transform: None,
+                completion: None,
+                chunk_batch: None,
+                ..
+            } if batch
+                && data.len() <= MAX_BATCH_PACKET_LEN
+                && (buffer.writer_busy
+                    || buffer.holds != 0
+                    || self.tick_packets.flush_holds.load(Ordering::Acquire) != 0)
+                && !self.outgoing_packet_queue_send.is_closed() =>
+            {
+                if buffer.packets.len() == MAX_BATCH_PACKETS {
+                    buffer.submit(self);
+                    buffer.packets.reserve(MAX_BATCH_PACKETS);
+                }
+                buffer.packets.push(data);
+                true
+            }
+            other => {
+                buffer.submit(self);
+                buffer.writer_busy = self.outgoing_packet_queue_send.send(other).is_ok();
+                buffer.writer_busy
+            }
+        }
+    }
+
+    /// Queues one or two small unobserved packets under a single `tick_packets` lock.
+    pub(super) fn send_ordered_pair(&self, first: Bytes, second: Option<Bytes>) -> bool {
+        let mut buffer = self.tick_packets.lock();
+        if self.outgoing_packet_queue_send.is_closed() {
+            return false;
+        }
+        let batch_ready = buffer.writer_busy
+            || buffer.holds != 0
+            || self.tick_packets.flush_holds.load(Ordering::Acquire) != 0;
+        let small_first = first.len() <= MAX_BATCH_PACKET_LEN;
+        let small_second = second
+            .as_ref()
+            .is_none_or(|data| data.len() <= MAX_BATCH_PACKET_LEN);
+        if batch_ready && small_first && small_second {
+            let needed = 1 + usize::from(second.is_some());
+            if buffer.packets.len() + needed > MAX_BATCH_PACKETS {
+                buffer.submit(self);
+                buffer.packets.reserve(MAX_BATCH_PACKETS);
+            }
+            buffer.packets.push(first);
+            if let Some(second) = second {
+                buffer.packets.push(second);
+            }
+            return true;
+        }
+        buffer.submit(self);
+        let outgoing = if let Some(second) = second {
+            let reserved = first.len() + second.len();
+            OutgoingPacket::Data {
+                data: Bytes::new(),
+                reserved,
+                group: PacketGroup::Batch(vec![first, second]),
+                transform: None,
+                completion: None,
+                chunk_batch: None,
+            }
+        } else {
+            OutgoingPacket::normal(first)
+        };
+        buffer.writer_busy = self.outgoing_packet_queue_send.send(outgoing).is_ok();
+        buffer.writer_busy
+    }
+
+    /// Queues a batch of small unobserved packets under a single `tick_packets` lock,
+    /// splitting oversized batches into `MAX_BATCH_PACKETS`-bounded groups.
+    /// Returns the number of bytes that were not enqueued (0 on full success).
+    pub(super) fn send_ordered_batch(&self, packets: Vec<Bytes>, reserved: usize) -> usize {
+        let mut buffer = self.tick_packets.lock();
+        if self.outgoing_packet_queue_send.is_closed() {
+            return reserved;
+        }
+        let batch_ready = buffer.writer_busy
+            || buffer.holds != 0
+            || self.tick_packets.flush_holds.load(Ordering::Acquire) != 0;
+        if batch_ready && buffer.packets.len() + packets.len() <= MAX_BATCH_PACKETS {
+            buffer.packets.extend(packets);
+            return 0;
+        }
+        buffer.submit(self);
+        if packets.len() <= MAX_BATCH_PACKETS {
+            buffer.writer_busy = self
+                .outgoing_packet_queue_send
+                .send(OutgoingPacket::Data {
+                    data: Bytes::new(),
+                    reserved,
+                    group: PacketGroup::Batch(packets),
+                    transform: None,
+                    completion: None,
+                    chunk_batch: None,
+                })
+                .is_ok();
+            return if buffer.writer_busy { 0 } else { reserved };
+        }
+        let mut remaining = reserved;
+        let mut iter = packets.into_iter();
+        while iter.len() > 0 {
+            let chunk_len = iter.len().min(MAX_BATCH_PACKETS);
+            let mut chunk = Vec::with_capacity(chunk_len);
+            let mut chunk_bytes = 0usize;
+            for packet in iter.by_ref().take(chunk_len) {
+                chunk_bytes += packet.len();
+                chunk.push(packet);
+            }
+            let sent = self
+                .outgoing_packet_queue_send
+                .send(OutgoingPacket::Data {
+                    data: Bytes::new(),
+                    reserved: chunk_bytes,
+                    group: PacketGroup::Batch(chunk),
+                    transform: None,
+                    completion: None,
+                    chunk_batch: None,
+                })
+                .is_ok();
+            buffer.writer_busy = sent;
+            if !sent {
+                return remaining;
+            }
+            remaining = remaining.saturating_sub(chunk_bytes);
+        }
+        0
+    }
 }
 
 pub(super) enum OutgoingPacket {
@@ -177,6 +370,13 @@ struct FramePacket {
 }
 
 impl FramePacket {
+    fn payloads(&self) -> &[Bytes] {
+        match &self.group {
+            PacketGroup::Batch(batch) => batch,
+            _ => std::slice::from_ref(&self.data),
+        }
+    }
+
     fn discard(self, ctx: &WriterCtx) {
         if let Some(ChunkBatchPacket::Chunk(batch)) = self.chunk_batch {
             batch.dropped_chunks.fetch_add(1, Ordering::Relaxed);
@@ -426,7 +626,11 @@ fn take_frame_batch(packets: &mut VecDeque<FramePacket>) -> Vec<FramePacket> {
     let mut data_len = 0usize;
 
     while let Some(packet) = packets.pop_front() {
-        let next_len = data_len.saturating_add(packet.data.len());
+        let len = match packet.group {
+            PacketGroup::Batch(_) => packet.reserved,
+            _ => packet.data.len(),
+        };
+        let next_len = data_len.saturating_add(len);
         if !batch.is_empty() && next_len > MAX_FRAME_BATCH_DATA_SIZE {
             packets.push_front(packet);
             break;
@@ -445,8 +649,8 @@ fn frame_packet_batch<W: AsyncWrite + Unpin>(
 ) -> (TCPNetworkEncoder<W>, Vec<u8>, Option<PacketEncodeError>) {
     let mut frame = Vec::new();
     let mut frame_err = None;
-    for packet in batch {
-        if let Err(err) = writer.frame_packet(&packet.data, &mut frame) {
+    for data in batch.iter().flat_map(FramePacket::payloads) {
+        if let Err(err) = writer.frame_packet(data, &mut frame) {
             frame_err = Some(err);
             break;
         }
@@ -454,7 +658,22 @@ fn frame_packet_batch<W: AsyncWrite + Unpin>(
     (writer, frame, frame_err)
 }
 
-/// Compressing batches are framed on a blocking task.
+/// Minimum compressed-batch payload size before offloading to a blocking worker.
+/// Smaller batches compress faster inline than paying blocking-pool dispatch overhead.
+const COMPRESS_OFFLOAD_MIN_BYTES: usize = 4 * 1024;
+
+fn compression_offload_semaphore() -> &'static Arc<tokio::sync::Semaphore> {
+    static SEM: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+    SEM.get_or_init(|| {
+        let permits = std::thread::available_parallelism()
+            .map_or(2, std::num::NonZeroUsize::get)
+            .clamp(2, 16);
+        Arc::new(tokio::sync::Semaphore::new(permits))
+    })
+}
+
+/// Large compressing batches are framed on a bounded blocking task so Tokio workers
+/// stay responsive without spawning unbounded blocking threads under high player counts.
 async fn frame_batch_maybe_offload<W: AsyncWrite + Unpin + Send + 'static>(
     writer: TCPNetworkEncoder<W>,
     packet_batch: Vec<FramePacket>,
@@ -467,12 +686,24 @@ async fn frame_batch_maybe_offload<W: AsyncWrite + Unpin + Send + 'static>(
     ),
     tokio::task::JoinError,
 > {
-    let needs_offload = packet_batch
-        .iter()
-        .any(|packet| writer.is_compressing_packet(&packet.data));
+    let mut compressing_bytes = 0usize;
+    for data in packet_batch.iter().flat_map(FramePacket::payloads) {
+        if writer.is_compressing_packet(data) {
+            compressing_bytes += data.len();
+            if compressing_bytes >= COMPRESS_OFFLOAD_MIN_BYTES {
+                break;
+            }
+        }
+    }
 
-    if needs_offload {
+    if compressing_bytes >= COMPRESS_OFFLOAD_MIN_BYTES {
+        let permit = compression_offload_semaphore()
+            .clone()
+            .acquire_owned()
+            .await
+            .ok();
         tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             let (writer, frame, frame_err) = frame_packet_batch(writer, &packet_batch);
             (writer, packet_batch, frame, frame_err)
         })
@@ -486,7 +717,7 @@ async fn frame_batch_maybe_offload<W: AsyncWrite + Unpin + Send + 'static>(
 /// Shared, never mutated by the writer loop.
 struct WriterCtx {
     close_token: CancellationToken,
-    suspend_flushing: Arc<AtomicBool>,
+    tick_packets: Arc<TickPackets>,
     pending_bytes: Arc<AtomicUsize>,
     /// Set while a `Transform` runs. Shared with the client's `send_and_wait`.
     in_transform: Arc<AtomicBool>,
@@ -579,7 +810,7 @@ impl FlushState {
         disconnected: bool,
         ctx: &WriterCtx,
     ) -> bool {
-        let suspended = ctx.suspend_flushing.load(Ordering::Acquire);
+        let suspended = ctx.tick_packets.flush_holds.load(Ordering::Acquire) != 0;
         let fallback_due =
             self.unflushed && !suspended && self.last_tcp_flush.elapsed() >= TICK_FLUSH_INTERVAL;
         !self.on_flush.is_empty()
@@ -603,13 +834,30 @@ async fn next_step(
     state: &FlushState,
     ctx: &WriterCtx,
 ) -> WriterStep {
+    // An idle viewer can receive a whole region's updates between ticks.
+    // Check the tail under the send lock so the next producer either joins
+    // this write or wakes the receiver. Earlier barriers always go first.
+    if packet_receiver.is_empty() {
+        let mut buffer = ctx.tick_packets.lock();
+        if packet_receiver.is_empty() {
+            if buffer.holds == 0
+                && ctx.tick_packets.flush_holds.load(Ordering::Acquire) == 0
+                && !ctx.close_token.is_cancelled()
+                && let Some(batch) = buffer.take()
+            {
+                return WriterStep::Packet(batch);
+            }
+            buffer.writer_busy = false;
+        }
+    }
+
     // Order: close, packets, 50ms fallback.
     tokio::select! {
         biased;
         () = ctx.close_token.cancelled() => WriterStep::Stop,
         res = packet_receiver.recv() => res.map_or(WriterStep::Stop, WriterStep::Packet),
         _ = flush_interval.tick(), if state.unflushed
-            && !ctx.suspend_flushing.load(Ordering::Acquire) => WriterStep::Flush,
+            && ctx.tick_packets.flush_holds.load(Ordering::Acquire) == 0 => WriterStep::Flush,
     }
 }
 
@@ -754,14 +1002,14 @@ pub(super) async fn run_outgoing_packet_writer<W: AsyncWrite + Unpin + Send + 's
     mut packet_receiver: UnboundedReceiver<OutgoingPacket>,
     mut writer: TCPNetworkEncoder<W>,
     close_token: CancellationToken,
-    suspend_flushing: Arc<AtomicBool>,
+    tick_packets: Arc<TickPackets>,
     pending_bytes: Arc<AtomicUsize>,
     id: u64,
     in_transform: Arc<AtomicBool>,
 ) {
     let ctx = WriterCtx {
         close_token,
-        suspend_flushing,
+        tick_packets,
         pending_bytes,
         in_transform,
         id,
@@ -808,9 +1056,8 @@ pub(super) async fn run_outgoing_packet_writer<W: AsyncWrite + Unpin + Send + 's
             flush_or_exit!(state, writer, &ctx);
         }
 
-        // Flushed above already, so skip the final flush.
         if disconnected {
-            return;
+            break;
         }
     }
 
@@ -828,12 +1075,20 @@ async fn drain_on_close<W: AsyncWrite + Unpin + Send + 'static>(
     ctx: &WriterCtx,
     deadline: Instant,
 ) {
-    packet_receiver.close();
+    let tail = {
+        let mut buffer = ctx.tick_packets.lock();
+        packet_receiver.close();
+        buffer.take()
+    };
     let mut packets = VecDeque::new();
     // Closing: flushes once below, suspended or not.
     let mut flush_request = FlushRequest::None;
     while let Ok(packet) = packet_receiver.try_recv() {
         packet.ingest(&mut flush_request, &mut packets);
+    }
+
+    if let Some(tail) = tail {
+        tail.ingest(&mut flush_request, &mut packets);
     }
 
     // Stalled peer give up like `kick_explicit`.
@@ -851,6 +1106,109 @@ mod tests {
     use super::*;
     use std::pin::Pin;
     use std::task::{Context, Poll};
+    fn buffered_client() -> (super::super::JavaClient, tokio::io::DuplexStream) {
+        use crate::net::{
+            GameProfile, PacketRateLimiter, PlayerConfig, java::pending::PendingConnection,
+        };
+        let (transport, peer) = tokio::io::duplex(65536);
+        let (read, write) = tokio::io::split(transport);
+        let pending = PendingConnection::from_transport(
+            Box::new(read),
+            Box::new(write),
+            ([127, 0, 0, 1], 25565).into(),
+            0,
+            PacketRateLimiter::new(false, 0.0, 0.0),
+            std::sync::Weak::new(),
+        );
+        let profile = GameProfile {
+            id: uuid::Uuid::nil(),
+            name: "Writer".into(),
+            properties: arc_swap::ArcSwap::from_pointee(vec![]),
+            profile_actions: None,
+        };
+        (
+            super::super::JavaClient::from_pending(pending, profile, PlayerConfig::default()),
+            peer,
+        )
+    }
+
+    #[tokio::test]
+    async fn small_tick_packets_share_queue_entries_and_keep_their_wire_order() {
+        use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
+        let (mut client, peer) = buffered_client();
+        client.suspend_flushing();
+        for id in 0..=128 {
+            assert!(client.try_enqueue_raw_packet_direct(5, &[id]));
+        }
+        assert_eq!(client.outgoing_packet_queue_recv.as_ref().unwrap().len(), 1);
+        assert_eq!(client.pending_bytes.load(Ordering::Acquire), 258);
+        client.start_outgoing_packet_task();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                client.wait_for_packet(Bytes::from_static(&[5, 129]))
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(client.pending_bytes.load(Ordering::Acquire), 0);
+        assert!(client.try_enqueue_raw_packet_direct(5, &[130]));
+        client.flush_channel();
+        assert!(client.try_enqueue_raw_packet_direct(5, &[131]));
+
+        let mut reader = TCPNetworkDecoder::new(peer);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            for id in 0..=130 {
+                let packet = reader.get_raw_packet().await.unwrap();
+                assert_eq!(packet.id, 5);
+                assert_eq!(packet.payload.as_ref(), &[id]);
+            }
+            assert_eq!(client.pending_bytes.load(Ordering::Acquire), 2);
+            client.close();
+            let tail = reader.get_raw_packet().await.unwrap();
+            assert_eq!(tail.payload.as_ref(), &[131]);
+            assert_eq!(client.pending_bytes.load(Ordering::Acquire), 0);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_idle_viewer_drains_a_burst_without_another_tick_or_send() {
+        use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
+
+        let (mut client, peer) = buffered_client();
+        for id in 0..=255 {
+            assert!(client.try_enqueue_raw_packet_direct(5, &[id]));
+        }
+        assert_eq!(client.outgoing_packet_queue_recv.as_ref().unwrap().len(), 2);
+        client.start_outgoing_packet_task();
+        let mut reader = TCPNetworkDecoder::new(peer);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            for id in 0..=255 {
+                let packet = reader.get_raw_packet().await.unwrap();
+                assert_eq!(packet.payload.as_ref(), &[id]);
+            }
+            assert_eq!(client.pending_bytes.load(Ordering::Acquire), 0);
+            assert!(client.try_enqueue_raw_packet_direct(6, &[7]));
+            assert_eq!(reader.get_raw_packet().await.unwrap().id, 6);
+        })
+        .await
+        .unwrap();
+        client.close();
+    }
+
+    #[tokio::test]
+    async fn closed_writer_releases_the_buffered_prefix_and_the_failed_send() {
+        let (mut client, _peer) = buffered_client();
+        client.suspend_flushing();
+        assert!(client.try_enqueue_raw_packet_direct(5, &[1]));
+        drop(client.outgoing_packet_queue_recv.take());
+        assert!(!client.try_enqueue_raw_packet_direct(5, &[2]));
+        assert_eq!(client.pending_bytes.load(Ordering::Acquire), 0);
+        assert!(client.is_closed());
+    }
+
     struct RecordingWriter {
         writes: Arc<std::sync::Mutex<Vec<u8>>>,
         flushes: Arc<AtomicUsize>,
@@ -980,6 +1338,13 @@ mod tests {
         }
     }
 
+    fn tick_packets(holds: usize) -> Arc<TickPackets> {
+        Arc::new(TickPackets {
+            flush_holds: AtomicUsize::new(holds),
+            ..TickPackets::default()
+        })
+    }
+
     fn packet(n: u8) -> OutgoingPacket {
         OutgoingPacket::normal(Bytes::from(vec![n]))
     }
@@ -988,7 +1353,7 @@ mod tests {
         rx: UnboundedReceiver<OutgoingPacket>,
         writes: Arc<std::sync::Mutex<Vec<u8>>>,
         flushes: Arc<AtomicUsize>,
-        suspend: Arc<AtomicBool>,
+        suspend: Arc<TickPackets>,
         close: CancellationToken,
     ) {
         run_outgoing_packet_writer(
@@ -1013,7 +1378,7 @@ mod tests {
             rx,
             TCPNetworkEncoder::new(GatedWriter { writes, gate }),
             close,
-            Arc::new(AtomicBool::new(false)),
+            tick_packets(0),
             Arc::new(AtomicUsize::new(0)),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1024,7 +1389,7 @@ mod tests {
         rx: UnboundedReceiver<OutgoingPacket>,
         writes: Arc<std::sync::Mutex<Vec<u8>>>,
         flushes: Arc<AtomicUsize>,
-        suspend: Arc<AtomicBool>,
+        suspend: Arc<TickPackets>,
         close: CancellationToken,
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(run_writer(rx, writes, flushes, suspend, close))
@@ -1066,7 +1431,7 @@ mod tests {
                 flushes: Arc::new(AtomicUsize::new(0)),
             }),
             CancellationToken::new(),
-            Arc::new(AtomicBool::new(false)),
+            tick_packets(0),
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1130,7 +1495,7 @@ mod tests {
                     flushes: flushes.clone(),
                 })),
                 close.clone(),
-                Arc::new(AtomicBool::new(true)),
+                tick_packets(1),
                 Arc::new(AtomicUsize::new(4)),
                 0,
                 in_transform.clone(),
@@ -1195,7 +1560,7 @@ mod tests {
                 flushes: Arc::new(AtomicUsize::new(0)),
             }),
             CancellationToken::new(),
-            Arc::new(AtomicBool::new(false)),
+            tick_packets(0),
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1249,7 +1614,7 @@ mod tests {
                     flushes: Arc::new(AtomicUsize::new(0)),
                 }),
                 CancellationToken::new(),
-                Arc::new(AtomicBool::new(false)),
+                tick_packets(0),
                 pending.clone(),
                 0,
                 Arc::new(AtomicBool::new(false)),
@@ -1318,7 +1683,7 @@ mod tests {
                     flushes: Arc::new(AtomicUsize::new(0)),
                 }),
                 CancellationToken::new(),
-                Arc::new(AtomicBool::new(false)),
+                tick_packets(0),
                 pending.clone(),
                 0,
                 Arc::new(AtomicBool::new(false)),
@@ -1355,7 +1720,7 @@ mod tests {
                 flushes: Arc::new(AtomicUsize::new(0)),
             }),
             CancellationToken::new(),
-            Arc::new(AtomicBool::new(false)),
+            tick_packets(0),
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1391,7 +1756,7 @@ mod tests {
                 flushes: Arc::new(AtomicUsize::new(0)),
             }),
             close.clone(),
-            Arc::new(AtomicBool::new(false)),
+            tick_packets(0),
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1431,7 +1796,7 @@ mod tests {
                 flushes: Arc::new(AtomicUsize::new(0)),
             }),
             close.clone(),
-            Arc::new(AtomicBool::new(false)),
+            tick_packets(0),
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1467,7 +1832,7 @@ mod tests {
                 flushes: Arc::new(AtomicUsize::new(0)),
             }),
             close.clone(),
-            Arc::new(AtomicBool::new(false)),
+            tick_packets(0),
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1497,7 +1862,7 @@ mod tests {
                 flushes: Arc::new(AtomicUsize::new(0)),
             }),
             CancellationToken::new(),
-            Arc::new(AtomicBool::new(false)),
+            tick_packets(0),
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1542,7 +1907,7 @@ mod tests {
                 flushes: Arc::new(AtomicUsize::new(0)),
             }),
             CancellationToken::new(),
-            Arc::new(AtomicBool::new(false)),
+            tick_packets(0),
             Arc::new(AtomicUsize::new(1)),
             0,
             in_transform.clone(),
@@ -1598,7 +1963,7 @@ mod tests {
                 flushes: Arc::new(AtomicUsize::new(0)),
             }),
             CancellationToken::new(),
-            Arc::new(AtomicBool::new(false)),
+            tick_packets(0),
             Arc::new(AtomicUsize::new(1)),
             0,
             in_transform.clone(),
@@ -1614,7 +1979,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
         let flushes = Arc::new(AtomicUsize::new(0));
-        let suspend = Arc::new(AtomicBool::new(false));
+        let suspend = tick_packets(0);
         let close = CancellationToken::new();
 
         let writer = spawn_writer(rx, writes, flushes.clone(), suspend, close.clone());
@@ -1641,7 +2006,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
         let flushes = Arc::new(AtomicUsize::new(0));
-        let suspend = Arc::new(AtomicBool::new(false));
+        let suspend = tick_packets(0);
         let close = CancellationToken::new();
 
         let writer = spawn_writer(rx, writes, flushes.clone(), suspend, close.clone());
@@ -1664,7 +2029,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
         let flushes = Arc::new(AtomicUsize::new(0));
-        let suspend = Arc::new(AtomicBool::new(true));
+        let suspend = tick_packets(1);
         let close = CancellationToken::new();
 
         let writer = spawn_writer(rx, writes, flushes.clone(), suspend.clone(), close.clone());
@@ -1677,7 +2042,7 @@ mod tests {
             "mid-tick 50ms timer must not flush while suspendFlushing is set"
         );
 
-        suspend.store(false, Ordering::Release);
+        suspend.flush_holds.store(0, Ordering::Release);
         tx.send(OutgoingPacket::Flush).unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert_eq!(flushes.load(Ordering::SeqCst), 1);
@@ -1692,7 +2057,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
         let flushes = Arc::new(AtomicUsize::new(0));
-        let suspend = Arc::new(AtomicBool::new(true));
+        let suspend = tick_packets(1);
         let close = CancellationToken::new();
 
         let writer = spawn_writer(rx, writes, flushes.clone(), suspend, close.clone());
@@ -1738,7 +2103,7 @@ mod tests {
                 flush_polls: flush_polls.clone(),
             }),
             close.clone(),
-            Arc::new(AtomicBool::new(false)),
+            tick_packets(0),
             Arc::new(AtomicUsize::new(0)),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1780,7 +2145,7 @@ mod tests {
                 flush_polls: flush_polls.clone(),
             }),
             close.clone(),
-            Arc::new(AtomicBool::new(false)),
+            tick_packets(0),
             Arc::new(AtomicUsize::new(0)),
             0,
             Arc::new(AtomicBool::new(false)),
@@ -1893,7 +2258,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
         let flushes = Arc::new(AtomicUsize::new(0));
-        let suspend = Arc::new(AtomicBool::new(true));
+        let suspend = tick_packets(1);
         let close = CancellationToken::new();
 
         let writer = spawn_writer(rx, writes.clone(), flushes.clone(), suspend, close.clone());
@@ -1929,14 +2294,7 @@ mod tests {
             tx.send(packet(i)).unwrap();
         }
         close.cancel();
-        run_writer(
-            rx,
-            writes.clone(),
-            flushes.clone(),
-            Arc::new(AtomicBool::new(false)),
-            close,
-        )
-        .await;
+        run_writer(rx, writes.clone(), flushes.clone(), tick_packets(0), close).await;
 
         let written = writes
             .lock()
@@ -1955,7 +2313,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
         let flushes = Arc::new(AtomicUsize::new(0));
-        let suspend = Arc::new(AtomicBool::new(true));
+        let suspend = tick_packets(1);
         let close = CancellationToken::new();
 
         let writer = spawn_writer(rx, writes.clone(), flushes, suspend, close.clone());
@@ -1993,7 +2351,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
         let flushes = Arc::new(AtomicUsize::new(0));
-        let suspend = Arc::new(AtomicBool::new(true));
+        let suspend = tick_packets(1);
         let close = CancellationToken::new();
 
         let writer = spawn_writer(rx, writes, flushes.clone(), suspend, close.clone());

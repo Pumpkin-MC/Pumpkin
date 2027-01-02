@@ -218,6 +218,7 @@ criterion = { version = "0.8", default-features = false }
 crypto-bigint = { version = "0.7.12", default-features = false }
 data-encoding = { version = "2.11", default-features = false, features = ["alloc"] }
 dashmap = { version = "6.2", default-features = false }
+parking_lot = "0.12"
 ecdsa = { version = "0.17.1", default-features = false, features = ["std"] }
 flate2 = { version = "1.1.11", default-features = false, features = [
     "zlib-rs",
@@ -257,6 +258,7 @@ pumpkin-nbt = { path = "crates/pumpkin-nbt", default-features = false }
 pumpkin-native-wit = { path = "crates/pumpkin-native-wit", default-features = false }
 pumpkin-native-wit-macro = { path = "crates/pumpkin-native-wit-macro", default-features = false }
 pumpkin-api-compiler = { path = "tools/pumpkin-api-compiler" }
+pumpkin-scheduler = { path = "crates/pumpkin-scheduler" }
 pumpkin-plugin-api = { path = "crates/pumpkin-plugin-api", default-features = false }
 pumpkin-plugin-host = { path = "crates/pumpkin-plugin-host", default-features = false }
 pumpkin-plugin-runtime = { path = "crates/pumpkin-plugin-runtime", default-features = false }

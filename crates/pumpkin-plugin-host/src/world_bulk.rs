@@ -277,8 +277,10 @@ struct ChunkTicket {
 
 impl Drop for ChunkTicket {
     fn drop(&mut self) {
-        if let Some(world) = self.world.upgrade() {
-            world.level.release_chunk_ticket(self.pos);
+        if let Some(world) = self.world.upgrade()
+            && world.level.release_chunk_ticket(self.pos)
+        {
+            world.update_active_chunks();
         }
     }
 }
@@ -302,27 +304,34 @@ impl ChunkTickets {
                 "Plugin ticket limit of {MAX_PLUGIN_TICKETS} reached"
             ));
         }
-        world
+        let activated = world
             .level
             .acquire_chunk_ticket(pos, true)
             .ok_or("Chunk is not loaded")?;
         held.push(ChunkTicket { world: owner, pos });
+        drop(held);
+        if activated {
+            world.update_active_chunks();
+        }
         Ok(true)
     }
 
     pub(crate) fn remove(&self, world: &Arc<CoreWorld>, pos: Vector2<i32>) -> bool {
-        let mut held = self
-            .held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let owner = Arc::downgrade(world);
-        let Some(index) = held
-            .iter()
-            .position(|ticket| ticket.world.ptr_eq(&owner) && ticket.pos == pos)
-        else {
-            return false;
+        let removed = {
+            let mut held = self
+                .held
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let owner = Arc::downgrade(world);
+            let Some(index) = held
+                .iter()
+                .position(|ticket| ticket.world.ptr_eq(&owner) && ticket.pos == pos)
+            else {
+                return false;
+            };
+            held.swap_remove(index)
         };
-        held.swap_remove(index);
+        drop(removed);
         true
     }
 }

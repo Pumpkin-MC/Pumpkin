@@ -71,7 +71,7 @@ pub const fn player_screen_equipment_slot(screen_slot: usize) -> Option<Equipmen
     }
 }
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::{any::Any, collections::HashMap, sync::Arc};
 use tracing::warn;
 
@@ -402,33 +402,32 @@ pub trait ScreenHandler: Send + Sync {
         }
     }
 
-    /// Called when the container is closed by the player.
-    ///
-    /// Default implementation drops the cursor item.
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
+    /// Returns items to offer or drop after releasing the handler lock.
+    fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
+        self.take_cursor_items()
     }
 
-    /// Default close behavior - drops the cursor item.
-    fn default_on_closed(&mut self, player: &dyn InventoryPlayer) {
-        let behaviour = self.get_behaviour_mut();
-
-        let mut cursor_stack_lock = behaviour
+    fn take_cursor_items(&self) -> Vec<ItemStack> {
+        let mut cursor = self
+            .get_behaviour()
             .cursor_stack
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        if !cursor_stack_lock.is_empty() {
-            offer_or_drop_stack(player, cursor_stack_lock.clone());
-            *cursor_stack_lock = ItemStack::EMPTY.clone();
+        if cursor.is_empty() {
+            Vec::new()
+        } else {
+            vec![std::mem::replace(&mut *cursor, ItemStack::EMPTY.clone())]
         }
     }
 
-    /// Drops all items from an inventory into the world.
-    fn drop_inventory(&self, player: &dyn InventoryPlayer, inventory: Arc<dyn Inventory>) {
-        for i in 0..inventory.size() {
-            offer_or_drop_stack(player, inventory.remove_stack(i));
-        }
+    fn take_close_items(&self, inventory: &dyn Inventory, slots: usize) -> Vec<ItemStack> {
+        let mut items = self.take_cursor_items();
+        items.extend(
+            (0..slots)
+                .map(|i| inventory.remove_stack(i))
+                .filter(|s| !s.is_empty()),
+        );
+        items
     }
 
     /// Copies tracked slot state from another screen handler.
@@ -761,10 +760,12 @@ pub trait ScreenHandler: Send + Sync {
             return;
         };
         let slots = &self.get_behaviour().slots;
-        if slot_index >= slots.len() {
+        if slot_index >= slots.len() || !self.get_behaviour().can_grab_from_slot(slot_index) {
             return;
         }
         let slot = slots[slot_index].clone();
+        let inventories = [slot.get_inventory()];
+        let _gates = crate::transaction::begin_interaction(&inventories);
         let mut stack = slot.get_stack();
         if stack
             .get_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl>()
@@ -776,7 +777,7 @@ pub trait ScreenHandler: Send + Sync {
             stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
         {
             bundle.toggle_selected_item(selected_item_index);
-            slot.get_inventory().set_stack(slot.get_index(), stack);
+            inventories[0].set_stack(slot.get_index(), stack);
         }
     }
 
@@ -797,6 +798,7 @@ pub trait ScreenHandler: Send + Sync {
 
     /// Cancels any client-side changes and resynchronizes the state.
     fn cancel(&mut self) {
+        self.get_behaviour_mut().drag_slots.clear();
         self.sync_state();
     }
 
@@ -871,6 +873,7 @@ pub trait ScreenHandler: Send + Sync {
                 let slot = &behaviour.slots[slot_index as usize];
                 let stack = slot.get_stack();
                 if behaviour.can_put_in_slot(slot_index as usize)
+                    && !behaviour.drag_slots.contains(&(slot_index as u32))
                     && !cursor_stack.is_empty()
                     && slot.can_insert(&cursor_stack)
                     && (stack.are_items_and_components_equal(&cursor_stack) || stack.is_empty())
@@ -999,7 +1002,10 @@ pub trait ScreenHandler: Send + Sync {
                 }
             }
         } else if action_type == SlotActionType::Clone {
-            if player.has_infinite_materials() && slot_index >= 0 {
+            if player.has_infinite_materials()
+                && slot_index >= 0
+                && self.get_behaviour().can_grab_from_slot(slot_index as usize)
+            {
                 let behaviour = self.get_behaviour_mut();
                 let mut cursor_stack = behaviour
                     .cursor_stack
@@ -1075,6 +1081,9 @@ pub trait ScreenHandler: Send + Sync {
                 let slot_stack = slot.get_cloned_stack();
                 let can_put = self.get_behaviour().can_put_in_slot(slot_index as usize);
                 let can_grab = self.get_behaviour().can_grab_from_slot(slot_index as usize);
+                if !can_grab && !can_put {
+                    return;
+                }
                 let mut cursor_stack = self
                     .get_behaviour()
                     .cursor_stack
@@ -1408,10 +1417,16 @@ pub trait ScreenHandlerFactory: Send + Sync {
         player_inventory: &Arc<PlayerInventory>,
         player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler>;
+    /// Called after the open event is accepted and before viewer registration.
+    fn on_opened(&self) {}
     fn get_display_name(&self) -> TextComponent;
 }
 
 pub struct ScreenHandlerBehaviour {
+    /// Unlike the client's wrapping sync ID, this identifies a single open view.
+    pub view_id: u64,
+    /// Optional per-slot overrides for plugin-owned slots.
+    pub slot_rules: Vec<Option<SlotRule>>,
     /// Slots in this screen handler (includes both container and player slots).
     pub slots: Vec<Arc<dyn Slot>>,
     /// Sync ID for client-server matching (matches the window ID in protocol).
@@ -1450,6 +1465,14 @@ pub struct ScreenHandlerBehaviour {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlotRule {
+    pub take: bool,
+    pub put: bool,
+    pub button: Option<u32>,
+    pub return_on_close: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClickType {
     Left,
     Right,
@@ -1465,8 +1488,16 @@ pub enum ClickType {
 
 impl ScreenHandlerBehaviour {
     #[must_use]
+    pub fn next_view_id() -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    #[must_use]
     pub fn new(sync_id: u8, window_type: Option<WindowType>) -> Self {
         Self {
+            view_id: Self::next_view_id(),
+            slot_rules: Vec::new(),
             slots: Vec::new(),
             sync_id,
             listeners: Vec::new(),
@@ -1487,12 +1518,42 @@ impl ScreenHandlerBehaviour {
         }
     }
 
-    const fn can_put_in_slot(&self, index: usize) -> bool {
-        index >= self.container_slots || self.allow_put_items
+    /// The distinct inventories behind this screen's slots.
+    #[must_use]
+    pub fn inventories(&self) -> Vec<Arc<dyn Inventory>> {
+        let mut inventories: Vec<Arc<dyn Inventory>> = Vec::with_capacity(2);
+        for slot in &self.slots {
+            let inventory = slot.get_inventory();
+            if !inventories
+                .iter()
+                .any(|known| std::ptr::addr_eq(Arc::as_ptr(known), Arc::as_ptr(&inventory)))
+            {
+                inventories.push(inventory);
+            }
+        }
+        inventories
     }
 
-    const fn can_grab_from_slot(&self, index: usize) -> bool {
-        index >= self.container_slots || self.allow_grab_items
+    #[must_use]
+    pub fn can_put_in_slot(&self, index: usize) -> bool {
+        index >= self.container_slots
+            || self
+                .slot_rules
+                .get(index)
+                .copied()
+                .flatten()
+                .map_or(self.allow_put_items, |rule| rule.put)
+    }
+
+    #[must_use]
+    pub fn can_grab_from_slot(&self, index: usize) -> bool {
+        index >= self.container_slots
+            || self
+                .slot_rules
+                .get(index)
+                .copied()
+                .flatten()
+                .map_or(self.allow_grab_items, |rule| rule.take)
     }
 
     pub fn next_revision(&self) -> u32 {

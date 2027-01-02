@@ -3,11 +3,12 @@ use pumpkin_macros::{Event, cancellable};
 /// An event that occurs when an area effect cloud applies its effect to entities.
 #[cancellable]
 #[derive(Event, Clone)]
-#[event(cancel_only)]
+#[event(writeback = "selective")]
 pub struct AreaEffectCloudApplyEvent {
     /// Entity ID of the area effect cloud.
     pub entity_id: i32,
     /// List of affected entity IDs.
+    #[event(writable)]
     pub affected_entities: Vec<i32>,
 }
 

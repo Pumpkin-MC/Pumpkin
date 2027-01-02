@@ -9,9 +9,8 @@ use std::{
 
 use crate::{
     LoggerOption,
-    command::client_suggestions,
+    command::CommandDispatcher,
     entity::player::Player,
-    net::ClientPlatform,
     plugin::{
         DynEventHandler, EventRoHandler, EventRwHandler, PluginManager, PluginMetadata,
         TypedEventRoHandler, TypedEventRwHandler,
@@ -45,11 +44,12 @@ pub struct Context {
     pub logger: Arc<OnceLock<LoggerOption>>,
     /// Set when unload starts: handlers, services and loaders are refused from then on.
     closed: AtomicBool,
-    /// Set by a command registration: the tree keeps its code for good.
+    /// A dispatcher snapshot may keep the plugin code alive after unload.
     commands: AtomicBool,
     /// Set before unload's last sweep, after `on_unload`: commands and permissions are refused.
-    /// A lock: sealing waits for a permission registration that is under way.
+    /// A lock: sealing waits for in-flight command and permission registrations.
     sealed: RwLock<bool>,
+    loading_commands: AtomicBool,
 }
 impl Context {
     /// Creates a new instance of `Context`.
@@ -78,6 +78,7 @@ impl Context {
             closed: AtomicBool::new(false),
             commands: AtomicBool::new(false),
             sealed: RwLock::new(false),
+            loading_commands: AtomicBool::new(false),
         }
     }
 
@@ -232,98 +233,139 @@ impl Context {
         node: impl Into<crate::command::node::detached::CommandDetachedNode>,
         permission: P,
     ) {
-        let permission = permission.into();
-
-        let full_permission_node = if permission.contains(':') {
-            permission
-        } else {
-            format!("{}:{permission}", self.metadata.name)
-        };
-
-        let mut node = node.into();
-        node.meta.source = Some(self.metadata.name.clone());
-        node.owned
-            .requirements
-            .0
-            .push(crate::command::node::Requirement(Arc::new(move |source| {
-                source.has_permission(&full_permission_node)
-            })));
-
-        self.server.command_dispatcher.rcu(|dispatcher| {
-            // Checked per attempt: an rcu that lost to the sweep sees the flag on retry
-            if self.is_sealed() {
-                return Arc::clone(dispatcher);
-            }
-            self.mark_commands();
-            let mut new_dispatcher = (**dispatcher).clone();
-            new_dispatcher.register(node.clone());
-            Arc::new(new_dispatcher)
-        });
-
-        self.reload_commands_for_everyone();
+        self.register_command_with_aliases(node, &[], permission);
     }
 
-    /// Registers a new command with aliases to the server with a specified permission level.
+    pub(crate) fn begin_command_registration(&self) {
+        self.loading_commands.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn finish_command_registration(&self) {
+        self.loading_commands.store(false, Ordering::SeqCst);
+        if self.has_commands() && !self.is_sealed() {
+            self.reload_commands_for_everyone();
+        }
+    }
+
     pub fn register_command_with_aliases<P: Into<String>>(
         &self,
         node: impl Into<crate::command::node::detached::CommandDetachedNode>,
         aliases: &[String],
         permission: P,
     ) {
-        let permission = permission.into();
+        if let Err(reason) = self.try_register_command(node.into(), aliases, permission.into()) {
+            tracing::warn!(plugin = %self.metadata.name, "Could not register command: {reason}");
+        }
+    }
 
-        let full_permission_node = if permission.contains(':') {
+    /// Registers a command and its aliases atomically, without merging into another owner.
+    pub fn try_register_command(
+        &self,
+        mut node: crate::command::node::detached::CommandDetachedNode,
+        aliases: &[String],
+        permission: String,
+    ) -> Result<(), String> {
+        let mut names = std::collections::HashSet::new();
+        for name in
+            std::iter::once(node.meta.literal.as_ref()).chain(aliases.iter().map(String::as_str))
+        {
+            if name.starts_with("///")
+                || name.trim_start_matches('/').is_empty()
+                || name.contains(char::is_whitespace)
+            {
+                return Err(format!("Invalid command name '{name}'"));
+            }
+            let name = name.to_ascii_lowercase();
+            if !names.insert(name.clone()) {
+                return Err(format!("Duplicate command name '{name}'"));
+            }
+            if let Some(alternate) = CommandDispatcher::alternate_slash_name(&name)
+                && !names.insert(alternate.clone())
+            {
+                return Err(format!("Duplicate command name '{alternate}'"));
+            }
+        }
+        let permission = if permission.contains(':') {
             permission
         } else {
             format!("{}:{permission}", self.metadata.name)
         };
-
-        let mut node = node.into();
         node.meta.source = Some(self.metadata.name.clone());
-        node.owned
-            .requirements
-            .0
-            .push(crate::command::node::Requirement(Arc::new(move |source| {
-                source.has_permission(&full_permission_node)
-            })));
+        node.owned.requirements.0.insert(0, permission.into());
 
+        let mut result = Ok(());
+        let sealed = self.sealed.read().unwrap_or_else(PoisonError::into_inner);
+        if *sealed {
+            return Err("Plugin is unloading".to_owned());
+        }
         self.server.command_dispatcher.rcu(|dispatcher| {
-            // Checked per attempt: an rcu that lost to the sweep sees the flag on retry
-            if self.is_sealed() {
+            if let Some(name) = names.iter().find(|name| dispatcher.has_command(name)) {
+                result = Err(format!("Command '{name}' is already registered"));
                 return Arc::clone(dispatcher);
             }
             self.mark_commands();
-            let mut new_dispatcher = (**dispatcher).clone();
-            new_dispatcher.register_with_aliases(node.clone(), aliases);
-            Arc::new(new_dispatcher)
+            let mut updated = (**dispatcher).clone();
+            updated.register_with_aliases(node.clone(), aliases);
+            result = Ok(());
+            Arc::new(updated)
         });
-
-        self.reload_commands_for_everyone();
+        drop(sealed);
+        result?;
+        // The command becomes executable immediately. Only client sync waits for on_load.
+        if !self.loading_commands.load(Ordering::SeqCst) {
+            self.reload_commands_for_everyone();
+        }
+        Ok(())
     }
 
-    /// Unregisters a command from the server.
-    ///
-    /// # Arguments
-    /// - `name`: The name of the command to unregister.
     pub fn unregister_command(&self, name: &str) {
-        self.server.command_dispatcher.rcu(|dispatcher| {
-            let mut new_dispatcher = (**dispatcher).clone();
-            new_dispatcher.deactivate_plugin_command_and_aliases(name);
-            Arc::new(new_dispatcher)
-        });
+        self.try_unregister_command(name);
+    }
 
-        self.reload_commands_for_everyone();
+    /// Removes only commands belonging to this plugin, including their aliases.
+    pub fn try_unregister_command(&self, name: &str) -> bool {
+        let mut removed = false;
+        self.server.command_dispatcher.rcu(|dispatcher| {
+            let primary = dispatcher.primary_command_name(name);
+            removed = !self.is_sealed()
+                && dispatcher.tree.get(&primary).is_some_and(|id| {
+                    dispatcher.tree[id].meta.source.as_deref() == Some(self.metadata.name.as_str())
+                });
+            if !removed {
+                return Arc::clone(dispatcher);
+            }
+            let mut updated = (**dispatcher).clone();
+            updated.deactivate_plugin_command_and_aliases(&primary);
+            Arc::new(updated)
+        });
+        if removed && !self.loading_commands.load(Ordering::SeqCst) {
+            self.reload_commands_for_everyone();
+        }
+        removed
     }
 
     pub(crate) fn unregister_commands(&self) {
-        let source = self.metadata.name.clone();
+        // A joining player may have seen a command removed again before on_load failed.
+        let was_loading = self.loading_commands.swap(false, Ordering::SeqCst);
+        if !self.has_commands() {
+            return;
+        }
+        let mut removed = false;
         self.server.command_dispatcher.rcu(|dispatcher| {
-            let mut new_dispatcher = (**dispatcher).clone();
-            new_dispatcher.deactivate_commands_from_source(&source);
-            Arc::new(new_dispatcher)
+            removed = dispatcher
+                .commands_from_source(&self.metadata.name)
+                .next()
+                .is_some();
+            if !removed {
+                return Arc::clone(dispatcher);
+            }
+            let mut updated = (**dispatcher).clone();
+            updated.deactivate_commands_from_source(&self.metadata.name);
+            Arc::new(updated)
         });
-
-        self.reload_commands_for_everyone();
+        if removed || was_loading {
+            self.reload_commands_for_everyone();
+        }
     }
 
     /// Removes every permission node this plugin registered, so it is free again
@@ -334,21 +376,16 @@ impl Context {
 
     /// Removes the worldgen overlays this plugin added to any world.
     pub(crate) fn unregister_worldgen_overlays(&self) {
-        use pumpkin_world::generation::generator::WorldGenerator;
-
-        let owner = self.metadata.name.as_str();
-        for world in self.server.worlds.load().iter() {
-            world.level.world_gen.rcu(|current| {
-                let WorldGenerator::Hybrid(hybrid) = &**current else {
-                    return Arc::clone(current);
-                };
-                hybrid
-                    .without_overlays(|overlay| overlay.owner.as_deref() == Some(owner))
-                    .map_or_else(
-                        || Arc::clone(current),
-                        |next| Arc::new(WorldGenerator::Hybrid(Box::new(next))),
-                    )
-            });
+        let worlds = self.server.worlds.load_full();
+        for world in worlds.iter() {
+            let result = world.level.remove_worldgen_overlays(&self.metadata.name);
+            if let Err(err) = result {
+                tracing::debug!(
+                    "Failed to remove worldgen overlays for {} from world {}: {err}",
+                    self.metadata.name,
+                    world.get_world_name()
+                );
+            }
         }
     }
 
@@ -367,15 +404,7 @@ impl Context {
     /// - `player`: The player for which the commands will be reloaded.
     pub fn reload_commands_for(&self, player: &Arc<Player>) {
         let command_dispatcher = self.server.command_dispatcher.load();
-        if let ClientPlatform::Bedrock(_) = player.client.as_ref() {
-            client_suggestions::send_bedrock_commands_packet(
-                player,
-                &self.server,
-                &command_dispatcher,
-            );
-        } else {
-            client_suggestions::send_c_commands_packet(player, &self.server, &command_dispatcher);
-        }
+        player.refresh_commands(&self.server, &command_dispatcher);
     }
 
     /// Register a permission for this plugin
@@ -488,6 +517,26 @@ impl Context {
     /// # Constraints
     /// The handler must implement the `DynEventHandler` trait.
     pub fn register_event_dyn(&self, event_type: &'static str, handler: &Arc<dyn DynEventHandler>) {
+        use super::events::player::PlayerInventorySlotChangeEvent;
+
+        // A late subscriber needs the state before the first interaction.
+        let registration =
+            (event_type == PlayerInventorySlotChangeEvent::get_name_static()).then(|| {
+                self.plugin_manager
+                    .slot_listener_registration
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
+        if registration.is_some()
+            && !self
+                .plugin_manager
+                .has_handlers::<PlayerInventorySlotChangeEvent>()
+            && !self.is_closed()
+        {
+            for player in self.server.get_all_players() {
+                player.snapshot_inventory_slots();
+            }
+        }
         self.plugin_manager
             .register_dyn_if(event_type, handler, || !self.is_closed());
     }

@@ -24,6 +24,7 @@ interface player {
     use %world.{ray-trace-block-result};
     use %world.{ray-trace-entity-result};
     use gui.{gui};
+    use gui.{inventory-view};
     use inventory.{inventory};
     use inventory.{player-inventory};
     use item-stack.{item-stack};
@@ -538,6 +539,16 @@ interface player {
         text-filtering: bool,
         /// Whether the player wants to appear in the server list.
         server-listing: bool,
+    }
+
+    /// Command failure with the original localized component and, when available,
+    /// the command input and UTF-8 byte offset where parsing failed.
+    @since(version = 0.3.0)
+    record command-failure {
+        kind: string,
+        message-json: string,
+        input: option<string>,
+        cursor: option<u32>,
     }
 
     /// Why the server rejected a player message or slash command.
@@ -1065,6 +1076,14 @@ interface player {
         set-tab-list-name: func(name: option<text-component>);
         /// Executes a command as this player, checking permissions and returning true if parsed successfully.
         perform-command: async func(command: string) -> bool;
+        /// Executes with normal sender feedback. A successful result may be zero.
+        /// Forked commands return the number of successful branches. Zero can mean
+        /// no targets or all branches failed. The result does not identify failed targets.
+        @since(version = 0.3.0)
+        try-perform-command: async func(command: string) -> result<s32, command-failure>;
+        /// Resends the visible command tree after changing this player's permissions.
+        @since(version = 0.3.0)
+        refresh-commands: async func();
         /// Makes the player send a chat message, or executes a command if it begins with '/'.
         chat: async func(message: string);
         /// Like chat, but reports why a message or slash command was rejected.
@@ -1191,6 +1210,12 @@ interface player {
         respawn: async func();
         /// Opens a GUI for the player.
         open-gui: async func(gui-ref: gui);
+        /// Opens a shared GUI and returns this player's view unless opening was cancelled.
+        @since(version = 0.3.0)
+        try-open-gui: async func(gui-ref: borrow<gui>) -> option<inventory-view>;
+        /// Returns the current container or personal inventory view.
+        @since(version = 0.3.0)
+        inventory-view: func() -> option<inventory-view>;
         /// Closes the player's currently open container or GUI screen.
         close-inventory: async func();
         /// Returns whether the player currently has an external container or GUI screen open.

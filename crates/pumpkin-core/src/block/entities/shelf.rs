@@ -1,4 +1,5 @@
 use crate::block::entities::BlockEntity;
+use crate::block::entities::BlockEntityChanges;
 use crate::world::{World, game_event::GameEventContext};
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
@@ -14,7 +15,7 @@ pub struct ShelfBlockEntity {
     pub position: BlockPos,
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
     pub align_items_to_bottom: AtomicBool,
-    pub dirty: AtomicBool,
+    pub changes: BlockEntityChanges,
     world: OnceLock<Weak<World>>,
 }
 
@@ -66,12 +67,8 @@ impl BlockEntity for ShelfBlockEntity {
         self.mark_dirty();
     }
 
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
@@ -135,7 +132,7 @@ impl ShelfBlockEntity {
             position,
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             align_items_to_bottom: AtomicBool::new(false),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
             world: OnceLock::new(),
         }
     }
@@ -161,7 +158,8 @@ impl ShelfBlockEntity {
 
     /// Vanilla `ShelfBlockEntity.setChanged(@Nullable Holder<GameEvent>)`.
     pub fn mark_dirty_with_event(&self, event: Option<GameEvent>) {
-        self.dirty.store(true, Ordering::Relaxed);
+        // The comparators are updated below, not by the flush.
+        self.changes.mark_unsaved();
         if let Some(world) = self.world.get().and_then(Weak::upgrade) {
             let state = world.get_block_state(&self.position);
             world.update_neighbour_for_output_signal(&self.position, state.id.to_block());
@@ -256,7 +254,7 @@ impl Inventory for ShelfBlockEntity {
 
     /// Vanilla only calls `setItem` for an emptied slot, `update_stack` already covers that.
     fn mark_restored(&self) {
-        self.dirty.store(true, Ordering::Relaxed);
+        self.changes.mark_unsaved();
     }
 
     fn as_any(&self) -> &dyn Any {

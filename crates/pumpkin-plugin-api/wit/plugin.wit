@@ -3570,10 +3570,10 @@ interface command {
     use item-stack.{item-stack};
     use server.{difficulty};
     use server.{server};
-    use %world.{entity};
     use block-entity.{command-block-entity};
     use player.{player};
     use text.{text-component};
+    use %world.{entity};
     use %world.{%world};
 
     variant command-error {
@@ -3770,6 +3770,19 @@ interface command {
         upper-bound(tuple<number, number>),
     }
 
+    /// The effective execution context after redirects such as /execute as and at.
+    /// The command sender remains the original output recipient.
+    @since(version = 0.3.0)
+    record command-context {
+        input: string,
+        executor: option<entity>,
+        %world: option<%world>,
+        position: position,
+        rotation: tuple<f32, f32>,
+        anchor: entity-anchor,
+        silent: bool,
+    }
+
     resource command {
         /// First name is primary, rest are aliases
         constructor(names: list<string>, description: string);
@@ -3780,10 +3793,25 @@ interface command {
     resource command-node {
         literal: static func(name: string) -> command-node;
         argument: static func(name: string, %type: argument-type) -> command-node;
+        /// Validates a string argument with handle-command before execution. The handler receives
+        /// the parsed string under name and returns a positive value to accept it or an error.
+        @since(version = 0.3.0)
+        custom-with-handler-id: static func(name: string, kind: string-type, handler-id: u32) -> command-node;
+        /// A single-word argument validated and suggested by the host.
+        @since(version = 0.3.0)
+        choices: static func(name: string, values: list<string>) -> result<command-node, string>;
         then: func(node: command-node);
         execute-with-handler-id: func(handler-id: u32);
+        /// Java handles literal completion locally. Literal providers run only when the
+        /// request reaches the server. For dynamic Java completions use an argument.
         suggest-with-handler-id: func(handler-id: u32);
+        /// Calls handle-command with no arguments. A positive result permits use.
+        /// The context includes the input during parsing and an empty input when listing commands.
+        /// Keep predicates side-effect free. Prefer require-permission for permission checks.
         require-with-handler-id: func(handler-id: u32);
+        /// Requires the given permission to use this node or see it in command suggestions.
+        @since(version = 0.3.0)
+        require-permission: func(permission: string);
     }
 
     resource command-sender {
@@ -3810,7 +3838,23 @@ interface command {
 
     resource consumed-args {
         get-value: func(key: string) -> arg;
+        /// Distinguishes a missing argument from an empty string.
+        @since(version = 0.3.0)
+        try-get-value: func(key: string) -> option<arg>;
+        /// Returns the resolved targets of an entity or entities argument, including non-players.
+        @since(version = 0.3.0)
+        get-entities: func(key: string) -> option<list<entity>>;
+        @since(version = 0.3.0)
+        context: func() -> command-context;
     }
+
+    /// Opt into handler cleanup before registering callbacks.
+    ///
+    /// Each pair contains the ID and a flag indicating a suggestion handler.
+    /// Use a fresh ID for each attachment.
+    /// Collection waits until every dispatcher snapshot has released the handler.
+    @since(version = 0.3.0)
+    take-released-handlers: func() -> list<tuple<u32, bool>>;
 }
 
 // common.wit
@@ -4163,6 +4207,12 @@ interface context {
         /// * `command`: The command definition.
         /// * `permission`: The required permission node to execute this command.
         register-command: async func(command: command, permission: string);
+        /// Returns a conflict instead of replacing an existing command or alias.
+        @since(version = 0.3.0)
+        try-register-command: async func(command: command, permission: string) -> result<_, string>;
+        /// Removes a command belonging to this plugin. Its aliases are removed too.
+        @since(version = 0.3.0)
+        unregister-command: async func(name: string) -> bool;
         /// Resends the command tree to all currently connected players.
         reload-commands-for-everyone: async func();
         /// Registers a permission node with the server.
@@ -5101,6 +5151,50 @@ interface event {
         unknown,
     }
 
+    /// Requested inventory operation before checking slot restrictions.
+    enum inventory-action {
+        pickup,
+        place,
+        exchange,
+        quick-move,
+        hotbar-swap,
+        offhand-swap,
+        clone-stack,
+        drop,
+        collect,
+        nothing,
+    }
+
+    enum inventory-target {
+        container,
+        player,
+        outside,
+    }
+
+    enum inventory-close-reason {
+        player,
+        server,
+        replacement,
+        disconnect,
+    }
+
+    /// How items are distributed across slots in a completed drag.
+    enum inventory-drag-type {
+        even,
+        single,
+        creative-clone,
+    }
+
+    /// What triggered a committed change in a plugin menu.
+    enum inventory-change-cause {
+        player-click,
+        player-drag,
+        quick-move,
+        swap,
+        drop,
+        bedrock-request,
+    }
+
     /// Why a player is teleported.
     enum teleport-cause {
         ender-pearl,
@@ -5506,6 +5600,7 @@ interface event {
     }
 
     /// Event that is triggered when a player clicks in an inventory.
+    /// On Java, a drag over several slots only fires the inventory drag event, so protected menus must cancel both.
     record inventory-click-event {
         /// The player who performed the interaction.
         player: player,
@@ -5527,12 +5622,29 @@ interface event {
         cancelled: bool
     }
 
+    record inventory-click-details {
+        view-id: u64,
+        gui-id: option<u64>,
+        slot-target: inventory-target,
+        /// Index in the underlying inventory. The legacy slot field remains a raw index.
+        local-slot: option<u32>,
+        action: inventory-action,
+        /// Plugin-defined button ID, when present.
+        button-id: option<u32>
+    }
+
     /// Event that is triggered when a player closes an inventory.
     record inventory-close-event {
         /// The player who closed the inventory.
         player: player,
         /// The window type of the inventory that was closed.
         window-type: option<screen>
+    }
+
+    record inventory-close-details {
+        view-id: u64,
+        gui-id: option<u64>,
+        reason: inventory-close-reason
     }
 
     /// An event that occurs when a block's redstone level changes.
@@ -6463,11 +6575,30 @@ interface event {
         cancelled: bool
     }
 
-    /// An event that occurs when a player drags items across inventory slots.
+    record inventory-open-details {
+        view-id: u64,
+        gui-id: option<u64>
+    }
+
+    /// An event that occurs when a player drags items across multiple inventory slots.
     record inventory-drag-event {
         /// The player dragging items.
         player: player,
         cancelled: bool
+    }
+
+    record inventory-drag-details {
+        view-id: u64,
+        gui-id: option<u64>,
+        drag-type: inventory-drag-type,
+        /// Selected raw slots at the end of a drag.
+        raw-slots: list<u32>,
+        /// Cursor stack before the drag is applied.
+        old-cursor: option<item-stack>,
+        /// Proposed cursor stack after the drag is applied.
+        new-cursor: option<item-stack>,
+        /// Proposed resulting stacks parallel to `raw_slots`.
+        new-items: list<item-stack>
     }
 
     /// An event that occurs when a player crafts an item.
@@ -6566,11 +6697,16 @@ interface event {
         cancelled: bool
     }
 
-    /// Base event triggered during inventory interaction.
+    /// An event that occurs when a player interacts with an inventory.
     record inventory-interact-event {
         /// The player interacting with the inventory.
         player: player,
         cancelled: bool
+    }
+
+    record inventory-interact-details {
+        view-id: u64,
+        gui-id: option<u64>
     }
 
     /// An event that occurs when an item is moved between inventories.
@@ -6585,6 +6721,11 @@ interface event {
         /// The quantity of item moved.
         item-amount: u32,
         cancelled: bool
+    }
+
+    record inventory-move-item-details {
+        /// Full item stack (preserving data components) being moved.
+        item: option<item-stack>
     }
 
     /// An event that occurs when a container (like a hopper) picks up an item entity.
@@ -8167,6 +8308,39 @@ interface event {
         kick-message: text-component
     }
 
+    /// Slots observed to change during an interaction with a plugin menu.
+    record inventory-contents-change-event {
+        player: player,
+        view-id: u64,
+        gui-id: option<u64>,
+        cause: inventory-change-cause,
+        /// Changed slots in the plugin inventory, in ascending order.
+        slots: list<u32>,
+        /// Previous stacks parallel to `slots`.
+        old-items: list<option<item-stack>>,
+        /// New stacks parallel to `slots`.
+        new-items: list<option<item-stack>>
+    }
+
+    /// Fired when a Java player clicks a container button (e.g. plugin GUI button packet,
+    /// enchantment option, lectern page/take, loom pattern, or stonecutter recipe).
+    record inventory-button-click-event {
+        player: player,
+        view-id: u64,
+        gui-id: option<u64>,
+        button-id: u32,
+        cancelled: bool
+    }
+
+    /// Fired after a slot in a player's inventory (0..36 main storage, 36..40 armor
+    /// `[boots, leggings, chestplate, helmet]`, 40 offhand) changes.
+    record player-inventory-slot-change-event {
+        player: player,
+        slot: u32,
+        old-item: option<item-stack>,
+        new-item: option<item-stack>
+    }
+
     enum event-type {
         player-join,
         player-leave,
@@ -8456,6 +8630,9 @@ interface event {
         player-chat-render,
         player-chat-viewer,
         player-authentication-failed,
+        inventory-contents-change,
+        inventory-button-click,
+        player-inventory-slot-change,
     }
 
     resource event {
@@ -8536,9 +8713,15 @@ interface event {
 
         get-inventory-click: func() -> result<inventory-click-event>;
         set-inventory-click: func(data: inventory-click-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        inventory-click-details: func() -> result<inventory-click-details>;
+        set-inventory-click-details: func(data: inventory-click-details) -> result;
 
         get-inventory-close: func() -> result<inventory-close-event>;
         set-inventory-close: func(data: inventory-close-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        inventory-close-details: func() -> result<inventory-close-details>;
+        set-inventory-close-details: func(data: inventory-close-details) -> result;
 
         get-block-redstone: func() -> result<block-redstone-event>;
         set-block-redstone: func(data: block-redstone-event) -> result;
@@ -8818,9 +9001,15 @@ interface event {
 
         get-inventory-open: func() -> result<inventory-open-event>;
         set-inventory-open: func(data: inventory-open-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        inventory-open-details: func() -> result<inventory-open-details>;
+        set-inventory-open-details: func(data: inventory-open-details) -> result;
 
         get-inventory-drag: func() -> result<inventory-drag-event>;
         set-inventory-drag: func(data: inventory-drag-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        inventory-drag-details: func() -> result<inventory-drag-details>;
+        set-inventory-drag-details: func(data: inventory-drag-details) -> result;
 
         get-craft-item: func() -> result<craft-item-event>;
         set-craft-item: func(data: craft-item-event) -> result;
@@ -8851,9 +9040,15 @@ interface event {
 
         get-inventory-interact: func() -> result<inventory-interact-event>;
         set-inventory-interact: func(data: inventory-interact-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        inventory-interact-details: func() -> result<inventory-interact-details>;
+        set-inventory-interact-details: func(data: inventory-interact-details) -> result;
 
         get-inventory-move-item: func() -> result<inventory-move-item-event>;
         set-inventory-move-item: func(data: inventory-move-item-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        inventory-move-item-details: func() -> result<inventory-move-item-details>;
+        set-inventory-move-item-details: func(data: inventory-move-item-details) -> result;
 
         get-inventory-pickup-item: func() -> result<inventory-pickup-item-event>;
         set-inventory-pickup-item: func(data: inventory-pickup-item-event) -> result;
@@ -9325,6 +9520,15 @@ interface event {
 
         get-player-authentication-failed: func() -> result<player-authentication-failed-event>;
         set-player-authentication-failed: func(data: player-authentication-failed-event) -> result;
+
+        get-inventory-contents-change: func() -> result<inventory-contents-change-event>;
+        set-inventory-contents-change: func(data: inventory-contents-change-event) -> result;
+
+        get-inventory-button-click: func() -> result<inventory-button-click-event>;
+        set-inventory-button-click: func(data: inventory-button-click-event) -> result;
+
+        get-player-inventory-slot-change: func() -> result<player-inventory-slot-change-event>;
+        set-player-inventory-slot-change: func(data: player-inventory-slot-change-event) -> result;
     }
 }
 
@@ -9946,18 +10150,93 @@ interface gametest {
 // Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
 interface gui {
+    use common.{block-pos};
     use common.{click-type};
     use screens.{screen};
+    use uuid.{uuid};
     use inventory.{inventory};
     use item-stack.{item-stack};
     use text.{text-component};
 
+    /// Take and put permissions for an interactive GUI slot.
+    @since(version = 0.3.0)
+    record slot-access {
+        take: bool,
+        put: bool,
+    }
+
+    /// Per-slot policy for a plugin-owned GUI slot.
+    @since(version = 0.3.0)
+    variant slot-policy {
+        /// Inherit the GUI's default grab and put flags.
+        inherit,
+        /// Read-only display slot (no take, no put, no button ID).
+        locked,
+        /// Read-only display slot that attaches a plugin-defined button ID to click details.
+        button(u32),
+        /// Interactive slot with explicit take and put permissions.
+        interactive(slot-access),
+        /// Temporary deposit/output slot returned to its viewer on close.
+        /// The slot must start empty and restricts the menu to one viewer at a time.
+        /// Pass true to allow depositing, or false for a take-only output slot.
+        return-slot(bool),
+    }
+
+    /// Per-viewer override for a locked GUI slot.
+    @since(version = 0.3.0)
+    record display-item {
+        /// None renders an empty slot.
+        item: option<item-stack>,
+        /// Optional per-viewer button ID override.
+        button: option<u32>,
+    }
+
+    /// Display patch operation for a locked GUI slot.
+    @since(version = 0.3.0)
+    variant display-patch {
+        /// Show a viewer-private icon and optional button ID.
+        show(display-item),
+        /// Restore the shared GUI slot contents and base slot policy.
+        reset,
+    }
+
+    @since(version = 0.3.0)
+    record slot-display-patch {
+        slot: u32,
+        patch: display-patch,
+    }
+
+    /// Error returned by checked `InventoryView` mutations.
+    @since(version = 0.3.0)
+    enum view-error {
+        closed,
+        busy,
+        unsupported,
+        invalid-slot,
+        interactive-slot,
+        duplicate-slot,
+    }
+
+    @since(version = 0.3.0)
+    record view-slot {
+        /// True for the player's storage or equipment.
+        player-inventory: bool,
+        /// None for synthetic slots without a backing inventory index.
+        local-slot: option<u32>,
+    }
+
     resource gui {
         constructor(%type: screen, title: text-component);
+        /// Stable ID identifying this shared GUI across all viewers and events.
+        @since(version = 0.3.0)
+        id: func() -> u64;
         /// Returns the underlying inventory handle for this GUI.
         get-inventory: async func() -> inventory;
         set-item: async func(slot: u32, item: item-stack);
         get-item: async func(slot: u32) -> option<item-stack>;
+        /// Clears a single slot in this GUI.
+        @since(version = 0.3.0)
+        clear-slot: async func(slot: u32);
         /// Returns the type of this GUI.
         get-type: async func() -> screen;
         /// Returns the title of this GUI.
@@ -9974,6 +10253,72 @@ interface gui {
         set-allow-put-items: async func(allow: bool);
         /// Returns whether players can put items into the inventory from their own.
         get-allow-put-items: async func() -> bool;
+        /// Sets the slot policy for one GUI slot on future opens.
+        /// Fails if the slot is out of bounds, a return slot is non-empty, or any viewer has the GUI open.
+        @since(version = 0.3.0)
+        set-slot-policy: async func(slot: u32, policy: slot-policy) -> bool;
+        /// Returns active open views for this GUI.
+        @since(version = 0.3.0)
+        views: async func() -> list<inventory-view>;
+    }
+
+    resource inventory-view {
+        /// Identifies this session even if the client reuses a window ID.
+        @since(version = 0.3.0)
+        id: func() -> u64;
+        /// Returns the shared plugin GUI ID when this view was opened from a `Gui`.
+        @since(version = 0.3.0)
+        gui-id: func() -> option<u64>;
+        /// False when the player disconnected or switched to another view.
+        @since(version = 0.3.0)
+        is-current: func() -> bool;
+        /// UUID of the player viewing this screen, if the view is still current.
+        @since(version = 0.3.0)
+        viewer-uuid: func() -> option<uuid>;
+        /// Current display title of the open screen, if available.
+        @since(version = 0.3.0)
+        title: func() -> option<text-component>;
+        /// World block position that backs this open container screen, if any.
+        @since(version = 0.3.0)
+        block-pos: func() -> option<block-pos>;
+        /// Client synchronization counter. This wraps and is not a storage version.
+        @since(version = 0.3.0)
+        revision: func() -> option<u32>;
+        @since(version = 0.3.0)
+        screen: func() -> option<screen>;
+        @since(version = 0.3.0)
+        slot-count: func() -> option<u32>;
+        /// Resolves a raw menu slot using its actual backing inventory.
+        @since(version = 0.3.0)
+        resolve-slot: func(raw-slot: u32) -> option<view-slot>;
+        /// The upper backing inventory for plugin menus and storage/workstation containers.
+        /// Plugin menu handles expire on close. Use the GUI inventory for persistent access.
+        @since(version = 0.3.0)
+        top: func() -> option<inventory>;
+        /// The player's main inventory, including the hotbar.
+        @since(version = 0.3.0)
+        bottom: func() -> option<inventory>;
+        @since(version = 0.3.0)
+        item: func(raw-slot: u32) -> option<item-stack>;
+        @since(version = 0.3.0)
+        cursor: func() -> option<item-stack>;
+        /// Sets the cursor stack only if this view is still current, syncing to Java and Bedrock clients.
+        @since(version = 0.3.0)
+        set-cursor: async func(item: option<item-stack>) -> result<_, view-error>;
+        /// Updates or resets locked display slots for this viewer only.
+        /// Rejects duplicate, interactive or out-of-range slots.
+        @since(version = 0.3.0)
+        patch-display: async func(changes: list<slot-display-patch>) -> result<_, view-error>;
+        /// Retitles a Java plugin menu without replacing the session or cursor.
+        @since(version = 0.3.0)
+        set-title: func(title: text-component) -> result<_, view-error>;
+        /// Sends a container property update (e.g. furnace progress, brewing time, lectern page)
+        /// to this viewer when the view is a plugin menu.
+        @since(version = 0.3.0)
+        set-property: func(property: u16, value: s16) -> result<_, view-error>;
+        /// Closes this view only if it is still the player's active view.
+        @since(version = 0.3.0)
+        close: async func() -> result<_, view-error>;
     }
 }
 
@@ -10004,9 +10349,63 @@ interface inventory {
     use common.{hand};
     use item-stack.{item-stack};
 
+    /// A checked slot replacement. None expects or writes an empty slot.
+    @since(version = 0.3.0)
+    record slot-change {
+        slot: u32,
+        expected: option<item-stack>,
+        replacement: option<item-stack>,
+    }
+
+    /// Both snapshots include the exact count and components before the transfer.
+    @since(version = 0.3.0)
+    record inventory-transfer {
+        source-slot: u32,
+        expected-source: item-stack,
+        destination-slot: u32,
+        expected-destination: option<item-stack>,
+        amount: u8,
+    }
+
+    /// A rejected operation leaves all involved slots untouched.
+    @since(version = 0.3.0)
+    enum transaction-error {
+        unsupported-inventory,
+        disconnected,
+        view-closed,
+        /// The container block was removed or its chunk unloaded.
+        inventory-removed,
+        /// A menu interaction or another transaction is using the inventory. Try again.
+        busy,
+        invalid-slot,
+        duplicate-slot,
+        invalid-stack,
+        invalid-amount,
+        mismatch,
+        no-space,
+    }
+
     resource inventory {
+        /// Creates a standalone virtual inventory independent of any open GUI.
+        /// Size must be between 1 and 256 slots.
+        @since(version = 0.3.0)
+        create: static func(size: u32) -> option<inventory>;
         /// Returns the number of slots in this inventory.
         get-size: func() -> u32;
+        /// Atomically replace distinct slots if all snapshots still match.
+        /// Supports player storage, ender chests, plugin inventories, and standard block containers.
+        @since(version = 0.3.0)
+        apply-checked: async func(changes: list<slot-change>) -> result<_, transaction-error>;
+        /// Move the entire requested amount only if both slots still match and it fits.
+        /// Supports player storage, ender chests, plugin inventories, and standard block containers.
+        @since(version = 0.3.0)
+        transfer-to: async func(destination: borrow<inventory>, transfer: inventory-transfer) -> result<_, transaction-error>;
+        /// Atomically validates and applies slot replacements across this inventory and `other`.
+        /// When `require-view` is provided, checks that `self`'s player (or `other`'s player when
+        /// `self` is not a player inventory) still has that view open before committing.
+        /// Rejects all changes without writing if any snapshot mismatches or lock target is invalid.
+        @since(version = 0.3.0)
+        exchange: async func(other: borrow<inventory>, self-changes: list<slot-change>, other-changes: list<slot-change>, require-view: option<u64>) -> result<_, transaction-error>;
         /// Returns true if all slots in this inventory are empty.
         is-empty: func() -> bool;
         /// Returns the item in the specified slot index, or none if empty.
@@ -10019,8 +10418,11 @@ interface inventory {
         clear: async func();
         /// Returns all items in this inventory as a list of slots.
         get-all-items: func() -> list<option<item-stack>>;
-        /// Sets all items in this inventory from a list.
+        /// Sets all items in this inventory from a list (writes prefix only; trailing slots stay untouched).
         set-all-items: async func(items: list<option<item-stack>>);
+        /// Replaces every slot in this inventory from a list, clearing any trailing slots beyond `items.len()`.
+        @since(version = 0.3.0)
+        replace-all-items: async func(items: list<option<item-stack>>);
         /// Returns all storage items in this inventory (excluding armor/offhand for player inventories).
         get-storage-contents: func() -> list<option<item-stack>>;
         /// Sets the storage items in this inventory from a list.
@@ -13672,6 +14074,7 @@ interface player {
     use %world.{ray-trace-block-result};
     use %world.{ray-trace-entity-result};
     use gui.{gui};
+    use gui.{inventory-view};
     use inventory.{inventory};
     use inventory.{player-inventory};
     use item-stack.{item-stack};
@@ -14186,6 +14589,16 @@ interface player {
         text-filtering: bool,
         /// Whether the player wants to appear in the server list.
         server-listing: bool,
+    }
+
+    /// Command failure with the original localized component and, when available,
+    /// the command input and UTF-8 byte offset where parsing failed.
+    @since(version = 0.3.0)
+    record command-failure {
+        kind: string,
+        message-json: string,
+        input: option<string>,
+        cursor: option<u32>,
     }
 
     /// Why the server rejected a player message or slash command.
@@ -14713,6 +15126,14 @@ interface player {
         set-tab-list-name: func(name: option<text-component>);
         /// Executes a command as this player, checking permissions and returning true if parsed successfully.
         perform-command: async func(command: string) -> bool;
+        /// Executes with normal sender feedback. A successful result may be zero.
+        /// Forked commands return the number of successful branches. Zero can mean
+        /// no targets or all branches failed. The result does not identify failed targets.
+        @since(version = 0.3.0)
+        try-perform-command: async func(command: string) -> result<s32, command-failure>;
+        /// Resends the visible command tree after changing this player's permissions.
+        @since(version = 0.3.0)
+        refresh-commands: async func();
         /// Makes the player send a chat message, or executes a command if it begins with '/'.
         chat: async func(message: string);
         /// Like chat, but reports why a message or slash command was rejected.
@@ -14839,6 +15260,12 @@ interface player {
         respawn: async func();
         /// Opens a GUI for the player.
         open-gui: async func(gui-ref: gui);
+        /// Opens a shared GUI and returns this player's view unless opening was cancelled.
+        @since(version = 0.3.0)
+        try-open-gui: async func(gui-ref: borrow<gui>) -> option<inventory-view>;
+        /// Returns the current container or personal inventory view.
+        @since(version = 0.3.0)
+        inventory-view: func() -> option<inventory-view>;
         /// Closes the player's currently open container or GUI screen.
         close-inventory: async func();
         /// Returns whether the player currently has an external container or GUI screen open.
@@ -15647,6 +16074,7 @@ interface server {
     use permission.{permission-level};
     use player.{ban-ip-options};
     use player.{ban-player-options};
+    use player.{command-failure};
     use player.{known-server-link};
     use player.{server-link};
     use player.{server-link-label};
@@ -15764,6 +16192,16 @@ interface server {
         player(player),
     }
 
+    /// A visible command and its usage for a specific sender.
+    @since(version = 0.3.0)
+    record command-info {
+        name: string,
+        description: string,
+        usage: string,
+        owner: option<string>,
+        aliases: list<string>,
+    }
+
     resource ban-manager {
         /// Checks if a player UUID is currently banned.
         is-player-banned: func(id: uuid) -> bool;
@@ -15835,6 +16273,18 @@ interface server {
         /// Checks if a world exists by name or dimension.
         has-world: func(name: string) -> bool;
         execute-command: async func(command: string, sender: command-sender);
+        /// Executes with normal sender feedback. A successful result may be zero.
+        /// Forked commands return the number of successful branches. Zero can mean
+        /// no targets or all branches failed. The result does not identify failed targets.
+        @since(version = 0.3.0)
+        try-execute-command: async func(command: string, sender: command-sender) -> result<s32, command-failure>;
+        /// Checks syntax and requirements without running the command or sending feedback.
+        /// Execution-time errors such as missing targets are not checked.
+        @since(version = 0.3.0)
+        validate-command: async func(command: string, sender: command-sender) -> result<_, command-failure>;
+        /// Lists only commands and aliases available to this sender.
+        @since(version = 0.3.0)
+        commands: async func(sender: command-sender) -> list<command-info>;
         /// Creates or loads a world by its name and dimension.
         /// If a world with the given name already exists, it will be returned.
         create-world: async func(name: string, dimension: dimension) -> %world;

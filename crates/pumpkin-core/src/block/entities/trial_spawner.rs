@@ -1,8 +1,5 @@
 use rustc_hash::FxHashSet;
-use std::sync::{
-    Arc, Mutex, OnceLock, Weak,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use pumpkin_data::block_properties::{Facing, TrialSpawnerLikeProperties, TrialSpawnerState};
 use pumpkin_data::effect::StatusEffect;
@@ -23,7 +20,7 @@ use rand::RngExt;
 use rand::seq::IndexedRandom;
 use uuid::Uuid;
 
-use super::{BlockEntity, spawn_data::SpawnData};
+use super::{BlockEntity, BlockEntityChanges, spawn_data::SpawnData};
 use crate::block::blocks::redstone::dispenser::DispenserBlock;
 use crate::entity::{EntityBase, living::LivingEntity};
 use crate::world::{World, game_event::GameEventContext};
@@ -51,42 +48,44 @@ impl TrialSpawnerFlameParticle {
     }
 }
 
-/// Player detector strategies for the trial spawner.
+/// Player detector strategies for trial spawners and vaults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PlayerDetector {
     #[default]
     NoCreativePlayers,
+    IncludingCreativePlayers,
     Sheep,
 }
 
 impl PlayerDetector {
     #[must_use]
     pub fn detect(&self, world: &World, spawner_pos: BlockPos, range: i32) -> Vec<Uuid> {
-        self.detect_players(world, spawner_pos, range, false)
+        self.detect_players(world, spawner_pos, f64::from(range), false)
     }
 
-    fn detect_players(
+    pub(super) fn detect_players(
         self,
         world: &World,
         spawner_pos: BlockPos,
-        range: i32,
+        range: f64,
         require_line_of_sight: bool,
     ) -> Vec<Uuid> {
         let center = spawner_pos.to_centered_f64();
-        let max_dist_sq = f64::from(range).powi(2);
+        let max_dist_sq = range.powi(2);
         let can_see_spawner = |eye_pos| {
             !require_line_of_sight || TrialSpawner::in_line_of_sight(world, center, eye_pos)
         };
 
         match self {
-            Self::NoCreativePlayers => {
+            Self::NoCreativePlayers | Self::IncludingCreativePlayers => {
                 let players = world.players.load();
                 players
                     .iter()
                     .filter_map(|player| {
                         let mode = player.gamemode.load();
-                        if mode == pumpkin_util::GameMode::Creative
-                            || mode == pumpkin_util::GameMode::Spectator
+                        if mode == pumpkin_util::GameMode::Spectator
+                            || (self == Self::NoCreativePlayers
+                                && mode == pumpkin_util::GameMode::Creative)
                         {
                             return None;
                         }
@@ -767,7 +766,7 @@ impl TrialSpawner {
         if let Some(entity) = world.get_live_block_entity(&pos)
             && let Some(trial) = entity.as_any().downcast_ref::<TrialSpawnerBlockEntity>()
         {
-            trial.dirty.store(true, Ordering::Relaxed);
+            trial.changes.mark_unsaved();
         }
         world
             .level
@@ -801,9 +800,9 @@ impl TrialSpawner {
         }
 
         let range = self.config.required_player_range;
-        let visible_players = self
-            .player_detector
-            .detect_players(world, spawner_pos, range, true);
+        let visible_players =
+            self.player_detector
+                .detect_players(world, spawner_pos, f64::from(range), true);
         let mut became_ominous = false;
 
         if !self.is_ominous {
@@ -1525,7 +1524,7 @@ pub struct TrialSpawnerBlockEntity {
     pub position: BlockPos,
     pub trial_spawner: Mutex<TrialSpawner>,
     world: OnceLock<Weak<World>>,
-    dirty: AtomicBool,
+    changes: BlockEntityChanges,
 }
 
 impl BlockEntity for TrialSpawnerBlockEntity {
@@ -1571,17 +1570,13 @@ impl BlockEntity for TrialSpawnerBlockEntity {
         Self {
             position,
             world: OnceLock::new(),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
             trial_spawner: Mutex::new(spawner),
         }
     }
 
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
+    fn changes(&self) -> Option<&BlockEntityChanges> {
+        Some(&self.changes)
     }
 
     fn has_unsaved_changes(&self, saved: &NbtCompound) -> bool {
@@ -1644,7 +1639,7 @@ impl TrialSpawnerBlockEntity {
         Self {
             position,
             world: OnceLock::new(),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
             trial_spawner: Mutex::new(TrialSpawner::default()),
         }
     }
@@ -1654,7 +1649,7 @@ impl TrialSpawnerBlockEntity {
         Self {
             position,
             world: OnceLock::new(),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
             trial_spawner: Mutex::new(TrialSpawner::new(config, PlayerDetector::default())),
         }
     }
@@ -1793,7 +1788,7 @@ mod tests {
         let spawner = Arc::new(TrialSpawnerBlockEntity {
             position: pos,
             world: OnceLock::new(),
-            dirty: AtomicBool::new(false),
+            changes: BlockEntityChanges::new(),
             trial_spawner: Mutex::new(trial),
         });
         world.add_block_entity(spawner.clone());
@@ -1836,6 +1831,20 @@ mod tests {
             }
         }
         assert_eq!(spawn_count(), 1);
+        // The chunk sender reads this snapshot, so the flush has to see the spawn.
+        world.flush_block_entities();
+        let saved_spawns = world
+            .level
+            .read_chunk_sync(&pos.chunk_position(), |chunk| {
+                chunk
+                    .pending_block_entities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&pos)
+                    .and_then(|nbt| nbt.get_int("total_mobs_spawned"))
+            })
+            .flatten();
+        assert_eq!(saved_spawns, Some(1));
         let placements = std::mem::take(
             &mut *events
                 .placements

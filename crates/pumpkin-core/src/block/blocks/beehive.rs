@@ -58,7 +58,7 @@ impl BeehiveBlock {
         broken_block: &Block,
         state_id: BlockStateId,
     ) -> Option<ItemStack> {
-        if !broken_block.has_tag(&tag::Block::MINECRAFT_BEEHIVES)
+        if !broken_block.has_built_in_tag(&tag::Block::MINECRAFT_BEEHIVES)
             || !world.level_info.load().game_rules.block_drops
         {
             return None;
@@ -230,7 +230,7 @@ impl BeehiveBlock {
         player: Option<&Arc<Player>>,
     ) -> bool {
         if (player.is_some() || source.is_some_and(Self::releases_bees_on_drop))
-            && Block::from_state_id(state).has_tag(&tag::Block::MINECRAFT_BEEHIVES)
+            && Block::from_state_id(state).has_built_in_tag(&tag::Block::MINECRAFT_BEEHIVES)
             && let Some(entity) = world.get_block_entity(pos)
             && let Some(hive) = entity.as_any().downcast_ref::<BeehiveBlockEntity>()
         {
@@ -245,7 +245,7 @@ impl BeehiveBlock {
     }
 
     pub(crate) fn releases_bees_when_mined(block: &Block, tool: &ItemStack) -> bool {
-        block.has_tag(&tag::Block::MINECRAFT_BEEHIVES)
+        block.has_built_in_tag(&tag::Block::MINECRAFT_BEEHIVES)
             && !tool
                 .has_enchantment_tag(&tag::Enchantment::MINECRAFT_PREVENTS_BEE_SPAWNS_WHEN_MINING)
     }

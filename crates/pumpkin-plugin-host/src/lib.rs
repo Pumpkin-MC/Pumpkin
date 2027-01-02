@@ -8,6 +8,7 @@ pub mod block_entity;
 pub mod boss_bar;
 pub mod chat;
 pub mod command;
+mod command_args;
 pub mod common;
 pub mod context;
 pub mod datapack;

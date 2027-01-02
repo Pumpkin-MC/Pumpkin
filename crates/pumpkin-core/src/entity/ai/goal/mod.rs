@@ -132,6 +132,13 @@ pub struct GoalReach {
     pub players: f64,
     /// Highest speed modifier it passes to navigation.
     pub speed: f64,
+    /// Minimum horizontal movement input magnitude the goal can request (e.g. strafing).
+    pub min_input: f64,
+    /// Additional `(horizontal, vertical)` motion impulse imparted directly by the goal
+    /// (e.g. `LeapAtTargetGoal::start()`).
+    pub extra_motion: (f64, f64),
+    pub block_reads: f64,
+    pub can_knock_back: bool,
     pub changes_blocks: bool,
     /// Entities and players touched at any distance.
     pub links: Vec<i32>,
@@ -142,8 +149,19 @@ impl GoalReach {
         self.entities = self.entities.max(other.entities);
         self.players = self.players.max(other.players);
         self.speed = self.speed.max(other.speed);
+        self.min_input = self.min_input.max(other.min_input);
+        self.extra_motion.0 += other.extra_motion.0;
+        self.extra_motion.1 += other.extra_motion.1;
+        self.block_reads = self.block_reads.max(other.block_reads);
+        self.can_knock_back |= other.can_knock_back;
         self.changes_blocks |= other.changes_blocks;
-        self.links.extend(other.links);
+        if !other.links.is_empty() {
+            if self.links.is_empty() {
+                self.links = other.links;
+            } else {
+                self.links.extend(other.links);
+            }
+        }
     }
 }
 

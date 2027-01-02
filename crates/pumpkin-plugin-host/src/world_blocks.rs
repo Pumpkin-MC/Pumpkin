@@ -584,7 +584,7 @@ pub fn is_block_id_in_tag(block_id: u16, tag: &str) -> bool {
 #[must_use]
 pub fn get_blocks_in_tag(tag: &str) -> Vec<String> {
     InternalBlock::get_tag_values(tag)
-        .map(|vals| vals.iter().map(|s| (*s).to_string()).collect())
+        .map(|vals| vals.iter().map(str::to_string).collect())
         .unwrap_or_default()
 }
 
@@ -604,7 +604,7 @@ pub fn get_block_ids_in_tag(tag: &str) -> Vec<u16> {
                 None
             }
         });
-    ids.map(<[u16]>::to_vec).unwrap_or_default()
+    ids.map(|ids| ids.to_vec()).unwrap_or_default()
 }
 
 /// Returns all block tags that the block with `block-name` belongs to.
@@ -615,10 +615,11 @@ pub fn get_block_tags(block_name: &str) -> Vec<String> {
         return Vec::new();
     };
     let block_id = block.id.as_u16();
-    pumpkin_data::tag::get_latest_map(pumpkin_data::tag::RegistryKey::Block)
-        .entries()
-        .filter(|(_, tag)| tag.1.contains(&block_id))
-        .map(|(name, _)| (*name).to_string())
+    pumpkin_data::loaded_tags::snapshot()
+        .all(pumpkin_data::tag::RegistryKey::Block)
+        .into_iter()
+        .filter(|(_, ids)| ids.contains(&block_id))
+        .map(|(name, _)| name.to_string())
         .collect()
 }
 
@@ -640,7 +641,7 @@ pub fn is_entity_type_in_tag(entity_type_name: &str, tag: &str) -> bool {
 #[must_use]
 pub fn get_entity_types_in_tag(tag: &str) -> Vec<String> {
     pumpkin_data::entity::EntityType::get_tag_values(tag)
-        .map(|vals| vals.iter().map(|s| (*s).to_string()).collect())
+        .map(|vals| vals.iter().map(str::to_string).collect())
         .unwrap_or_default()
 }
 
@@ -655,9 +656,10 @@ pub fn get_entity_type_tags(entity_type_name: &str) -> Vec<String> {
         return Vec::new();
     };
     let entity_id = entity_type.id;
-    pumpkin_data::tag::get_latest_map(pumpkin_data::tag::RegistryKey::EntityType)
-        .entries()
-        .filter(|(_, tag)| tag.1.contains(&entity_id))
-        .map(|(tag_name, _)| (*tag_name).to_string())
+    pumpkin_data::loaded_tags::snapshot()
+        .all(pumpkin_data::tag::RegistryKey::EntityType)
+        .into_iter()
+        .filter(|(_, ids)| ids.contains(&entity_id))
+        .map(|(tag_name, _)| tag_name.to_string())
         .collect()
 }
