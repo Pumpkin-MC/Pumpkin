@@ -372,7 +372,12 @@ fn assert_exposure_brick_parity(world: &Arc<World>, next: &mut impl FnMut() -> u
     }
     world.set_block_state(
         &BlockPos::new(center_block.0.x + 2, center_block.0.y, center_block.0.z),
-        Block::STONE.default_state.id,
+        Block::STONE_SLAB.default_state.id,
+        BlockFlags::FORCE_STATE,
+    );
+    world.set_block_state(
+        &BlockPos::new(center_block.0.x + 2, center_block.0.y + 1, center_block.0.z),
+        Block::BAMBOO.default_state.id,
         BlockFlags::FORCE_STATE,
     );
     let explosion = Explosion::new(4.0, center, BlockInteraction::Destroy);

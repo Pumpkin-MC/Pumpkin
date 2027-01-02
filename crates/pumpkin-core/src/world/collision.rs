@@ -230,6 +230,7 @@ impl World {
             .is_some();
 
         if min_x <= max_x && min_y <= max_y && min_z <= max_z {
+            let top_y = self.get_top_y();
             let min_cx = min_x >> 4;
             let max_cx = max_x >> 4;
             let min_cz = min_z >> 4;
@@ -248,6 +249,7 @@ impl World {
                             entity,
                             ignored,
                             has_liquid_collision,
+                            top_y,
                             [x0, min_y, z0],
                             [x1, max_y, z1],
                             &mut collisions,
@@ -420,6 +422,7 @@ impl World {
         entity: &dyn EntityBase,
         ignored: Option<(BlockPos, Option<BlockPos>)>,
         has_liquid_collision: bool,
+        top_y: i32,
         min: [i32; 3],
         max: [i32; 3],
         collisions: &mut Vec<BoundingBox>,
@@ -490,15 +493,9 @@ impl World {
                             }
                         } else if block == &Block::LAVA || block == &Block::WATER {
                             if has_liquid_collision {
-                                // Read the block above directly from `sections` to avoid re-entering
-                                // `read_chunk_sync` / `block_sections.read()` on the same chunk.
-                                let above_state = if ry + 1 < BlockPalette::SIZE {
-                                    section.get(rx, ry + 1, rz)
-                                } else {
-                                    sections
-                                        .get(sec_idx + 1)
-                                        .map_or(BlockStateId::AIR, |next| next.get(rx, 0, rz))
-                                };
+                                let above_state = Self::section_above_state(
+                                    &sections, sec_idx, section, rx, ry, rz, y, top_y,
+                                );
                                 if let Some(shape) = Self::liquid_collision_shape_for_entity(
                                     entity,
                                     &pos,
@@ -527,6 +524,33 @@ impl World {
                     }
                 }
             }
+        }
+    }
+
+    /// Reads the block above `(rx, ry, rz)` from held `sections` without re-entering chunk locks.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal helper carries section slice and local coordinates"
+    )]
+    #[inline]
+    fn section_above_state(
+        sections: &[BlockPalette],
+        sec_idx: usize,
+        section: &BlockPalette,
+        rx: usize,
+        ry: usize,
+        rz: usize,
+        y: i32,
+        top_y: i32,
+    ) -> BlockStateId {
+        if y >= top_y {
+            BlockStateId::AIR
+        } else if ry + 1 < BlockPalette::SIZE {
+            section.get(rx, ry + 1, rz)
+        } else {
+            sections
+                .get(sec_idx + 1)
+                .map_or(BlockStateId::AIR, |next| next.get(rx, 0, rz))
         }
     }
 

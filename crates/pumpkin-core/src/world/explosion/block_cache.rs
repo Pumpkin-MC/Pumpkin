@@ -345,7 +345,13 @@ impl BlockCache {
         chunk_ids: &[u64],
         chunk_revs: &[u64],
     ) -> Option<Self> {
-        if !radius.is_finite() || radius < 0.0 || radius > f64::from(Self::MAX_SIDE) {
+        if !radius.is_finite()
+            || radius < 0.0
+            || radius > f64::from(Self::MAX_SIDE)
+            || !center.x.is_finite()
+            || !center.y.is_finite()
+            || !center.z.is_finite()
+        {
             return None;
         }
         let req_radius = radius.ceil() as i32;
@@ -354,14 +360,14 @@ impl BlockCache {
             return None;
         }
         let req_origin = [
-            fast_floor_i32(center.x) - req_radius,
-            fast_floor_i32(center.y) - req_radius,
-            fast_floor_i32(center.z) - req_radius,
+            fast_floor_i32(center.x).checked_sub(req_radius)?,
+            fast_floor_i32(center.y).checked_sub(req_radius)?,
+            fast_floor_i32(center.z).checked_sub(req_radius)?,
         ];
         let req_max = [
-            req_origin[0] + req_side - 1,
-            req_origin[1] + req_side - 1,
-            req_origin[2] + req_side - 1,
+            req_origin[0].checked_add(req_side - 1)?,
+            req_origin[1].checked_add(req_side - 1)?,
+            req_origin[2].checked_add(req_side - 1)?,
         ];
 
         let mut cache = REUSABLE_BLOCK_CACHE.take().unwrap_or_else(|| Self {

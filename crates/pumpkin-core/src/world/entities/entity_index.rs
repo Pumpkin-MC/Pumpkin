@@ -1659,11 +1659,13 @@ impl EntityIndex {
     }
 
     pub(crate) fn clear_explosion_query_cache(&self) {
-        if self.has_explosion_cache.swap(false, Ordering::AcqRel) {
-            *self
+        if self.has_explosion_cache.load(Ordering::Acquire) {
+            let mut cache = self
                 .explosion_query_cache
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *cache = None;
+            self.has_explosion_cache.store(false, Ordering::Release);
         }
     }
 

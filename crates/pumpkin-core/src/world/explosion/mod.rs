@@ -1609,7 +1609,16 @@ impl<'a> Explosion<'a> {
     ) -> f32 {
         let bbox = entity.bounding_box.load();
         Self::calculate_exposure_with(explosion_pos, &bbox, |from, to| {
-            pumpkin_world::clip::has_collider_hit(blocks, from, to)
+            !pumpkin_world::clip::clip(
+                blocks,
+                &pumpkin_world::clip::ClipContext::new(
+                    from,
+                    to,
+                    pumpkin_world::clip::ClipBlock::Collider,
+                    pumpkin_world::clip::ClipFluid::None,
+                ),
+            )
+            .is_miss
         })
     }
 
